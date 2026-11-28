@@ -2885,117 +2885,308 @@ prc_tessellate_cone_apex_fan_face(prc_context *ctx, prc_data *data, uint32_t she
     return 0;
 }
 
-/* Recursively splits a uv-space triangle (centroid fan-split, same pattern
-   as prc_subdivide_curved_triangle) until each leaf is classified entirely
-   inside or entirely outside the trimmed region (prc_point_inside_trimmed_
-   region on its 3 corners), discarding outside leaves. Used instead of
-   ear-clip-based boundary conformance for trim loops whose uv mapping is
-   numerically projected rather than closed-form (NURBS/Blend02): a sharp
-   corner or slightly noisy projected loop point there can make the ear-clip
-   bridge/triangulate degenerate into long spoke/fan triangles, which this
-   sidesteps entirely by never connecting two loop boundary points with a
-   chord -- at the cost of a jagged (but, at max depth, far finer than one
-   grid cell) boundary instead of an exact one */
+/* The point nearest q on the boundary of the loops that bound a trimmed face in uv: each loop that is
+   a polygon within one tile of the surface (not a point loop, not one that winds round a periodic
+   axis), taken as closed. Returns 0, leaving *nearest alone, if there is no such loop */
+int
+prc_nearest_point_on_trim_loops(uint32_t num_loops, const prc_loop_samples *loop_samples, prc_vec2 q,
+    prc_vec2 *nearest)
+{
+    double best = -1.0;
+    uint32_t k, i;
+
+    for (k = 0; k < num_loops; k++)
+    {
+        const prc_loop_samples *loop = &loop_samples[k];
+        uint32_t count = (loop->num_samples > 0) ? (loop->num_samples - 1) : 0;
+
+        if (loop->is_point_loop || loop->wind_u != 0 || loop->wind_v != 0 || count < 2)
+            continue;
+        for (i = 0; i < count; i++)
+        {
+            prc_vec2 a = loop->uv_samples[i];
+            prc_vec2 b = loop->uv_samples[(i + 1) % count];
+            double dx = b.x - a.x, dy = b.y - a.y;
+            double len2 = dx * dx + dy * dy;
+            double t = 0.0, px, py, d2;
+
+            if (len2 > 0.0)
+            {
+                t = ((q.x - a.x) * dx + (q.y - a.y) * dy) / len2;
+                if (t < 0.0)
+                    t = 0.0;
+                else if (t > 1.0)
+                    t = 1.0;
+            }
+            px = a.x + t * dx;
+            py = a.y + t * dy;
+            d2 = (q.x - px) * (q.x - px) + (q.y - py) * (q.y - py);
+            if (best < 0.0 || d2 < best)
+            {
+                best = d2;
+                nearest->x = px;
+                nearest->y = py;
+            }
+        }
+    }
+    return best >= 0.0;
+}
+
 static int
+prc_fringe_append_triangle(prc_context *ctx, prc_vec2 uv0, prc_vec2 uv1, prc_vec2 uv2,
+    prc_vec2 **out_verts, uint32_t *out_num_verts, uint32_t *out_verts_cap,
+    uint32_t **out_tris, uint32_t *out_num_triangles, uint32_t *out_tris_cap)
+{
+    if (*out_num_verts + 3 > *out_verts_cap)
+    {
+        uint32_t new_cap = (*out_verts_cap == 0) ? 64 : (*out_verts_cap * 2);
+        prc_vec2 *new_verts;
+
+        while (new_cap < *out_num_verts + 3)
+            new_cap *= 2;
+        new_verts = (prc_vec2 *)prc_realloc(ctx, *out_verts, new_cap * sizeof(prc_vec2));
+        if (new_verts == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to grow vertices in prc_subdivide_trim_boundary_triangle\n");
+            return PRC_ERROR_MEMORY;
+        }
+        *out_verts = new_verts;
+        *out_verts_cap = new_cap;
+    }
+    if (*out_num_triangles + 1 > *out_tris_cap)
+    {
+        uint32_t new_cap = (*out_tris_cap == 0) ? 32 : (*out_tris_cap * 2);
+        uint32_t *new_tris = (uint32_t *)prc_realloc(ctx, *out_tris, new_cap * 3 * sizeof(uint32_t));
+
+        if (new_tris == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to grow triangles in prc_subdivide_trim_boundary_triangle\n");
+            return PRC_ERROR_MEMORY;
+        }
+        *out_tris = new_tris;
+        *out_tris_cap = new_cap;
+    }
+
+    (*out_verts)[*out_num_verts + 0] = uv0;
+    (*out_verts)[*out_num_verts + 1] = uv1;
+    (*out_verts)[*out_num_verts + 2] = uv2;
+    (*out_tris)[*out_num_triangles * 3 + 0] = *out_num_verts + 0;
+    (*out_tris)[*out_num_triangles * 3 + 1] = *out_num_verts + 1;
+    (*out_tris)[*out_num_triangles * 3 + 2] = *out_num_verts + 2;
+    *out_num_verts += 3;
+    *out_num_triangles += 1;
+    return 0;
+}
+
+static double
+prc_uv_triangle_signed_area(prc_vec2 a, prc_vec2 b, prc_vec2 c)
+{
+    return 0.5 * ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
+}
+
+static int
+prc_uv_segments_cross(prc_vec2 a, prc_vec2 b, prc_vec2 c, prc_vec2 d)
+{
+    double d1 = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    double d2 = (b.x - a.x) * (d.y - a.y) - (b.y - a.y) * (d.x - a.x);
+    double d3 = (d.x - c.x) * (a.y - c.y) - (d.y - c.y) * (a.x - c.x);
+    double d4 = (d.x - c.x) * (b.y - c.y) - (d.y - c.y) * (b.x - c.x);
+
+    return ((d1 > 0.0) != (d2 > 0.0)) && ((d3 > 0.0) != (d4 > 0.0));
+}
+
+/* How the polygon loops of a trimmed face pass through uv triangle t0 t1 t2: 0 if not at all, 1 if
+   one straight segment of one loop crosses it and no loop point lies inside it (that segment is
+   then in *seg_a, *seg_b), 2 otherwise (more
+   than one segment crosses it, or a loop point lies inside it). Corners alone can miss a loop: a
+   triangle whose corners are all outside the region may still hold part of it, and one whose
+   corners are all inside may hold a hole */
+static int
+prc_trim_loops_cross_triangle(uint32_t num_loops, const prc_loop_samples *loop_samples,
+    prc_vec2 t0, prc_vec2 t1, prc_vec2 t2, prc_vec2 *seg_a, prc_vec2 *seg_b)
+{
+    double min_x = t0.x, max_x = t0.x, min_y = t0.y, max_y = t0.y;
+    double area = (t1.x - t0.x) * (t2.y - t0.y) - (t2.x - t0.x) * (t1.y - t0.y);
+    uint32_t k, i, crossing = 0;
+
+    if (t1.x < min_x) min_x = t1.x;
+    if (t1.x > max_x) max_x = t1.x;
+    if (t2.x < min_x) min_x = t2.x;
+    if (t2.x > max_x) max_x = t2.x;
+    if (t1.y < min_y) min_y = t1.y;
+    if (t1.y > max_y) max_y = t1.y;
+    if (t2.y < min_y) min_y = t2.y;
+    if (t2.y > max_y) max_y = t2.y;
+
+    for (k = 0; k < num_loops; k++)
+    {
+        const prc_loop_samples *loop = &loop_samples[k];
+        uint32_t count = (loop->num_samples > 0) ? (loop->num_samples - 1) : 0;
+
+        if (loop->is_point_loop || loop->wind_u != 0 || loop->wind_v != 0 || count < 2)
+            continue;
+        for (i = 0; i < count; i++)
+        {
+            prc_vec2 a = loop->uv_samples[i];
+            prc_vec2 b = loop->uv_samples[(i + 1) % count];
+
+            if ((a.x < min_x && b.x < min_x) || (a.x > max_x && b.x > max_x) ||
+                (a.y < min_y && b.y < min_y) || (a.y > max_y && b.y > max_y))
+                continue;
+            if (area != 0.0)
+            {
+                double w0 = ((t1.x - a.x) * (t2.y - a.y) - (t2.x - a.x) * (t1.y - a.y)) / area;
+                double w1 = ((t2.x - a.x) * (t0.y - a.y) - (t0.x - a.x) * (t2.y - a.y)) / area;
+                double w2 = 1.0 - w0 - w1;
+
+                if (w0 > 0.0 && w1 > 0.0 && w2 > 0.0)
+                    return 2;
+            }
+            if (prc_uv_segments_cross(a, b, t0, t1) || prc_uv_segments_cross(a, b, t1, t2) ||
+                prc_uv_segments_cross(a, b, t2, t0))
+            {
+                if (++crossing > 1)
+                    return 2;
+                *seg_a = a;
+                *seg_b = b;
+            }
+        }
+    }
+    return (int)crossing;
+}
+
+/* Fills the part of a uv-space triangle that lies inside the trimmed region. Used for the grid cells
+   the trim boundary crosses, on surfaces whose loops are mapped to uv numerically (NURBS/Blend02).
+   The triangle is split at the midpoints of its edges into four, and only the pieces the boundary
+   crosses (some corners inside the region, some outside) are split again, so the pieces keep the
+   shape of the first and get smaller along the boundary. A piece wholly inside is kept. A piece
+   that one straight segment of a loop crosses, with no loop point inside it, is cut along that
+   segment, so the edge of the face lies on the trim curve rather than following the edges of
+   whole pieces (a staircase), and pieces get only as small as the spacing of the loop's points. A
+   piece the loop still crosses in more than one segment at max_depth has its outside corners
+   moved to the nearest point of the loops. A piece whose corners are all on one side is kept whole or dropped
+   whole, unless a loop passes through it (prc_trim_loops_cross_triangle), when it is split again
+   above max_depth. No edge joins two distant loop points, so a noisy projected loop point cannot
+   make a long spike */
+int
 prc_subdivide_trim_boundary_triangle(prc_context *ctx, uint32_t num_loops, const prc_loop_samples *loop_samples,
     prc_vec2 uv0, prc_vec2 uv1, prc_vec2 uv2, uint32_t depth, uint32_t max_depth,
     prc_vec2 **out_verts, uint32_t *out_num_verts, uint32_t *out_verts_cap,
     uint32_t **out_tris, uint32_t *out_num_triangles, uint32_t *out_tris_cap)
 {
-    int in0, in1, in2, all_in, all_out;
-    prc_vec2 uvc;
+    int in0, in1, in2;
+    prc_vec2 m01, m12, m20, seg_a, seg_b;
     int code;
 
     in0 = prc_point_inside_trimmed_region(num_loops, loop_samples, uv0);
     in1 = prc_point_inside_trimmed_region(num_loops, loop_samples, uv1);
     in2 = prc_point_inside_trimmed_region(num_loops, loop_samples, uv2);
-    all_in = in0 && in1 && in2;
-    all_out = !in0 && !in1 && !in2;
 
-    if (depth >= max_depth || all_in)
+    if (in0 == in1 && in1 == in2)
     {
-        if (!all_in)
+        /* All corners on one side: the whole triangle is, unless a loop passes through it */
+        if (depth >= max_depth ||
+            prc_trim_loops_cross_triangle(num_loops, loop_samples, uv0, uv1, uv2, &seg_a, &seg_b) == 0)
         {
-            /* Mixed or fully-outside corners at max depth: fall back to one
-               centroid sample to decide whether this (by now tiny) leaf
-               belongs to the trimmed region at all */
-            uvc.x = (uv0.x + uv1.x + uv2.x) / 3.0;
-            uvc.y = (uv0.y + uv1.y + uv2.y) / 3.0;
-            if (!prc_point_inside_trimmed_region(num_loops, loop_samples, uvc))
+            if (!in0)
                 return 0;
+            return prc_fringe_append_triangle(ctx, uv0, uv1, uv2,
+                out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap);
         }
+    }
+    else if (prc_trim_loops_cross_triangle(num_loops, loop_samples, uv0, uv1, uv2, &seg_a, &seg_b) == 1)
+    {
+        /* One straight segment of a loop crosses the triangle: the part inside is the triangle cut
+           by that segment's line, on the side of the inside corners, a polygon of 3 or 4 corners */
+        prc_vec2 tri[3], poly[4];
+        int inside_corner[3];
+        double side[3], keep_sign;
+        uint32_t n = 0, a, b;
 
-        if (*out_num_verts + 3 > *out_verts_cap)
+        tri[0] = uv0; tri[1] = uv1; tri[2] = uv2;
+        inside_corner[0] = in0; inside_corner[1] = in1; inside_corner[2] = in2;
+        for (a = 0; a < 3; a++)
+            side[a] = (seg_b.x - seg_a.x) * (tri[a].y - seg_a.y) - (seg_b.y - seg_a.y) * (tri[a].x - seg_a.x);
+        keep_sign = 0.0;
+        for (a = 0; a < 3; a++)
         {
-            uint32_t new_cap = (*out_verts_cap == 0) ? 64 : (*out_verts_cap * 2);
-            prc_vec2 *new_verts;
-
-            while (new_cap < *out_num_verts + 3)
-                new_cap *= 2;
-            new_verts = (prc_vec2 *)prc_realloc(ctx, *out_verts, new_cap * sizeof(prc_vec2));
-            if (new_verts == NULL)
+            if (inside_corner[a] && side[a] != 0.0)
             {
-                prc_error(ctx, PRC_ERROR_MEMORY, "Failed to grow vertices in prc_subdivide_trim_boundary_triangle\n");
-                return PRC_ERROR_MEMORY;
+                keep_sign = (side[a] > 0.0) ? 1.0 : -1.0;
+                break;
             }
-            *out_verts = new_verts;
-            *out_verts_cap = new_cap;
         }
-        if (*out_num_triangles + 1 > *out_tris_cap)
+        if (keep_sign == 0.0)
+            return 0;
+        for (a = 0; a < 3; a++)
         {
-            uint32_t new_cap = (*out_tris_cap == 0) ? 32 : (*out_tris_cap * 2);
-            uint32_t *new_tris = (uint32_t *)prc_realloc(ctx, *out_tris, new_cap * 3 * sizeof(uint32_t));
+            double sa = side[a] * keep_sign, sb;
 
-            if (new_tris == NULL)
+            b = (a + 1) % 3;
+            sb = side[b] * keep_sign;
+            if (sa >= 0.0 && n < 4)
+                poly[n++] = tri[a];
+            if (((sa > 0.0 && sb < 0.0) || (sa < 0.0 && sb > 0.0)) && n < 4)
             {
-                prc_error(ctx, PRC_ERROR_MEMORY, "Failed to grow triangles in prc_subdivide_trim_boundary_triangle\n");
-                return PRC_ERROR_MEMORY;
-            }
-            *out_tris = new_tris;
-            *out_tris_cap = new_cap;
-        }
+                double t = sa / (sa - sb);
 
-        (*out_verts)[*out_num_verts + 0] = uv0;
-        (*out_verts)[*out_num_verts + 1] = uv1;
-        (*out_verts)[*out_num_verts + 2] = uv2;
-        (*out_tris)[*out_num_triangles * 3 + 0] = *out_num_verts + 0;
-        (*out_tris)[*out_num_triangles * 3 + 1] = *out_num_verts + 1;
-        (*out_tris)[*out_num_triangles * 3 + 2] = *out_num_verts + 2;
-        *out_num_verts += 3;
-        *out_num_triangles += 1;
+                poly[n].x = tri[a].x + t * (tri[b].x - tri[a].x);
+                poly[n].y = tri[a].y + t * (tri[b].y - tri[a].y);
+                n++;
+            }
+        }
+        for (a = 1; a + 1 < n; a++)
+        {
+            code = prc_fringe_append_triangle(ctx, poly[0], poly[a], poly[a + 1],
+                out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap);
+            if (code < 0)
+                return code;
+        }
         return 0;
     }
-
-    if (all_out)
+    else if (depth >= max_depth)
     {
-        /* Cheap safety net for a trim feature thinner than this triangle:
-           only bother subdividing further if the centroid disagrees with
-           the 3 corners */
-        uvc.x = (uv0.x + uv1.x + uv2.x) / 3.0;
-        uvc.y = (uv0.y + uv1.y + uv2.y) / 3.0;
-        if (!prc_point_inside_trimmed_region(num_loops, loop_samples, uvc))
+        /* Still more than one segment of loop at max_depth: move the outside corners onto it */
+        prc_vec2 s0 = uv0, s1 = uv1, s2 = uv2;
+        double area = prc_uv_triangle_signed_area(uv0, uv1, uv2);
+        double snapped;
+
+        if (!in0)
+            prc_nearest_point_on_trim_loops(num_loops, loop_samples, uv0, &s0);
+        if (!in1)
+            prc_nearest_point_on_trim_loops(num_loops, loop_samples, uv1, &s1);
+        if (!in2)
+            prc_nearest_point_on_trim_loops(num_loops, loop_samples, uv2, &s2);
+
+        /* Two corners moved onto one point of the loop, or past each other, leave nothing to fill */
+        snapped = prc_uv_triangle_signed_area(s0, s1, s2);
+        if (area == 0.0 || snapped / area <= 1e-9)
             return 0;
-    }
-    else
-    {
-        uvc.x = (uv0.x + uv1.x + uv2.x) / 3.0;
-        uvc.y = (uv0.y + uv1.y + uv2.y) / 3.0;
+        return prc_fringe_append_triangle(ctx, s0, s1, s2,
+            out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap);
     }
 
-    code = prc_subdivide_trim_boundary_triangle(ctx, num_loops, loop_samples, uv0, uv1, uvc, depth + 1, max_depth,
-        out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap);
-    if (code < 0)
-        return code;
-    code = prc_subdivide_trim_boundary_triangle(ctx, num_loops, loop_samples, uv1, uv2, uvc, depth + 1, max_depth,
-        out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap);
-    if (code < 0)
-        return code;
-    code = prc_subdivide_trim_boundary_triangle(ctx, num_loops, loop_samples, uv2, uv0, uvc, depth + 1, max_depth,
-        out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap);
-    if (code < 0)
-        return code;
+    m01.x = 0.5 * (uv0.x + uv1.x);
+    m01.y = 0.5 * (uv0.y + uv1.y);
+    m12.x = 0.5 * (uv1.x + uv2.x);
+    m12.y = 0.5 * (uv1.y + uv2.y);
+    m20.x = 0.5 * (uv2.x + uv0.x);
+    m20.y = 0.5 * (uv2.y + uv0.y);
 
-    return 0;
+    code = prc_subdivide_trim_boundary_triangle(ctx, num_loops, loop_samples, uv0, m01, m20, depth + 1, max_depth,
+        out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap);
+    if (code < 0)
+        return code;
+    code = prc_subdivide_trim_boundary_triangle(ctx, num_loops, loop_samples, m01, uv1, m12, depth + 1, max_depth,
+        out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap);
+    if (code < 0)
+        return code;
+    code = prc_subdivide_trim_boundary_triangle(ctx, num_loops, loop_samples, m20, m12, uv2, depth + 1, max_depth,
+        out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap);
+    if (code < 0)
+        return code;
+    return prc_subdivide_trim_boundary_triangle(ctx, num_loops, loop_samples, m01, m12, m20, depth + 1, max_depth,
+        out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap);
 }
 
 /* Evaluates the loop's curve coordinate b(a) at query coordinate q along

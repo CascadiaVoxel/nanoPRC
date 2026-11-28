@@ -113,11 +113,10 @@ typedef struct prc_uint32_pair_s
 /* Caps on the passes of the two fringe diagonal swaps (each pass swaps a triangle at most once) */
 #define PRC_FRINGE_DELAUNAY_MAX_PASSES 256
 #define PRC_FRINGE_SWAP_MAX_PASSES 8
-   /* Safety cap on prc_subdivide_trim_boundary_triangle's recursion. In
-      practice only the one branch of the fan-split that keeps straddling the
-      trim curve recurses this deep (siblings resolve to all-in/all-out after
-      a level or two), so cost is roughly linear in boundary cell count, not
-      3^depth */
+   /* Depth of prc_subdivide_trim_boundary_triangle's midpoint splits: a piece
+      at this depth has edges 2^-depth of the grid cell's. Only the pieces the
+      trim curve crosses are split again, so the count grows about 2x per
+      level along the curve, not 4x */
 #define PRC_TRIM_BOUNDARY_SUBDIVIDE_MAX_DEPTH 7
 #define VERTEX_COINCIDENCE_TOLERANCE 1e-7
 
@@ -244,6 +243,15 @@ int prc_swap_fringe_diagonals_delaunay(prc_context *ctx, const prc_vec2 *uv, uin
    triangles face the way the surface does; sign is -1 when the triangles are written out reversed, else 1 */
 int prc_swap_reversed_fringe_diagonals(prc_context *ctx, const prc_vec2 *uv, const prc_exact_geom_vertex *verts,
     uint32_t *triangles, uint32_t num_triangles, double sign, uint32_t *num_swaps_out);
+/* The point nearest q on the loops that bound a trimmed face in uv (polygon loops only); 0 if none */
+int prc_nearest_point_on_trim_loops(uint32_t num_loops, const prc_loop_samples *loop_samples, prc_vec2 q,
+    prc_vec2 *nearest);
+/* Appends to the out arrays the part of uv triangle uv0 uv1 uv2 inside the trimmed region, split at
+   edge midpoints down to max_depth along the boundary, with the boundary's corners moved onto the loops */
+int prc_subdivide_trim_boundary_triangle(prc_context *ctx, uint32_t num_loops, const prc_loop_samples *loop_samples,
+    prc_vec2 uv0, prc_vec2 uv1, prc_vec2 uv2, uint32_t depth, uint32_t max_depth,
+    prc_vec2 **out_verts, uint32_t *out_num_verts, uint32_t *out_verts_cap,
+    uint32_t **out_tris, uint32_t *out_num_triangles, uint32_t *out_tris_cap);
 int prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index, uint32_t face_index, prc_topo_face *topo_face, uint8_t orientation, prc_nano_brep_ref_data *brep_ref_data, prc_topo_context *topo_context);
 
 /* Surfaces prototypes */

@@ -221,6 +221,8 @@ int prc_tessellate_cone_apex_fan_face(prc_context *ctx, prc_data *data, uint32_t
    closed by a single straight jump in u at one v, returned as an open arc starting after the jump, in
    arc_out->samples and ->uv_samples (prc_free them when *allocated is set). Returns 0 if neither */
 int prc_cone_sector_arc(prc_context *ctx, const prc_loop_samples *loop, prc_loop_samples *arc_out, int *allocated);
+/* Drops the triangles with no area in uv, keeping the others in order; returns how many are kept */
+uint32_t prc_drop_zero_uv_area_triangles(const prc_vec2 *uv, uint32_t *triangles, uint32_t num_triangles);
 int prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index, uint32_t face_index, prc_topo_face *topo_face, uint8_t orientation, prc_nano_brep_ref_data *brep_ref_data, prc_topo_context *topo_context);
 
 /* Surfaces prototypes */

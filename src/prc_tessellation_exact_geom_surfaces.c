@@ -1126,13 +1126,13 @@ prc_compute_surface_normal(prc_context *ctx, surface_func surface_eval_func,
        length of their cross is the sine of the angle between them, so only a point where the
        surface really has no normal (a tangent of zero length, or two parallel tangents, as at a
        cone's apex) falls back */
-    code = prc_vec_normalize(&tangent_u);
+    code = prc_vec_normalize_sqrt(&tangent_u);
     if (code >= 0)
-        code = prc_vec_normalize(&tangent_v);
+        code = prc_vec_normalize_sqrt(&tangent_v);
     if (code >= 0)
     {
         prc_vec_cross(tangent_u, tangent_v, normal);
-        code = prc_vec_normalize(normal);
+        code = prc_vec_normalize_sqrt(normal);
     }
     if (code < 0)
     {

@@ -128,7 +128,8 @@ prc_vec_normalize(prc_vec3 *vec)
         return PRC_VEC_ERROR;
 }
 
-/* Normalize but use sqrt length method */
+/* Normalize but use sqrt length method. This is used in the exact geometry
+   tessellation. What constraint do we want on len? */
 int
 prc_vec_normalize_sqrt(prc_vec3 *vec)
 {

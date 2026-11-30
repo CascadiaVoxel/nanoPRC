@@ -150,9 +150,9 @@ prc_compute_hcg_circle_theta(prc_hcg_circle_information *info)
     }
 
     normal = info->normal;
-    prc_vec_normalize(&normal);
-    prc_vec_normalize(&start_rel);
-    prc_vec_normalize(&end_rel);
+    prc_vec_normalize_sqrt(&normal);
+    prc_vec_normalize_sqrt(&start_rel);
+    prc_vec_normalize_sqrt(&end_rel);
 
     dot_se = prc_vec_dot_product(start_rel, end_rel);
     prc_vec_cross(start_rel, end_rel, &cross_vec);
@@ -171,7 +171,7 @@ prc_compute_hcg_circle_theta(prc_hcg_circle_information *info)
         prc_vec_sub(info->middle_of_arc_point, info->center, &mid_rel);
         if (prc_vec_length_sqrt(mid_rel) > tolerance)
         {
-            prc_vec_normalize(&mid_rel);
+            prc_vec_normalize_sqrt(&mid_rel);
             prc_vec_cross(start_rel, mid_rel, &mid_cross);
             mid_dot = prc_vec_dot_product(normal, mid_cross);
             if (mid_dot < 0.0)
@@ -488,7 +488,7 @@ prc_evaluate_circle_compressed(prc_context *ctx, void *params, double input)
 
     /* Make sure the normal vector is normalized */
     prc_vec_copy(info->normal, &normal, 0);
-    code = prc_vec_normalize(&normal);
+    code = prc_vec_normalize_sqrt(&normal);
     if (code < 0)
     {
         return output;
@@ -785,7 +785,7 @@ prc_evaluate_offset_curve(prc_context *ctx, void *params, double input)
         prc_vec_cross(base_deriv, offset->offset_plane_normal, &offset_dir);
     }
 
-    code = prc_vec_normalize(&offset_dir);
+    code = prc_vec_normalize_sqrt(&offset_dir);
     if (code < 0)
     {
         prc_error(ctx, PRC_ERROR_INTERNAL, "Degenerate offset direction in prc_evaluate_offset_curve\n");

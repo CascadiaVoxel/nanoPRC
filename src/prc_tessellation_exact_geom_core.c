@@ -1350,6 +1350,121 @@ prc_subdivide_curved_triangle(prc_context *ctx, surface_func surface_eval_func, 
     return 0;
 }
 
+/* Whether the edge a-b of a curved fringe triangle needs splitting: the surface at the edge's uv
+   midpoint is further than tolerance from the midpoint of the straight edge, and the edge is
+   longer than min_len2 (squared, in uv). It depends on the edge alone, not on the triangle or the
+   order of its ends, so the two triangles that share an edge always agree on it */
+static int
+prc_curved_edge_needs_split(prc_context *ctx, surface_func surface_eval_func, void *surf_params,
+    prc_vec2 a, prc_vec2 b, double tolerance, double min_len2)
+{
+    prc_vec3 pa, pb, pm, chord_mid;
+    double du = b.x - a.x, dv = b.y - a.y;
+
+    if (du * du + dv * dv <= min_len2)
+        return 0;
+    pa = surface_eval_func(ctx, surf_params, a.x, a.y);
+    pb = surface_eval_func(ctx, surf_params, b.x, b.y);
+    pm = surface_eval_func(ctx, surf_params, 0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+    chord_mid.x = 0.5 * (pa.x + pb.x);
+    chord_mid.y = 0.5 * (pa.y + pb.y);
+    chord_mid.z = 0.5 * (pa.z + pb.z);
+    return prc_vec_dist_between_two_points(pm, chord_mid) > tolerance;
+}
+
+/* Splits the edges of a curved fringe triangle at their uv midpoints until each lies within
+   tolerance of the surface (or is no longer than min_len2, squared, in uv), then hands each piece
+   to prc_subdivide_curved_triangle. Without this a long thin triangle, such as one of an
+   ear-clipped fan across a narrow face, keeps its long edges: the surface bends away from them by
+   more than the triangle is wide, and the flat triangle faces backwards. Each edge is split or not
+   by prc_curved_edge_needs_split alone, so the two triangles on either side of it split it at the
+   same points and stay joined. The pieces keep the winding of the triangle they came from.
+   split_depth is 0 on the first call; past PRC_CURVED_EDGE_SPLIT_MAX_DEPTH levels nothing more is
+   split, which only a triangle far beyond the tolerance would reach. Output as for
+   prc_subdivide_curved_triangle */
+int
+prc_split_curved_triangle_edges(prc_context *ctx, surface_func surface_eval_func, void *surf_params,
+    prc_vec2 uv0, prc_vec2 uv1, prc_vec2 uv2, uint32_t split_depth, double tolerance, double min_len2,
+    uint32_t max_depth,
+    prc_vec2 **out_verts, uint32_t *out_num_verts, uint32_t *out_verts_cap,
+    uint32_t **out_tris, uint32_t *out_num_triangles, uint32_t *out_tris_cap)
+{
+    int can_split = split_depth < PRC_CURVED_EDGE_SPLIT_MAX_DEPTH;
+    int s01 = can_split && prc_curved_edge_needs_split(ctx, surface_eval_func, surf_params, uv0, uv1, tolerance, min_len2);
+    int s12 = can_split && prc_curved_edge_needs_split(ctx, surface_eval_func, surf_params, uv1, uv2, tolerance, min_len2);
+    int s20 = can_split && prc_curved_edge_needs_split(ctx, surface_eval_func, surf_params, uv2, uv0, tolerance, min_len2);
+    prc_vec2 m01, m12, m20;
+    prc_vec2 t[4][3];
+    int n, k, code;
+
+    if (!s01 && !s12 && !s20)
+        return prc_subdivide_curved_triangle(ctx, surface_eval_func, surf_params, uv0, uv1, uv2, tolerance, 0,
+            max_depth, out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap);
+
+    m01.x = 0.5 * (uv0.x + uv1.x); m01.y = 0.5 * (uv0.y + uv1.y);
+    m12.x = 0.5 * (uv1.x + uv2.x); m12.y = 0.5 * (uv1.y + uv2.y);
+    m20.x = 0.5 * (uv2.x + uv0.x); m20.y = 0.5 * (uv2.y + uv0.y);
+
+    /* Each case keeps the corners in the order of the triangle they came from */
+    if (s01 && s12 && s20)
+    {
+        t[0][0] = uv0; t[0][1] = m01; t[0][2] = m20;
+        t[1][0] = m01; t[1][1] = uv1; t[1][2] = m12;
+        t[2][0] = m20; t[2][1] = m12; t[2][2] = uv2;
+        t[3][0] = m01; t[3][1] = m12; t[3][2] = m20;
+        n = 4;
+    }
+    else if (s01 && s12)
+    {
+        t[0][0] = m01; t[0][1] = uv1; t[0][2] = m12;
+        t[1][0] = uv0; t[1][1] = m01; t[1][2] = m12;
+        t[2][0] = uv0; t[2][1] = m12; t[2][2] = uv2;
+        n = 3;
+    }
+    else if (s12 && s20)
+    {
+        t[0][0] = m12; t[0][1] = uv2; t[0][2] = m20;
+        t[1][0] = uv1; t[1][1] = m12; t[1][2] = m20;
+        t[2][0] = uv1; t[2][1] = m20; t[2][2] = uv0;
+        n = 3;
+    }
+    else if (s20 && s01)
+    {
+        t[0][0] = m20; t[0][1] = uv0; t[0][2] = m01;
+        t[1][0] = uv2; t[1][1] = m20; t[1][2] = m01;
+        t[2][0] = uv2; t[2][1] = m01; t[2][2] = uv1;
+        n = 3;
+    }
+    else if (s01)
+    {
+        t[0][0] = uv0; t[0][1] = m01; t[0][2] = uv2;
+        t[1][0] = m01; t[1][1] = uv1; t[1][2] = uv2;
+        n = 2;
+    }
+    else if (s12)
+    {
+        t[0][0] = uv1; t[0][1] = m12; t[0][2] = uv0;
+        t[1][0] = m12; t[1][1] = uv2; t[1][2] = uv0;
+        n = 2;
+    }
+    else
+    {
+        t[0][0] = uv2; t[0][1] = m20; t[0][2] = uv1;
+        t[1][0] = m20; t[1][1] = uv0; t[1][2] = uv1;
+        n = 2;
+    }
+
+    for (k = 0; k < n; k++)
+    {
+        code = prc_split_curved_triangle_edges(ctx, surface_eval_func, surf_params, t[k][0], t[k][1], t[k][2],
+            split_depth + 1, tolerance, min_len2, max_depth, out_verts, out_num_verts, out_verts_cap,
+            out_tris, out_num_triangles, out_tris_cap);
+        if (code < 0)
+            return code;
+    }
+    return 0;
+}
+
 static uint8_t
 prc_surface_axis_wraps(double start_value, double end_value, uint8_t periodic, double period)
 {
@@ -2916,6 +3031,7 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
     uint32_t *fringe_triangles = NULL;
     uint32_t fringe_num_triangles = 0, fringe_tris_cap = 0;
     double tolerance;
+    double fringe_min_len2;
     prc_exact_geom_tess_data *tess_data;
     uint32_t total_verts, total_triangles, grid_num_verts;
     uint32_t v, t;
@@ -3413,6 +3529,15 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
 
     tolerance = (sampling_info->precision_u > sampling_info->precision_v) ?
         sampling_info->precision_u : sampling_info->precision_v;
+    /* An edge shorter than 1e-4 of the face's larger uv span is not split, however far the surface
+       bends from it, so the splitting stops even where the tolerance cannot be met */
+    {
+        double span_u = sampling_info->end_u - sampling_info->start_u;
+        double span_v = sampling_info->end_v - sampling_info->start_v;
+        double span = span_u > span_v ? span_u : span_v;
+
+        fringe_min_len2 = (span * 1e-4) * (span * 1e-4);
+    }
 
     for (t = 0; t < fringe_poly_num_triangles; t++)
     {
@@ -3420,8 +3545,8 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
         uint32_t i1 = fringe_poly_triangles[t * 3 + 1];
         uint32_t i2 = fringe_poly_triangles[t * 3 + 2];
 
-        code = prc_subdivide_curved_triangle(ctx, surface_eval_func, surf_params,
-            fringe_poly_verts[i0], fringe_poly_verts[i1], fringe_poly_verts[i2], tolerance, 0,
+        code = prc_split_curved_triangle_edges(ctx, surface_eval_func, surf_params,
+            fringe_poly_verts[i0], fringe_poly_verts[i1], fringe_poly_verts[i2], 0, tolerance, fringe_min_len2,
             PRC_CURVED_LOOP_SUBDIVIDE_MAX_DEPTH,
             &fringe_verts, &fringe_num_verts, &fringe_verts_cap,
             &fringe_triangles, &fringe_num_triangles, &fringe_tris_cap);

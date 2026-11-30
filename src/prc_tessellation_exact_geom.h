@@ -108,6 +108,8 @@ typedef struct prc_uint32_pair_s
    triangles worst case per boundary ear-clip triangle). Kept low for now
    while debugging -- raise once the trim shape itself is confirmed correct */
 #define PRC_CURVED_LOOP_SUBDIVIDE_MAX_DEPTH 3
+/* Cap on prc_split_curved_triangle_edges's recursion, each level halving at least one edge in uv */
+#define PRC_CURVED_EDGE_SPLIT_MAX_DEPTH 12
    /* Safety cap on prc_subdivide_trim_boundary_triangle's recursion. In
       practice only the one branch of the fan-split that keeps straddling the
       trim curve recurses this deep (siblings resolve to all-in/all-out after
@@ -221,6 +223,14 @@ int prc_tessellate_cone_apex_fan_face(prc_context *ctx, prc_data *data, uint32_t
    closed by a single straight jump in u at one v, returned as an open arc starting after the jump, in
    arc_out->samples and ->uv_samples (prc_free them when *allocated is set). Returns 0 if neither */
 int prc_cone_sector_arc(prc_context *ctx, const prc_loop_samples *loop, prc_loop_samples *arc_out, int *allocated);
+/* Splits the edges of a curved fringe triangle at their uv midpoints until each lies within tolerance of
+   the surface or is no longer than min_len2 (squared, in uv), deciding per edge so neighbours stay joined,
+   then centroid-splits each piece up to max_depth. Appends triangle soup to the out_ arrays (see its definition) */
+int prc_split_curved_triangle_edges(prc_context *ctx, surface_func surface_eval_func, void *surf_params,
+    prc_vec2 uv0, prc_vec2 uv1, prc_vec2 uv2, uint32_t split_depth, double tolerance, double min_len2,
+    uint32_t max_depth,
+    prc_vec2 **out_verts, uint32_t *out_num_verts, uint32_t *out_verts_cap,
+    uint32_t **out_tris, uint32_t *out_num_triangles, uint32_t *out_tris_cap);
 /* Drops the triangles with no area in uv, keeping the others in order; returns how many are kept */
 uint32_t prc_drop_zero_uv_area_triangles(const prc_vec2 *uv, uint32_t *triangles, uint32_t num_triangles);
 int prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index, uint32_t face_index, prc_topo_face *topo_face, uint8_t orientation, prc_nano_brep_ref_data *brep_ref_data, prc_topo_context *topo_context);

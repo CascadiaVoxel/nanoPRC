@@ -32,6 +32,22 @@
 #define GL_DEPTH_COMPONENT32F 0x8CAC
 #endif
 
+#ifndef GL_MAX_SAMPLES
+#define GL_MAX_SAMPLES                  0x8D56
+#endif
+#ifndef GL_DEPTH24_STENCIL8
+#define GL_DEPTH24_STENCIL8             0x88F0
+#endif
+#ifndef GL_READ_FRAMEBUFFER
+#define GL_READ_FRAMEBUFFER             0x8CA8
+#endif
+#ifndef GL_DRAW_FRAMEBUFFER
+#define GL_DRAW_FRAMEBUFFER             0x8CA9
+#endif
+#ifndef GL_DEPTH_STENCIL_ATTACHMENT
+#define GL_DEPTH_STENCIL_ATTACHMENT     0x821A
+#endif
+
 // ============================================================================
 // CROSS-PLATFORM OPENGL ES FUNCTION POINTER RESOLUTION (WINDOWS/WEB)
 // ============================================================================
@@ -110,6 +126,14 @@ typedef void (GL_APIENTRY *PFNGLUNIFORM3FVPROC) (GLint location, GLsizei count, 
 typedef void (GL_APIENTRY *PFNGLDRAWBUFFERSPROC) (GLsizei n, const GLenum *bufs);
 typedef void (GL_APIENTRY *PFNGLDRAWARRAYSPROC) (GLenum mode, GLint first, GLsizei count);
 
+typedef void (GL_APIENTRY *PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC) (GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height);
+typedef void (GL_APIENTRY *PFNGLBLITFRAMEBUFFERPROC) (GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1, GLint dstX0, GLint dstY0, GLint dstX1, GLint dstY1, GLbitfield mask, GLenum filter);
+typedef void (GL_APIENTRY *PFNGLPOLYGONOFFSETPROC) (GLfloat factor, GLfloat units);
+typedef void (GL_APIENTRY *PFNGLGETINTEGERVPROC) (GLenum pname, GLint *data);
+typedef void (GL_APIENTRY *PFNGLBUFFERSUBDATAPROC) (GLenum target, GLintptr offset, GLsizeiptr size, const void *data);
+typedef void (GL_APIENTRY *PFNGLSCISSORPROC) (GLint x, GLint y, GLsizei width, GLsizei height);
+
+
 // --- Shared Pointer Storage (Using a template struct trick so C++14 shares 1 instance across all .cpp files!) ---
 template<typename T = void>
 struct WinGLESGlobals {
@@ -182,6 +206,13 @@ struct WinGLESGlobals {
 
     static PFNGLDRAWBUFFERSPROC p_glDrawBuffers;
     static PFNGLDRAWARRAYSPROC p_glDrawArrays;
+
+    static PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC p_glRenderbufferStorageMultisample;
+    static PFNGLBLITFRAMEBUFFERPROC p_glBlitFramebuffer;
+    static PFNGLPOLYGONOFFSETPROC p_glPolygonOffset;
+    static PFNGLGETINTEGERVPROC p_glGetIntegerv;
+    static PFNGLBUFFERSUBDATAPROC p_glBufferSubData;
+    static PFNGLSCISSORPROC p_glScissor;
 };
 
 template<typename T> PFNGLGENVERTEXARRAYSOESPROC WinGLESGlobals<T>::p_glGenVertexArrays = nullptr;
@@ -244,6 +275,12 @@ template<typename T> PFNGLUNIFORM2FVPROC WinGLESGlobals<T>::p_glUniform2fv = nul
 template<typename T> PFNGLUNIFORM3FVPROC WinGLESGlobals<T>::p_glUniform3fv = nullptr;
 template<typename T> PFNGLDRAWBUFFERSPROC WinGLESGlobals<T>::p_glDrawBuffers = nullptr;
 template<typename T> PFNGLDRAWARRAYSPROC WinGLESGlobals<T>::p_glDrawArrays = nullptr;
+template<typename T> PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC WinGLESGlobals<T>::p_glRenderbufferStorageMultisample = nullptr;
+template<typename T> PFNGLBLITFRAMEBUFFERPROC WinGLESGlobals<T>::p_glBlitFramebuffer = nullptr;
+template<typename T> PFNGLPOLYGONOFFSETPROC WinGLESGlobals<T>::p_glPolygonOffset = nullptr;
+template<typename T> PFNGLGETINTEGERVPROC WinGLESGlobals<T>::p_glGetIntegerv = nullptr;
+template<typename T> PFNGLBUFFERSUBDATAPROC WinGLESGlobals<T>::p_glBufferSubData = nullptr;
+template<typename T> PFNGLSCISSORPROC WinGLESGlobals<T>::p_glScissor = nullptr;
 
 // --- Macros ---
 #define glGenVertexArrays WinGLESGlobals<>::p_glGenVertexArrays
@@ -302,6 +339,12 @@ template<typename T> PFNGLDRAWARRAYSPROC WinGLESGlobals<T>::p_glDrawArrays = nul
 #define glUniform3fv WinGLESGlobals<>::p_glUniform3fv
 #define glDrawBuffers WinGLESGlobals<>::p_glDrawBuffers
 #define glDrawArrays WinGLESGlobals<>::p_glDrawArrays
+#define glRenderbufferStorageMultisample WinGLESGlobals<>::p_glRenderbufferStorageMultisample
+#define glBlitFramebuffer WinGLESGlobals<>::p_glBlitFramebuffer
+#define glPolygonOffset WinGLESGlobals<>::p_glPolygonOffset
+#define glGetIntegerv WinGLESGlobals<>::p_glGetIntegerv
+#define glBufferSubData WinGLESGlobals<>::p_glBufferSubData
+#define glScissor WinGLESGlobals<>::p_glScissor
 #define glClear(mask)                 do { if(WinGLESGlobals<>::p_glClear) WinGLESGlobals<>::p_glClear(mask); } while(0)
 #define glClearColor(r, g, b, a)      do { if(WinGLESGlobals<>::p_glClearColor) WinGLESGlobals<>::p_glClearColor(r, g, b, a); } while(0)
 #define glDrawElements(m, c, t, i)    do { if(WinGLESGlobals<>::p_glDrawElements) WinGLESGlobals<>::p_glDrawElements(m, c, t, i); } while(0)
@@ -372,6 +415,12 @@ inline void ResolveGLES3Extensions() {
     G::p_glUniform3fv = (PFNGLUNIFORM3FVPROC)SDL_GL_GetProcAddress("glUniform3fv");
     G::p_glDrawBuffers = (PFNGLDRAWBUFFERSPROC)SDL_GL_GetProcAddress("glDrawBuffers");
     G::p_glDrawArrays = (PFNGLDRAWARRAYSPROC)SDL_GL_GetProcAddress("glDrawArrays");
+    G::p_glRenderbufferStorageMultisample = (PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC)SDL_GL_GetProcAddress("glRenderbufferStorageMultisample");
+    G::p_glBlitFramebuffer = (PFNGLBLITFRAMEBUFFERPROC)SDL_GL_GetProcAddress("glBlitFramebuffer");
+    G::p_glPolygonOffset = (PFNGLPOLYGONOFFSETPROC)SDL_GL_GetProcAddress("glPolygonOffset");
+    G::p_glGetIntegerv = (PFNGLGETINTEGERVPROC)SDL_GL_GetProcAddress("glGetIntegerv");
+    G::p_glBufferSubData = (PFNGLBUFFERSUBDATAPROC)SDL_GL_GetProcAddress("glBufferSubData");
+    G::p_glScissor = (PFNGLSCISSORPROC)SDL_GL_GetProcAddress("glScissor");
 }
 #else
 inline void ResolveGLES3Extensions() {}

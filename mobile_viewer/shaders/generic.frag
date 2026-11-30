@@ -51,6 +51,14 @@ uniform vec3 uViewPos;
 uniform DirLight uDirLight;
 uniform PointLight uPointLight;
 
+/* A light that follows the camera: uFillDir is the direction toward the camera, in world space. Diffuse
+   only, and casts no shadow. 0 intensity switches it off. */
+uniform vec3 uFillDir;
+uniform float uFillIntensity;
+/* Where the camera's light shines its highlight from: toward it, in world space. Up and to the left of the
+   camera, so a highlight on a rounded surface sits off its centre, as in Adobe Acrobat. */
+uniform vec3 uFillSpecDir;
+
 uniform vec3 uSkyColorHorizon;
 uniform vec3 uSkyColorZenith;
 
@@ -72,6 +80,7 @@ const float kNormalEpsilon = 1e-5;
 /* Set so a lit 0.75 grey draws about mid-grey, as Adobe Acrobat draws it */
 const float kDiffuseStrength = 0.45;
 const float kSpecularStrength = 0.65;
+const float kFillFalloff = 3.0;
 const float kShadedSaturation = 1.03;
 const float kShadedGamma = 0.99;
 
@@ -154,6 +163,43 @@ vec3 calcDirDiffuse(DirLight light, vec3 normal, vec3 diffuseContrib)
         return vec3(0.0);
 
     return diff * diffuseContrib * light.color * light.intensity * shadowFactor * kDiffuseStrength * uDiffuseWeight;
+}
+
+/* Calculate diffuse lighting from the light that follows the camera, so what faces the viewer is lit
+   however the model is turned, as Adobe Acrobat's CAD lighting does */
+vec3 calcFillDiffuse(vec3 normal, vec3 diffuseContrib)
+{
+    if (uFillIntensity <= 0.0)
+        return vec3(0.0);
+
+    /* A surface turning away from the camera darkens faster than the cosine of the angle: Adobe Acrobat's
+       does, to dark grey near 90 degrees. kFillFalloff is the power of the cosine, set against the ball
+       bearings of a model drawn in Acrobat (red channel at 0, .25, .5, .7 and .85 of a ball's radius:
+       Acrobat 223 204 188 171 151, here 212 204 191 175 152). */
+    float diff = pow(max(dot(normal, normalize(uFillDir)), 0.0), kFillFalloff);
+
+    return diff * diffuseContrib * uFillIntensity * kDiffuseStrength * uDiffuseWeight;
+}
+
+/* Calculate specular lighting from the camera's light: the highlight, which needs no shadow */
+vec3 calcFillSpecular(vec3 normal, vec3 specularContrib, float shininess)
+{
+    if (uFillIntensity <= 0.0)
+        return vec3(0.0);
+
+    vec3 L = normalize(uFillSpecDir);
+    vec3 V = normalize(uViewPos - FragPos);
+
+    if (dot(normal, L) <= 0.0)
+        return vec3(0.0);
+
+    vec3 R = 2.0 * dot(normal, L) * normal - L;
+
+    /* A broad highlight, a fifth of a ball's radius across at shininess 1, as Acrobat draws it; the sun's
+       exponent (128 there) gives a spot too small to see */
+    float power = shininess <= 1.0 ? mix(4.0, 16.0, clamp(shininess, 0.0, 1.0)) : min(shininess, 32.0);
+
+    return specularContrib * pow(max(dot(R, V), 0.0), power) * kSpecularStrength * 1.8;
 }
 
 /* Calculate specular lighting from a directional light (sun) */
@@ -257,10 +303,6 @@ void main()
         return;
     }
 
-    // DEBUG: Test if back-facing fragments are even executing
-   // FragColor = gl_FrontFacing ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 1.0, 1.0);
-   // return;
-
     if (uWireframe)
     {
         FragColor = vec4(1.0, 0.0, 0.0, 1.0);
@@ -274,16 +316,11 @@ void main()
         {
             // TEXT RENDERING: Font atlas glyph coverage in ALPHA channel
             vec4 tex = texture(uMaterial.diffuseMap, TexCoords);
-            
-            // Font atlas: RGB=white (ignored), Alpha=glyph coverage (0-1)
-            float glyphCoverage = tex.a;
-            
-            // Vertex color contains the desired text color
-            vec3 textColor = toLinear(Color * uMaterial.tint);
-            
-            // Use glyph coverage as the alpha for the text color
+
+            // Glyph coverage in alpha, sharpened so thin strokes are solid
+            float glyphCoverage = smoothstep(0.05, 0.5, tex.a);
+            vec3 textColor = toLinear(Color); // not times the tint (black here)
             FragColor = vec4(textColor, glyphCoverage * uMaterial.alpha);
-           // FragColor = vec4(textColor, glyphCoverage);
         }
         else
         {
@@ -358,8 +395,6 @@ void main()
         if (uVertexMaterial)
         {
             color = VDiffuseColor;
-            /* A textured triangle among materials shows its texture, as on
-               the lit path below */
             if (uMaterial.hasDiffuseMap && VUvSet > 0.5)
                 color = toLinear(texture(uMaterial.diffuseMap, TexCoords).rgb);
             alpha = clamp(VAlpha * uMaterial.alpha, 0.0, 1.0);
@@ -368,7 +403,6 @@ void main()
         {
             vec4 texel = uMaterial.hasDiffuseMap ? texture(uMaterial.diffuseMap, TexCoords)
                                                  : vec4(uMaterial.diffuse, 1.0);
-            /* A fully clear texel draws nothing, and writes no depth */
             if (uMaterial.hasDiffuseMap && texel.a < 0.5 / 255.0)
                 discard;
             color = toLinear(texel.rgb);
@@ -376,7 +410,6 @@ void main()
         }
 
         FragColor = vec4(clamp(color, 0.0, 1.0), clamp(alpha, 0.0, 1.0));
-		//FragColor = vec4(TexCoords, 0.0, 1.0); /* For displaying texture coordinates */
         return;
     }
 
@@ -412,10 +445,12 @@ void main()
         vec3 diffuseTerm = calcDirDiffuse(uDirLight, normal, diffuseContrib);
         diffuseTerm += calcPointDiffuse(uPointLight, normal, FragPos,
             diffuseContrib);
+        diffuseTerm += calcFillDiffuse(normal, diffuseContrib);
         vec3 specularTerm = calcDirSpecular(uDirLight, normal, specularContrib,
             shininess);
         specularTerm += calcPointSpecular(uPointLight, normal, FragPos,
             specularContrib, shininess);
+        specularTerm += calcFillSpecular(normal, specularContrib, shininess);
 
           /* Final color: for vertex-material shading, use material channels directly.
               Multiplying by vertex Color can desaturate intended PRC diffuse colors. */
@@ -450,10 +485,12 @@ void main()
     vec3 diffuseTerm = calcDirDiffuse(uDirLight, normal, diffuseContrib);
     diffuseTerm += calcPointDiffuse(uPointLight, normal, FragPos,
         diffuseContrib);
+    diffuseTerm += calcFillDiffuse(normal, diffuseContrib);
     vec3 specularTerm = calcDirSpecular(uDirLight, normal, specularContrib,
         uMaterial.shininess);
     specularTerm += calcPointSpecular(uPointLight, normal, FragPos,
         specularContrib, uMaterial.shininess);
+    specularTerm += calcFillSpecular(normal, specularContrib, uMaterial.shininess);
 
     /* Final color.  Tint is ambient */
     //vec3 color = 0.1 * uMaterial.tint + ambientTerm + diffuseTerm * Color + specularTerm;

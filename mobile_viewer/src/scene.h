@@ -67,6 +67,11 @@ public:
     constexpr bool &backfaceCull() { return _backfaceCull; }
     constexpr float &ambientWeight() { return _ambientWeight; }
     constexpr float ambientWeight() const { return _ambientWeight; }
+
+    /** How strongly the light that follows the camera shines; 0 is off. */
+    constexpr float &fillIntensity() { return _fillIntensity; }
+    constexpr float fillIntensity() const { return _fillIntensity; }
+
     constexpr float &diffuseWeight() { return _diffuseWeight; }
     constexpr float diffuseWeight() const { return _diffuseWeight; }
     constexpr int &normalDebugMode() { return _normalDebugMode; }
@@ -140,6 +145,7 @@ private:
     bool _fullbright;
     float _ambientWeight;
     float _diffuseWeight;
+    float _fillIntensity;
     int _normalDebugMode;
 
     DirLight _dirLight;
@@ -174,7 +180,8 @@ private:
 
     bool convertTree(prc_context *ctx, prc_api_data data, prc_api_product *api_product,
         Product *app_product, Product *heap, uint32_t *product_count,
-        Vector4 *minBound, Vector4 *maxBound, uint8_t *font_atlas_created);
+        Vector4 *minBound, Vector4 *maxBound, uint8_t *font_atlas_created,
+        const Matrix4 &parentMatrix = Matrix4(1.0f), uint8_t parentIdentity = 1);
 
     bool addRepItems(prc_context *ctx, prc_api_data data, prc_api_part *api_part,
         Product *app_product, Product *heap, uint32_t *product_count,

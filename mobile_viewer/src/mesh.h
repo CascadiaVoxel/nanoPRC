@@ -59,6 +59,8 @@ public:
     inline void setModel(const Matrix4 &model) { _shader.setMatrix4(uModel, model); }
     inline void setView(const Matrix4 &view) { _shader.setMatrix4(uView, view); }
     inline void setProjection(const Matrix4 &projection) { _shader.setMatrix4(uProjection, projection); }
+    /* The pixel size of the viewport drawn to: markup placed in pixels needs it */
+    inline void setViewport(float width, float height) { _shader.setVector2(uViewport, Vector2(width, height)); }
 
     inline void setViewPos(const Vector3 &viewPos)
     {
@@ -80,6 +82,16 @@ public:
         _shader.setVector3(uPointLight_position, light.position);
         _shader.setVector3(uPointLight_color, light.color);
         _shader.setFloat(uPointLight_intensity, light.intensity);
+    }
+
+    /** The light that follows the camera: toward_camera is the direction from the scene to the camera, in
+        world space; toward_highlight is the direction to where its highlight shines from. An intensity of 0
+        switches it off. */
+    inline void setFillLight(const Vector3 &toward_camera, const Vector3 &toward_highlight, float intensity)
+    {
+        _shader.setVector3(uFillDir, toward_camera);
+        _shader.setVector3(uFillSpecDir, toward_highlight);
+        _shader.setFloat(uFillIntensity, intensity);
     }
 
     inline void setSkyColorHorizon(const Vector3 &skyColorHorizon) { _shader.setVector3(uSkyColorHorizon, skyColorHorizon); }
@@ -135,6 +147,7 @@ private:
     int uModel;
     int uView;
     int uProjection;
+    int uViewport;
 
     int uViewPos;
 
@@ -144,6 +157,9 @@ private:
     int uPointLight_position;
     int uPointLight_color;
     int uPointLight_intensity;
+    int uFillDir;
+    int uFillSpecDir;
+    int uFillIntensity;
     int uSkyColorHorizon;
     int uSkyColorZenith;
 

@@ -110,7 +110,7 @@ prc_build_iso_cylinder_from_circle_data(prc_context *ctx,
         axis.y = 0.0;
         axis.z = 1.0;
     }
-    code = prc_vec_normalize(&axis);
+    code = prc_vec_normalize_sqrt(&axis);
     if (code < 0)
     {
         prc_error(ctx, code, "Degenerate cylinder axis in prc_build_iso_cylinder_from_circle_data\n");
@@ -196,7 +196,7 @@ prc_build_iso_cylinder_from_circle_data(prc_context *ctx,
             ref_axis.z = 1.0;
         }
         prc_vec_cross(ref_axis, axis, &x_axis);
-        code = prc_vec_normalize(&x_axis);
+        code = prc_vec_normalize_sqrt(&x_axis);
         if (code < 0)
         {
             x_axis.x = 1.0;
@@ -206,7 +206,7 @@ prc_build_iso_cylinder_from_circle_data(prc_context *ctx,
     }
 
     prc_vec_cross(axis, x_axis, &y_axis);
-    code = prc_vec_normalize(&y_axis);
+    code = prc_vec_normalize_sqrt(&y_axis);
     if (code < 0)
     {
         y_axis.x = 0.0;
@@ -257,9 +257,9 @@ prc_compute_circle_angle_basis(const prc_vec3 *plane_normal, prc_vec3 *u_axis, p
     }
 
     prc_vec_cross(ref_axis, normal, u_axis);
-    prc_vec_normalize(u_axis);
+    prc_vec_normalize_sqrt(u_axis);
     prc_vec_cross(normal, *u_axis, v_axis);
-    prc_vec_normalize(v_axis);
+    prc_vec_normalize_sqrt(v_axis);
 }
 
 static double
@@ -352,7 +352,7 @@ prc_build_iso_torus_from_circle_data(prc_context *ctx,
         torus_axis.y = 0.0;
         torus_axis.z = 1.0;
     }
-    code = prc_vec_normalize(&torus_axis);
+    code = prc_vec_normalize_sqrt(&torus_axis);
     if (code < 0)
     {
         prc_error(ctx, code, "Degenerate torus axis in prc_build_iso_torus_from_circle_data\n");
@@ -425,20 +425,20 @@ prc_build_iso_torus_from_circle_data(prc_context *ctx,
     }
 
     prc_vec_cross(torus_reference, torus_axis, &x_axis);
-    code = prc_vec_normalize(&x_axis);
+    code = prc_vec_normalize_sqrt(&x_axis);
     if (code < 0)
     {
         x_axis.x = 1.0;
         x_axis.y = 0.0;
         x_axis.z = 0.0;
-        code = prc_vec_normalize(&x_axis);
+        code = prc_vec_normalize_sqrt(&x_axis);
         if (code < 0)
         {
             return code;
         }
     }
     prc_vec_cross(torus_axis, x_axis, &y_axis);
-    code = prc_vec_normalize(&y_axis);
+    code = prc_vec_normalize_sqrt(&y_axis);
     if (code < 0)
     {
         y_axis.x = 0.0;
@@ -1434,7 +1434,7 @@ prc_create_deduced_curve(prc_context *ctx, prc_compressed_curve *src_curve,
                 prc_vec_cross(src_rad_vec, chord, &des_normal);
             }
 
-            if (prc_vec_normalize(&des_normal) < 0)
+            if (prc_vec_normalize_sqrt(&des_normal) < 0)
             {
                 des_curve->curve_type = PRC_HCG_Line;
                 des_curve->hcg_line.type = PRC_HCG_Line;
@@ -1470,10 +1470,10 @@ prc_create_deduced_curve(prc_context *ctx, prc_compressed_curve *src_curve,
 
                 prc_vec3 mid_arc_offset;
                 prc_vec_sub(chord_mid, des_center, &mid_arc_offset);
-                if (prc_vec_normalize(&mid_arc_offset) < 0)
+                if (prc_vec_normalize_sqrt(&mid_arc_offset) < 0)
                 {
                     prc_vec_cross(chord, des_normal, &mid_arc_offset);
-                    prc_vec_normalize(&mid_arc_offset);
+                    prc_vec_normalize_sqrt(&mid_arc_offset);
                 }
                 prc_vec_scale(radius, &mid_arc_offset);
                 prc_vec_add(des_center, mid_arc_offset, &p_circle_des->middle_of_arc.point);
@@ -1527,7 +1527,7 @@ prc_create_deduced_curve(prc_context *ctx, prc_compressed_curve *src_curve,
                 prc_vec_cross(v1, v2, &des_normal);
             }
         }
-        prc_vec_normalize(&des_normal);
+        prc_vec_normalize_sqrt(&des_normal);
 
         /* Save original raw normal direction for geometric reference */
         prc_vec3 raw_normal = des_normal;
@@ -1599,7 +1599,7 @@ prc_create_deduced_curve(prc_context *ctx, prc_compressed_curve *src_curve,
             /* --- STANDARD CHORD BISECTOR RULE --- (Cylinders, Sphere Meridians, Torus Minors) */
             prc_vec3 bisector_dir;
             prc_vec_cross(chord, des_normal, &bisector_dir);
-            prc_vec_normalize(&bisector_dir);
+            prc_vec_normalize_sqrt(&bisector_dir);
 
             double dist_to_center = 0.0;
             if (radius > half_chord_len)
@@ -1659,7 +1659,7 @@ prc_create_deduced_curve(prc_context *ctx, prc_compressed_curve *src_curve,
                 {
                     /* For axial projection, compute mid - arc directly outward from center to chord midpoint */
                     prc_vec_sub(chord_mid, des_center, &mid_arc_offset);
-                    prc_vec_normalize(&mid_arc_offset);
+                    prc_vec_normalize_sqrt(&mid_arc_offset);
                 }
                 else
                 {
@@ -1978,7 +1978,7 @@ prc_deduce_iso_trim_curve(prc_context *ctx,
                     prc_vec_sub(maj_info.end_point, maj_info.center, &v2);
                     prc_vec_cross(v1, v2, &torus_data->normal);
                 }
-                prc_vec_normalize(&torus_data->normal);
+                prc_vec_normalize_sqrt(&torus_data->normal);
             }
         }
     }

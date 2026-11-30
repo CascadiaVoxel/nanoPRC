@@ -15,6 +15,8 @@ set(MOBILE_VIEWER_SOURCES
     "src/skybox.cpp"
     "src/shader.cpp"
     "src/composite.cpp"
+    "src/graphics2d.cpp"
+    "src/text.cpp"
     "../thirdparty/imgui/imgui.cpp"
 	"../thirdparty/imgui/imgui_draw.cpp"
 	"../thirdparty/imgui/imgui_widgets.cpp"
@@ -127,6 +129,9 @@ elseif(EMSCRIPTEN)
         "--shell-file=${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html"
     )
 
+    #target_compile_options(mobile_viewer PRIVATE "-g")
+    #target_link_options(mobile_viewer PRIVATE "-g")
+
     # Debug-only diagnostics: -g keeps DWARF debug info in the wasm binary so
     # browser-side C/C++ source debugging works (see mobile_viewer/README.md
     # -- Chrome/Edge's "C/C++ DevTools Support (DWARF)" extension, or VS
@@ -138,10 +143,11 @@ elseif(EMSCRIPTEN)
     # gets emcc's own default -g/-O0 compile flags for the actual source
     # files on top of these
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        target_compile_options(mobile_viewer PRIVATE "-g" "-fsanitize=address")
         target_link_options(mobile_viewer PRIVATE
             "-g"
             "-sASSERTIONS=2"
-            "-sSAFE_HEAP=1"
+            "-fsanitize=address"
         )
     endif()
 elseif(IOS)

@@ -86,6 +86,7 @@ struct Material
         specular = material.specular;
         shininess = material.shininess;
         tint = material.tint;
+        alpha = material.alpha;
 
         setDiffuseTexture(material.diffuseTexture);
         setSpecularTexture(material.specularTexture);

@@ -308,6 +308,7 @@ static bool drawDebugMenu(Scene &scene, Camera &camera, float deltaTime, int sha
             }
             ImGui::SliderFloat("Ambient Weight", &scene.ambientWeight(), 0.0f, 2.5f, "%.3f");
             ImGui::SliderFloat("Diffuse Weight", &scene.diffuseWeight(), 0.0f, 2.5f, "%.3f");
+            ImGui::SliderFloat("Camera Light", &scene.fillIntensity(), 0.0f, 3.0f, "%.3f");
             ImGui::SliderFloat("Sun Altitude", &g_atmosphere.sunAltitude, 0.0f, 360.0f);
             ImGui::SliderFloat("Sun Azimuth", &g_atmosphere.sunAzimuth, 0.0f, 360.0f);
             ImGui::SliderFloat("Sun Intensity", &g_atmosphere.sunIntensity, 0.0f, 10.0f);
@@ -439,8 +440,7 @@ int main(int argc, char *argv[])
   In WebGL 2.0, extensions remain disabled until gl.getExtension(...) is explicitly called!*/
 #if defined(__EMSCRIPTEN__)
     EM_ASM({
-        const canvas = Module.canvas || document.getElementById('canvas');
-        const gl = canvas ? canvas.getContext('webgl2') : null;
+        const gl = (typeof GL != 'undefined' && GL.currentContext) ? GL.currentContext.GLctx : null;
         if (gl) {
             gl.getExtension('EXT_color_buffer_float');
             gl.getExtension('EXT_color_buffer_half_float');
@@ -449,6 +449,7 @@ int main(int argc, char *argv[])
         }
         });
 #endif
+
 
     SDL_GL_MakeCurrent(window, glContext);
     ResolveGLES3Extensions();
@@ -515,6 +516,8 @@ int main(int argc, char *argv[])
     int mouseUpX = 0, mouseUpY = 0;
     int mouseDownX = 0, mouseDownY = 0;
     bool mouseOverUI = false;
+    float initialPinchDist = 0.0f;
+    Matrix4 pinchStartMat = Matrix4(1.0f);
     Matrix4 currMat = Matrix4(1.0f);
     Matrix4 transToCenter = Matrix4(1.0f);
     Matrix4 transFromCenter = Matrix4(1.0f);
@@ -611,7 +614,68 @@ int main(int argc, char *argv[])
                     engine.viewerScene.resize(w, h, g_renderScale, shadowResolution, enableShadows);
                 }
             }
-            else if (event.type == SDL_EVENT_MOUSE_MOTION)
+            else if (event.type == SDL_EVENT_FINGER_DOWN && !mouseOverUI)
+            {
+                for (int i = 0; i < 2; ++i)
+                {
+                    if (!activeFingers[i].active)
+                    {
+                        activeFingers[i] = { event.tfinger.fingerID, event.tfinger.x * w, event.tfinger.y * h, true };
+                        break;
+                    }
+                }
+                if (activeFingers[0].active && activeFingers[1].active)
+                {
+                    mouseDown = false;
+                    mouseMoved = false;
+                    float dx = activeFingers[1].x - activeFingers[0].x;
+                    float dy = activeFingers[1].y - activeFingers[0].y;
+                    initialPinchDist = sqrtf(dx * dx + dy * dy);
+                    if (engine.viewerScene.models() != nullptr && engine.viewerScene.mumProducts() > 0)
+                        pinchStartMat = engine.viewerScene.models()[0].model();
+                }
+            }
+            else if (event.type == SDL_EVENT_FINGER_UP)
+            {
+                for (int i = 0; i < 2; ++i)
+                {
+                    if (activeFingers[i].active && activeFingers[i].id == event.tfinger.fingerID)
+                        activeFingers[i].active = false;
+                }
+                initialPinchDist = 0.0f;
+                for (int i = 0; i < 2; ++i)
+                {
+                    if (activeFingers[i].active)
+                    {
+                        mouseUpX = mouseDownX = (int)activeFingers[i].x;
+                        mouseUpY = mouseDownY = (int)activeFingers[i].y;
+                        if (engine.viewerScene.models() != nullptr && engine.viewerScene.mumProducts() > 0)
+                            currMat = engine.viewerScene.models()[0].model();
+                    }
+                }
+            }
+            else if (event.type == SDL_EVENT_FINGER_MOTION && !mouseOverUI)
+            {
+                for (int i = 0; i < 2; ++i)
+                {
+                    if (activeFingers[i].active && activeFingers[i].id == event.tfinger.fingerID)
+                    {
+                        activeFingers[i].x = event.tfinger.x * w;
+                        activeFingers[i].y = event.tfinger.y * h;
+                    }
+                }
+                if (activeFingers[0].active && activeFingers[1].active && initialPinchDist > 1.0f &&
+                    engine.viewerScene.models() != nullptr && engine.viewerScene.mumProducts() > 0)
+                {
+                    float dx = activeFingers[1].x - activeFingers[0].x;
+                    float dy = activeFingers[1].y - activeFingers[0].y;
+                    float currDist = sqrtf(dx * dx + dy * dy);
+                    float scaleFactor = clamp(currDist / initialPinchDist, 0.1f, 10.0f);
+                    Matrix4 scaleMat = mutil::scale(Matrix4(1.0f), Vector3(scaleFactor, scaleFactor, scaleFactor));
+                    engine.viewerScene.models()[0].setModel(transFromCenter * scaleMat * transToCenter * pinchStartMat);
+                }
+            }
+            else if (event.type == SDL_EVENT_MOUSE_MOTION && !(activeFingers[0].active && activeFingers[1].active))
             {
                 mouseMoved = true;
                 mouseDownX = (int)event.motion.x;
@@ -622,7 +686,8 @@ int main(int argc, char *argv[])
                     mouseUpY = mouseDownY;
                 }
             }
-            else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT)
+            else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT &&
+                !(activeFingers[0].active && activeFingers[1].active))
             {
                 if (engine.viewerScene.models() != nullptr && engine.viewerScene.mumProducts() > 0)
                     currMat = engine.viewerScene.models()[0].model();
@@ -641,6 +706,7 @@ int main(int argc, char *argv[])
         }
         // Arcball rotation & wheel zoom on root product
         if (((mouseDown && mouseMoved && !mouseOverUI) || wheelDelta != 0.0f) &&
+            !(activeFingers[0].active && activeFingers[1].active) &&
             engine.viewerScene.models() != nullptr && engine.viewerScene.mumProducts() > 0)
         {
             Matrix4 mat;

@@ -31,6 +31,17 @@
 #define SHADOW_MAP_TEXTURE_UNIT 8
 #define COMPOSITE_TEXTURE_UNIT 9
 
+/* How strongly the light that follows the camera shines by default (see Lighting.fill_intensity). Set so a
+   0.69 grey face looking at the camera draws at about 185 of 255 with the sun on, as Adobe Acrobat draws it
+   (measured on a ball bearing model: Acrobat 184 to 192, here 176 to 192 at 2.5 with the ambient turned down). */
+static const float kDefaultFillIntensity = 2.5f;
+
+/* Where the camera's light shines, the ambient light is turned down to this fraction of the weight set, so
+   a colour with no blue in it (a pure yellow, say) is not lifted toward white by an ambient colour of white
+   that the file gives: with it Acrobat's yellow (208, 208, 64) is matched within 8 at a fill of 2.5. The
+   fraction is reached at a fill of kDefaultFillIntensity, and is reached gradually below it. */
+static const float kAmbientWithFill = 0.55f;
+
 static const Vertex kPlaneVertices[] = {
     Vertex{
         Vector3{-0.5f, 0.0f, -0.5f},
@@ -352,6 +363,9 @@ void Scene::render(Camera *camera)
 
     glDisable(GL_CULL_FACE);
 
+    /* Resolve the multisampled scene into the texture that bloom and the composite read */
+    _compositor->resolve();
+
     /* Composite render */
     glBindFramebuffer(GL_FRAMEBUFFER, _outputFramebuffer);
     glViewport(0, 0, _width, _height);
@@ -416,8 +430,24 @@ static void setBounds(prc_context *ctx, Product *app_child, prc_api_tess *tess,
     /* Adjust the bounding boxes for the model by the matrix */
     if (!is_identity)
     {
-        min_bound = matrix * app_child->bboxMin();
-        max_bound = matrix * app_child->bboxMax();
+        /* A rotation turns the box's two corners into corners that are no longer the least and the
+           greatest: carry all eight and take the box of them */
+        Vector4 lo = app_child->bboxMin();
+        Vector4 hi = app_child->bboxMax();
+        min_bound = Vector4(FLT_MAX);
+        max_bound = Vector4(-FLT_MAX);
+        for (int c = 0; c < 8; c++)
+        {
+            Vector4 corner = matrix * Vector4((c & 1) ? hi.x : lo.x, (c & 2) ? hi.y : lo.y,
+                (c & 4) ? hi.z : lo.z, lo.w);
+
+            min_bound.x = std::fmin(min_bound.x, corner.x);
+            min_bound.y = std::fmin(min_bound.y, corner.y);
+            min_bound.z = std::fmin(min_bound.z, corner.z);
+            max_bound.x = std::fmax(max_bound.x, corner.x);
+            max_bound.y = std::fmax(max_bound.y, corner.y);
+            max_bound.z = std::fmax(max_bound.z, corner.z);
+        }
         app_child->setBoundingBox(min_bound, max_bound);
     }
 
@@ -530,7 +560,7 @@ bool Scene::addRepItems(prc_context *ctx, prc_api_data data, prc_api_part *api_p
                 itemMax);
 
             /* Attach the model */
-            if (!app_child->attach(ctx, data, tess))
+            if (!app_child->attach(ctx, data, tess, *getTextRenderPtr()))
                 return false;
 
             if (tess_line != NULL && tess_line->type == PRC_API_TESS_3D_Wire_Extra)
@@ -542,7 +572,7 @@ bool Scene::addRepItems(prc_context *ctx, prc_api_data data, prc_api_part *api_p
                 line_companion->setEnabled(_showExtraWireOverlays);
                 line_companion->setModel(Matrix4(1.0f));
                 line_companion->setBoundingBox(app_child->bboxMin(), app_child->bboxMax());
-                if (!line_companion->attach(ctx, data, tess_line))
+                if (!line_companion->attach(ctx, data, tess_line, *getTextRenderPtr()))
                     return false;
 
                 app_child->setRenderCompanion(line_companion);
@@ -563,7 +593,8 @@ bool Scene::addRepItems(prc_context *ctx, prc_api_data data, prc_api_part *api_p
    convert it to the tree that is used by this application */
 bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *api_product,
                  Product *app_product, Product *heap, uint32_t *product_count,
-                 Vector4 *minBound, Vector4 *maxBound, uint8_t *font_atlas_created)
+                 Vector4 *minBound, Vector4 *maxBound, uint8_t *font_atlas_created,
+                 const Matrix4 &parentMatrix, uint8_t parentIdentity)
 {
     uint8_t has_tess = prc_api_model_item_is_part(ctx, api_product);
     prc_api_tess *tess;
@@ -608,11 +639,19 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
         app_product->setModel(Matrix4(1.0f));
     }
 
+    /* The product's place in the scene is its own location within its parent's, so the whole chain of
+       locations from the root: the matrix is what the drawing composes down the tree (Product::update),
+       and what the bounds must use, or everything below a placed sub-assembly is bounded where it is not
+       drawn and the view centres on the wrong point. */
+    const uint8_t world_identity = parentIdentity && location.is_identity;
+    const Matrix4 world_matrix = world_identity ? Matrix4(1.0f) : parentMatrix * matrix;
+
     if (api_product->attributes.num_base_attributes > 0)
     {
         app_product->setAttributes(&api_product->attributes);
     }
     *product_count += 1;
+
 
     /* Special yoga pose if we have a part */
     include_part = (has_part != 0) &&
@@ -637,8 +676,8 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
 
             /* The part can carry its own local coordinate system, and be
                removed, as its items can (see addRepItems) */
-            Matrix4 part_matrix = matrix;
-            uint8_t part_identity = location.is_identity;
+            Matrix4 part_matrix = world_matrix;
+            uint8_t part_identity = world_identity;
             Vector4 partRemovedMin = Vector4(FLT_MAX), partRemovedMax = Vector4(-FLT_MAX);
             Vector4 *partMin = minBound, *partMax = maxBound;
 
@@ -668,7 +707,7 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
             {
                 setBounds(ctx, app_child, api_product->part->tess, part_matrix,
                     part_identity, partMin, partMax);
-                if (!app_child->attach(ctx, data, api_product->part->tess))
+                if (!app_child->attach(ctx, data, api_product->part->tess, *getTextRenderPtr()))
                     return false;
             }
 
@@ -687,9 +726,8 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
         {
             Product *app_child = app_product->getChildFromHeap(i + start_index, heap, product_count); /* Note no + after this as it occurs in convertTree */
             app_child->setParent(app_product);
-            if (!convertTree(ctx, data, api_product->children + i, app_child, heap,
-                product_count, minBound, maxBound, font_atlas_created))
-                return false;
+            convertTree(ctx, data, api_product->children + i, app_child, heap,
+                product_count, minBound, maxBound, font_atlas_created, world_matrix, world_identity);
         }
     }
 
@@ -700,6 +738,15 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
 
         for (k = 0; k < num_markups; k++)
         {
+
+            /* A markup that is hidden (see prc_api_markup.visible) is loaded switched off, and kept out of
+               the scene's bounds so the view fits what is drawn, as a removed item is. Adobe Acrobat does not
+               draw it. */
+            const bool hiddenMarkup = !api_product->markup[k].visible;
+            Vector4 hiddenMin = Vector4(FLT_MAX), hiddenMax = Vector4(-FLT_MAX);
+            Vector4 *markupMin = hiddenMarkup ? &hiddenMin : minBound;
+            Vector4 *markupMax = hiddenMarkup ? &hiddenMax : maxBound;
+
             /* If it has both graphics and text primitives we will create a
              * parent and then two children, one for the graphics and one for
              * the text. If it has only graphics or only text, we will not create
@@ -716,6 +763,8 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
                 *product_count += 1;
                 app_child->setParent(app_product);
                 app_child->setName(api_product->markup[k].name);
+                if (hiddenMarkup)
+                    app_child->setEnabled(false);
                 app_child->setModel(Matrix4(1.0f));
                 continue;
             }
@@ -730,6 +779,8 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
                 app_markup_parent->createChildren(2);
                 app_markup_parent->setParent(app_product);
                 app_markup_parent->setName(api_product->markup[k].name);
+                if (hiddenMarkup)
+                    app_markup_parent->setEnabled(false);
                 app_markup_parent->setModel(Matrix4(1.0f));
                 setBounds(ctx, app_markup_parent, tess, matrix, location.is_identity, minBound,
                     maxBound);
@@ -742,14 +793,32 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
                 /* Append a _1 to the name */
                 std::string markup_name = std::string(api_product->markup[k].name) + "_1";
                 app_child->setName(markup_name.c_str());
-
+                if (hiddenMarkup)
+                    app_markup_parent->setEnabled(false);
                 app_child->setModel(Matrix4(1.0f));
-                setBounds(ctx, app_child, tess, matrix, location.is_identity, minBound,
-                    maxBound);
-                if (!app_child->attach(ctx, data, tess))
+                setBounds(ctx, app_markup_parent, tess, matrix, location.is_identity, markupMin,
+                    markupMax);
+                if (!app_child->attach(ctx, data, tess, *getTextRenderPtr()))
                     return false;
+
+                /* Now handle the text portion */
+                Product *app_child_text = app_markup_parent->getChildFromHeap(1, heap, product_count);
+                *product_count += 1;
+                app_child_text->setParent(app_markup_parent);
+
+                /* Append a _2 to the name */
+                std::string markup_name2 = std::string(api_product->markup[k].name) + "_2";
+                app_child_text->setName(markup_name2.c_str());
+                if (hiddenMarkup)
+                    app_child->setEnabled(false);
+                app_child_text->setModel(Matrix4(1.0f));
+                setBounds(ctx, app_child_text, tess, world_matrix, world_identity, markupMin,
+                    markupMax);
+                if (!app_child_text->attachTextContent(ctx, data, tess, *getTextRenderPtr()))
+                    return false;
+
             }
-            else if (tess->num_line_primitives > 0)
+            else if (tess->num_line_primitives > 0 || tess->num_text_primitives > 0)
             {
                 Product *app_child = app_product->getChildFromHeap(k, heap, product_count);
                 *product_count += 1;
@@ -759,12 +828,21 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
                 tess = prc_api_get_markup_tessellation(ctx, api_product, k);
                 app_child->setName(api_product->markup[k].name);
                 app_child->setModel(Matrix4(1.0f));
-                setBounds(ctx, app_child, tess, matrix, location.is_identity, minBound,
-                    maxBound);
-                if (!app_child->attach(ctx, data, tess))
-                    return false;
+                setBounds(ctx, app_child, tess, world_matrix, world_identity, markupMin,
+                    markupMax);
+                /* Just a single child for this markup */
+                if (tess->num_line_primitives > 0)
+                {
+                    if (!app_child->attach(ctx, data, tess, *getTextRenderPtr()))
+                        return false;
+                }
+                else if (tess->num_text_primitives > 0)
+                {
+                    if (!app_child->attachTextContent(ctx, data, tess, *getTextRenderPtr()))
+                        return false;
+                }
             }
-            else if (tess->num_line_primitives == 0)
+            else if (tess->num_line_primitives == 0 && tess->num_text_primitives == 0)
             {
                 /* No geometry for this markup, but we still want to create a node for it in the tree */
                 Product *app_child = app_product->getChildFromHeap(k, heap, product_count);
@@ -772,8 +850,10 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
                 app_child->setParent(app_product);
                 app_child->setName(api_product->markup[k].name);
                 app_child->setModel(Matrix4(1.0f));
-                setBounds(ctx, app_child, tess, matrix, location.is_identity, minBound,
-                    maxBound);
+                if (hiddenMarkup)
+                    app_child->setEnabled(false);
+                setBounds(ctx, app_child, tess, world_matrix, world_identity, markupMin,
+                    markupMax);
                 /* Just don't attach it though */
             }
         }
@@ -1328,7 +1408,7 @@ Scene::Scene() : _products(nullptr), _nproducts(0),
                  _groundHeight(-10.0f), _groundSize(Vector2(100.0f, 100.0f)), _enableGround(false),
                  _shadowShader(nullptr), _shadowMap(nullptr),
                  _compositeShader(nullptr), _compositor(nullptr),
-                 _fullbright(false), _ambientWeight(1.0f), _diffuseWeight(1.0f),
+                 _fullbright(false), _ambientWeight(1.0f), _diffuseWeight(1.0f), _fillIntensity(kDefaultFillIntensity),
                  _normalDebugMode(0), _backfaceCull(false),
                  _enableBloom(true), _bloom(nullptr),
                  _enableToneMapping(true), _enableMotion(true),
@@ -1352,15 +1432,31 @@ void Scene::renderModels(Camera *camera) const
     _meshShader->setProjection(camera->projection());
     _meshShader->setViewPos(camera->position());
 
+    {
+        /* Markup placed in pixels (labels, Frame Draw lines) is sized against the viewport drawn to */
+        GLint viewport[4];
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        _meshShader->setViewport((float)viewport[2], (float)viewport[3]);
+    }
+
+
     /* Lighting */
     _meshShader->setDirLight(_dirLight);
     _meshShader->setPointLight(_pointLight);
+    /* The fill light shines from the camera: toward it is against the way the camera looks */
+    {
+        /* Its highlight shines from up and to the left of the camera, as Adobe Acrobat's does: on a ball it
+           sits up and to the left of the ball's centre */
+        const Vector3 toward_highlight = -camera->front() * 0.58f + camera->up() * 0.52f - camera->right() * 0.62f;
+
+        _meshShader->setFillLight(-camera->front(), toward_highlight, _fillIntensity);
+    }
     _meshShader->setSkyColorHorizon(_skybox->horizonColor());
     _meshShader->setSkyColorZenith(_skybox->zenithColor());
 
     _meshShader->setWireframe(_wireframe);
     _meshShader->setFullbright(_fullbright);
-    _meshShader->setAmbientWeight(_ambientWeight);
+    _meshShader->setAmbientWeight(_ambientWeight * (1.0f - (1.0f - kAmbientWithFill) * clamp(_fillIntensity / kDefaultFillIntensity, 0.0f, 1.0f)));
     _meshShader->setDiffuseWeight(_diffuseWeight);
     _meshShader->setDebugMode(_normalDebugMode);
 
@@ -1389,6 +1485,14 @@ void Scene::renderModels(Camera *camera) const
     Product &root = _products[0];
     root.update();
     root.render(_meshShader);
+
+    /* Markup text last and with no depth test, so a label is never behind a lead line or the model */
+    /* A label's quads face the camera whichever way round they are wound, so back-face culling must not
+       reach them, or the labels vanish when it is on */
+    glDisable(GL_CULL_FACE);
+    root.renderText(_meshShader);
+    if (_backfaceCull)
+        glEnable(GL_CULL_FACE);
 
     /* Render ground */
     if (_enableGround && 0)

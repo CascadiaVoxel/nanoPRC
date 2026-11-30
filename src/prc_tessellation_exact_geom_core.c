@@ -2983,6 +2983,348 @@ prc_drop_zero_uv_area_triangles(const prc_vec2 *uv, uint32_t *triangles, uint32_
     return kept;
 }
 
+/* An edge of a fringe triangle, keyed by the uv of its ends, so that the triangles on either side
+   of it match even when each keeps its own copy of a shared corner */
+typedef struct prc_uv_edge_ref_s
+{
+    prc_vec2 a, b;      /* ends, the lesser (by u, then v) first */
+    uint32_t triangle;
+    uint32_t slot;      /* 0 for corners 0-1, 1 for 1-2, 2 for 2-0 */
+} prc_uv_edge_ref;
+
+/* The triangle of a prc_uv_edge_ref whose edge a swap has removed */
+#define PRC_FRINGE_EDGE_REMOVED 0xFFFFFFFFu
+
+static int
+prc_uv_less(prc_vec2 p, prc_vec2 q)
+{
+    return p.x < q.x || (p.x == q.x && p.y < q.y);
+}
+
+static int
+prc_compare_uv_edge_refs(const void *pa, const void *pb)
+{
+    const prc_uv_edge_ref *ea = (const prc_uv_edge_ref *)pa;
+    const prc_uv_edge_ref *eb = (const prc_uv_edge_ref *)pb;
+
+    if (prc_uv_less(ea->a, eb->a))
+        return -1;
+    if (prc_uv_less(eb->a, ea->a))
+        return 1;
+    if (prc_uv_less(ea->b, eb->b))
+        return -1;
+    if (prc_uv_less(eb->b, ea->b))
+        return 1;
+    return 0;
+}
+
+/* Twice the signed uv area of the triangle a, b, c: positive when it runs counter-clockwise */
+static double
+prc_uv_area2(const prc_vec2 *uv, uint32_t a, uint32_t b, uint32_t c)
+{
+    return (uv[b].x - uv[a].x) * (uv[c].y - uv[a].y) - (uv[c].x - uv[a].x) * (uv[b].y - uv[a].y);
+}
+
+/* Whether the triangle a, b, c runs counter-clockwise in uv with real area, by the test
+   prc_drop_zero_uv_area_triangles uses */
+static int
+prc_uv_triangle_has_area(const prc_vec2 *uv, uint32_t a, uint32_t b, uint32_t c)
+{
+    double ab = (uv[b].x - uv[a].x) * (uv[b].x - uv[a].x) + (uv[b].y - uv[a].y) * (uv[b].y - uv[a].y);
+    double bc = (uv[c].x - uv[b].x) * (uv[c].x - uv[b].x) + (uv[c].y - uv[b].y) * (uv[c].y - uv[b].y);
+    double ca = (uv[a].x - uv[c].x) * (uv[a].x - uv[c].x) + (uv[a].y - uv[c].y) * (uv[a].y - uv[c].y);
+    double longest = ab > bc ? (ab > ca ? ab : ca) : (bc > ca ? bc : ca);
+
+    return prc_uv_area2(uv, a, b, c) > 1e-9 * longest;
+}
+
+/* Whether the triangle a, b, c (counter-clockwise in uv) faces the way the surface does: its
+   normal in 3D against the sum of its corners' normals. sign is -1 when the face's triangles are
+   written out in the reverse order, else 1 */
+static int
+prc_fringe_triangle_faces_out(const prc_exact_geom_vertex *verts, uint32_t a, uint32_t b, uint32_t c, double sign)
+{
+    const float *p0 = verts[a].position;
+    const float *p1 = verts[b].position;
+    const float *p2 = verts[c].position;
+    double ux = (double)p1[0] - p0[0], uy = (double)p1[1] - p0[1], uz = (double)p1[2] - p0[2];
+    double vx = (double)p2[0] - p0[0], vy = (double)p2[1] - p0[1], vz = (double)p2[2] - p0[2];
+    double nx = (double)verts[a].normal[0] + verts[b].normal[0] + verts[c].normal[0];
+    double ny = (double)verts[a].normal[1] + verts[b].normal[1] + verts[c].normal[1];
+    double nz = (double)verts[a].normal[2] + verts[b].normal[2] + verts[c].normal[2];
+
+    return sign * ((uy * vz - uz * vy) * nx + (uz * vx - ux * vz) * ny + (ux * vy - uy * vx) * nz) > 0.0;
+}
+
+/* Whether q lies inside the circle through a, b, c (counter-clockwise), in uv scaled by scale_u
+   and scale_v so that lengths are near those on the surface */
+static int
+prc_uv_in_circumcircle(const prc_vec2 *uv, uint32_t a, uint32_t b, uint32_t c, uint32_t q,
+    double scale_u, double scale_v)
+{
+    double ax = (uv[a].x - uv[q].x) * scale_u, ay = (uv[a].y - uv[q].y) * scale_v;
+    double bx = (uv[b].x - uv[q].x) * scale_u, by = (uv[b].y - uv[q].y) * scale_v;
+    double cx = (uv[c].x - uv[q].x) * scale_u, cy = (uv[c].y - uv[q].y) * scale_v;
+    double a2 = ax * ax + ay * ay, b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
+    double det = a2 * (bx * cy - by * cx) - b2 * (ax * cy - ay * cx) + c2 * (ax * by - ay * bx);
+    double m = a2 + b2 + c2;
+
+    return det > 1e-9 * m * m;
+}
+
+/* Swaps the diagonal of pairs of fringe triangles that share an edge. With verts NULL a pair is
+   swapped when the far corner of one lies inside the circle through the other (in uv scaled by
+   scale_u and scale_v), which turns the long thin fans an ear-clip leaves into triangles nearer
+   even; else a triangle that faces backwards (see prc_fringe_triangle_faces_out, with sign) is
+   swapped with a neighbour when both new triangles face the way the surface does. Either way
+   both new triangles must run counter-clockwise in uv with real area.
+
+   No corner is added or moved, and an edge that only one triangle has (the trim loop, and the
+   edge of the kept grid cells) is never swapped, so no crack can open. The edges are matched by
+   the uv of their ends, as the triangles may keep their own copies of a shared corner. Each pass
+   swaps a triangle at most once; up to max_passes are made, stopping at the first that swaps
+   nothing. *num_swaps_out gets the number of swaps made */
+static int
+prc_swap_fringe_diagonals(prc_context *ctx, const prc_vec2 *uv, const prc_exact_geom_vertex *verts,
+    uint32_t *triangles, uint32_t num_triangles, double sign, double scale_u, double scale_v,
+    uint32_t max_passes, uint32_t *num_swaps_out)
+{
+    int delaunay = verts == NULL;
+    prc_uv_edge_ref *refs = NULL;
+    uint32_t *where = NULL;
+    uint8_t *touched = NULL;
+    uint32_t n = num_triangles * 3, t, k, pass;
+
+    *num_swaps_out = 0;
+    if (num_triangles < 2)
+        return 0;
+    if (!delaunay)
+    {
+        for (t = 0; t < num_triangles; t++)
+            if (!prc_fringe_triangle_faces_out(verts, triangles[t * 3], triangles[t * 3 + 1],
+                triangles[t * 3 + 2], sign))
+                break;
+        if (t == num_triangles)
+            return 0;
+    }
+
+    refs = (prc_uv_edge_ref *)prc_malloc(ctx, n * sizeof(prc_uv_edge_ref));
+    where = (uint32_t *)prc_malloc(ctx, n * sizeof(uint32_t));
+    touched = (uint8_t *)prc_malloc(ctx, num_triangles * sizeof(uint8_t));
+    if (refs == NULL || where == NULL || touched == NULL)
+    {
+        prc_free(ctx, refs);
+        prc_free(ctx, where);
+        prc_free(ctx, touched);
+        prc_error(ctx, PRC_ERROR_MEMORY, "Allocation failure in prc_swap_fringe_diagonals\n");
+        return PRC_ERROR_MEMORY;
+    }
+
+    for (pass = 0; pass < max_passes; pass++)
+    {
+        uint32_t swaps = 0;
+
+        /* The index of edges by uv. Swapping towards Delaunay makes new diagonals that may need
+           swapping in turn, so that mode builds it afresh each pass. Turning slivers round only
+           needs the edges of triangles that still face backwards, and these never change: the
+           index is built once, and kept up to date as triangles are swapped (below) */
+        if (delaunay || pass == 0)
+        {
+            for (t = 0; t < num_triangles; t++)
+            {
+                for (k = 0; k < 3; k++)
+                {
+                    prc_vec2 p = uv[triangles[t * 3 + k]];
+                    prc_vec2 q = uv[triangles[t * 3 + (k + 1) % 3]];
+                    prc_uv_edge_ref *e = &refs[t * 3 + k];
+
+                    e->a = prc_uv_less(q, p) ? q : p;
+                    e->b = prc_uv_less(q, p) ? p : q;
+                    e->triangle = t;
+                    e->slot = k;
+                }
+            }
+            qsort(refs, n, sizeof(prc_uv_edge_ref), prc_compare_uv_edge_refs);
+            for (k = 0; k < n; k++)
+                where[refs[k].triangle * 3 + refs[k].slot] = k;
+        }
+        memset(touched, 0, num_triangles);
+
+        for (t = 0; t < num_triangles; t++)
+        {
+            uint32_t *tri = &triangles[t * 3];
+            uint32_t order[3], kk;
+
+            if (touched[t] || (!delaunay && prc_fringe_triangle_faces_out(verts, tri[0], tri[1], tri[2], sign)))
+                continue;
+
+            /* try the longest edge in uv first: a sliver's long side */
+            for (k = 0; k < 3; k++)
+                order[k] = k;
+            for (k = 0; k < 3; k++)
+                for (kk = k + 1; kk < 3; kk++)
+                {
+                    prc_vec2 a0 = uv[tri[order[k]]], b0 = uv[tri[(order[k] + 1) % 3]];
+                    prc_vec2 a1 = uv[tri[order[kk]]], b1 = uv[tri[(order[kk] + 1) % 3]];
+                    double l0 = (b0.x - a0.x) * (b0.x - a0.x) + (b0.y - a0.y) * (b0.y - a0.y);
+                    double l1 = (b1.x - a1.x) * (b1.x - a1.x) + (b1.y - a1.y) * (b1.y - a1.y);
+
+                    if (l1 > l0)
+                    {
+                        uint32_t tmp = order[k];
+
+                        order[k] = order[kk];
+                        order[kk] = tmp;
+                    }
+                }
+
+            for (kk = 0; kk < 3; kk++)
+            {
+                uint32_t slot = order[kk];
+                uint32_t pos = where[t * 3 + slot], other_pos, t2, slot2;
+                uint32_t x, y, z, qv;
+                prc_uv_edge_ref probe;
+                int better;
+
+                /* the edge must be shared with exactly one other triangle */
+                if (pos > 0 && prc_compare_uv_edge_refs(&refs[pos - 1], &refs[pos]) == 0)
+                {
+                    other_pos = pos - 1;
+                    if (other_pos > 0 && prc_compare_uv_edge_refs(&refs[other_pos - 1], &refs[pos]) == 0)
+                        continue;
+                    if (pos + 1 < n && prc_compare_uv_edge_refs(&refs[pos + 1], &refs[pos]) == 0)
+                        continue;
+                }
+                else if (pos + 1 < n && prc_compare_uv_edge_refs(&refs[pos + 1], &refs[pos]) == 0)
+                {
+                    other_pos = pos + 1;
+                    if (other_pos + 1 < n && prc_compare_uv_edge_refs(&refs[other_pos + 1], &refs[pos]) == 0)
+                        continue;
+                }
+                else
+                    continue;
+                t2 = refs[other_pos].triangle;
+                slot2 = refs[other_pos].slot;
+                if (t2 == PRC_FRINGE_EDGE_REMOVED || t2 == t || touched[t2])
+                    continue;
+
+                /* this triangle is x, y, z; the other runs y, x, qv the other way along the edge */
+                x = tri[slot];
+                y = tri[(slot + 1) % 3];
+                z = tri[(slot + 2) % 3];
+                qv = triangles[t2 * 3 + (slot2 + 2) % 3];
+
+                if (!prc_uv_triangle_has_area(uv, x, qv, z) || !prc_uv_triangle_has_area(uv, qv, y, z))
+                    continue;
+                if (delaunay)
+                    better = prc_uv_in_circumcircle(uv, x, y, z, qv, scale_u, scale_v);
+                else
+                    better = prc_fringe_triangle_faces_out(verts, x, qv, z, sign) &&
+                        prc_fringe_triangle_faces_out(verts, qv, y, z, sign);
+                if (!better)
+                    continue;
+
+                /* the new diagonal must not be an edge already */
+                probe.a = prc_uv_less(uv[qv], uv[z]) ? uv[qv] : uv[z];
+                probe.b = prc_uv_less(uv[qv], uv[z]) ? uv[z] : uv[qv];
+                if (bsearch(&probe, refs, n, sizeof(prc_uv_edge_ref), prc_compare_uv_edge_refs) != NULL)
+                    continue;
+
+                if (!delaunay)
+                {
+                    /* Keep the index up to date. The four outer edges keep their places in it
+                       (their ends are unchanged) and pass to their new triangle and slot. The
+                       old diagonal is gone: only these two triangles had it, and both now face
+                       out, so it is marked removed rather than moved. The new diagonal is
+                       between two triangles that face out, so no later swap looks it up */
+                    uint32_t xq = where[t2 * 3 + (slot2 + 1) % 3], qy = where[t2 * 3 + (slot2 + 2) % 3];
+                    uint32_t yz = where[t * 3 + (slot + 1) % 3], zx = where[t * 3 + (slot + 2) % 3];
+                    uint32_t d1 = where[t * 3 + slot], d2 = where[t2 * 3 + slot2];
+
+                    refs[xq].triangle = t;  refs[xq].slot = 0; where[t * 3 + 0] = xq;
+                    refs[zx].triangle = t;  refs[zx].slot = 2; where[t * 3 + 2] = zx;
+                    refs[qy].triangle = t2; refs[qy].slot = 0; where[t2 * 3 + 0] = qy;
+                    refs[yz].triangle = t2; refs[yz].slot = 1; where[t2 * 3 + 1] = yz;
+                    refs[d1].triangle = PRC_FRINGE_EDGE_REMOVED; where[t * 3 + 1] = d1;
+                    refs[d2].triangle = PRC_FRINGE_EDGE_REMOVED; where[t2 * 3 + 2] = d2;
+                }
+                tri[0] = x;
+                tri[1] = qv;
+                tri[2] = z;
+                triangles[t2 * 3] = qv;
+                triangles[t2 * 3 + 1] = y;
+                triangles[t2 * 3 + 2] = z;
+                touched[t] = 1;
+                touched[t2] = 1;
+                swaps++;
+                break;
+            }
+        }
+        *num_swaps_out += swaps;
+        if (swaps == 0)
+            break;
+    }
+
+    prc_free(ctx, refs);
+    prc_free(ctx, where);
+    prc_free(ctx, touched);
+    return 0;
+}
+
+/* Swaps the diagonals of an ear-clipped fringe towards a Delaunay triangulation, in uv scaled by
+   scale_u and scale_v (the lengths on the surface of a unit step in u and in v), so that its long
+   thin fans become triangles nearer even. See prc_swap_fringe_diagonals */
+int
+prc_swap_fringe_diagonals_delaunay(prc_context *ctx, const prc_vec2 *uv, uint32_t *triangles,
+    uint32_t num_triangles, double scale_u, double scale_v, uint32_t *num_swaps_out)
+{
+    return prc_swap_fringe_diagonals(ctx, uv, NULL, triangles, num_triangles, 1.0, scale_u, scale_v,
+        PRC_FRINGE_DELAUNAY_MAX_PASSES, num_swaps_out);
+}
+
+/* A fringe triangle so thin that the surface bends across it by more than its width faces
+   backwards in 3D, though it runs the right way in uv. Swaps the diagonal of each such triangle
+   with a neighbour's, where both new triangles face the way the surface does. verts holds the
+   evaluated corners, indexed as uv is; sign is -1 when the triangles are written out in the reverse
+   order, else 1. See prc_swap_fringe_diagonals */
+int
+prc_swap_reversed_fringe_diagonals(prc_context *ctx, const prc_vec2 *uv, const prc_exact_geom_vertex *verts,
+    uint32_t *triangles, uint32_t num_triangles, double sign, uint32_t *num_swaps_out)
+{
+    return prc_swap_fringe_diagonals(ctx, uv, verts, triangles, num_triangles, sign, 1.0, 1.0,
+        PRC_FRINGE_SWAP_MAX_PASSES, num_swaps_out);
+}
+
+/* The lengths on the surface of a unit step in u and in v, from central differences at the middle
+   of the domain; both 1 where either comes out zero */
+static void
+prc_surface_uv_scales(prc_context *ctx, surface_func surface_eval_func, void *surf_params,
+    const prc_surface_sampling_info *sampling_info, double *scale_u, double *scale_v)
+{
+    double uc = 0.5 * (sampling_info->start_u + sampling_info->end_u);
+    double vc = 0.5 * (sampling_info->start_v + sampling_info->end_v);
+    double hu = 1e-3 * (sampling_info->end_u - sampling_info->start_u);
+    double hv = 1e-3 * (sampling_info->end_v - sampling_info->start_v);
+
+    *scale_u = 1.0;
+    *scale_v = 1.0;
+    if (hu > 0.0 && hv > 0.0)
+    {
+        prc_vec3 u0 = surface_eval_func(ctx, surf_params, uc - hu, vc);
+        prc_vec3 u1 = surface_eval_func(ctx, surf_params, uc + hu, vc);
+        prc_vec3 v0 = surface_eval_func(ctx, surf_params, uc, vc - hv);
+        prc_vec3 v1 = surface_eval_func(ctx, surf_params, uc, vc + hv);
+        double lu = prc_vec_dist_between_two_points(u0, u1) / (2.0 * hu);
+        double lv = prc_vec_dist_between_two_points(v0, v1) / (2.0 * hv);
+
+        if (lu > 0.0 && lv > 0.0)
+        {
+            *scale_u = lu;
+            *scale_v = lv;
+        }
+    }
+}
+
 /* Tessellates a curved (Cone/Cylinder/Sphere/Torus) face bounded by loop(s),
    whether a genuine simple closed trim polygon or a loop that winds around a
    periodic uv axis (degenerating to a line rather than an enclosed area in
@@ -3519,6 +3861,26 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
         return code;
     }
 
+    /* Even out the ear-clip's long thin fans before the edges are split */
+    {
+        double scale_u, scale_v;
+        uint32_t num_swaps = 0;
+
+        prc_surface_uv_scales(ctx, surface_eval_func, surf_params, sampling_info, &scale_u, &scale_v);
+        code = prc_swap_fringe_diagonals_delaunay(ctx, fringe_poly_verts, fringe_poly_triangles,
+            fringe_poly_num_triangles, scale_u, scale_v, &num_swaps);
+        if (code < 0)
+        {
+            prc_free(ctx, grid.uv);
+            prc_free(ctx, grid.verts);
+            prc_free(ctx, cell_inside);
+            prc_free(ctx, kept_triangles);
+            prc_free(ctx, fringe_poly_verts);
+            prc_free(ctx, fringe_poly_triangles);
+            return code;
+        }
+    }
+
 #if PRC_DEBUG_TESSELLATION_TRACE
     fprintf(stderr, "=== MESH CONFIGURATION VERIFICATION ===\n");
     fprintf(stderr, "Number of kept regular grid triangles: %u\n", num_kept_triangles);
@@ -3636,6 +3998,22 @@ fringe_done:
         tess_data->vertices[idx].normal[0] = (float)normal.x;
         tess_data->vertices[idx].normal[1] = (float)normal.y;
         tess_data->vertices[idx].normal[2] = (float)normal.z;
+    }
+
+    /* Turn round the slivers that face backwards, now their corners are on the surface */
+    {
+        uint32_t num_swaps = 0;
+
+        code = prc_swap_reversed_fringe_diagonals(ctx, fringe_verts, tess_data->vertices + grid_num_verts,
+            fringe_triangles, fringe_num_triangles, orientation == 0 ? -1.0 : 1.0, &num_swaps);
+        if (code < 0)
+        {
+            prc_free(ctx, grid.uv);
+            prc_free(ctx, kept_triangles);
+            prc_free(ctx, fringe_verts);
+            prc_free(ctx, fringe_triangles);
+            return code;
+        }
     }
     prc_free(ctx, grid.uv);
     prc_free(ctx, fringe_verts);

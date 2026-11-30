@@ -1688,15 +1688,16 @@ prc_int32_bit_width_signed(int32_t v)
    single array Huffman-coded, chosen per file, would have saved only 0.15%
    more.
    PRC_DIAG_HUFFMAN_WHERE_OPTIONAL (prc_write_ablate.h) restores Huffman
-   coding for these arrays, for comparison; PRC_DIAG_ABLATE_HUFFMAN and
-   PRC_DIAG_FORCE_UNCOMPRESSED_CHARARRAY keep them plain regardless. Arrays
+   coding for these arrays, for comparison; with PRC_DIAG_ABLATE_HUFFMAN as
+   well, their codes are the equal-length ones that switch gives, so the two
+   together measure Huffman coding with no use made of frequencies.
+   PRC_DIAG_FORCE_UNCOMPRESSED_CHARARRAY keeps them plain regardless. Arrays
    without the flag are unaffected: a character array of more than three
    known values is always Huffman-coded, as the format requires. */
 static int
 prc_bitwrite_huffman_where_optional(void)
 {
     return prc_diag_getenv("PRC_DIAG_HUFFMAN_WHERE_OPTIONAL") != NULL &&
-        prc_diag_getenv("PRC_DIAG_ABLATE_HUFFMAN") == NULL &&
         prc_diag_getenv("PRC_DIAG_FORCE_UNCOMPRESSED_CHARARRAY") == NULL;
 }
 

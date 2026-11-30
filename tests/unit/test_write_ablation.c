@@ -139,8 +139,9 @@ file_size(const char *path)
    must then be a whole signed char (-1 = 0xFF), as in the short reference
    arrays (test_bitwrite's test_short_indice_array_signed_char): Adobe Acrobat
    reads the 6-bit pattern (-1 = 0x3F) as +63 and fails on the file. With
-   PRC_DIAG_HUFFMAN_WHERE_OPTIONAL, and without PRC_DIAG_ABLATE_HUFFMAN, the
-   table is Huffman-coded. Either way it must read back. */
+   PRC_DIAG_HUFFMAN_WHERE_OPTIONAL the table is Huffman-coded, with
+   equal-length codes if PRC_DIAG_ABLATE_HUFFMAN is set too. Either way it
+   must read back. */
 static void
 test_indice_array_plain_sign(prc_context *ctx, int huffman_off)
 {
@@ -292,8 +293,7 @@ main(void)
         }
     }
 
-    test_indice_array_plain_sign(ctx,
-        !env("PRC_DIAG_HUFFMAN_WHERE_OPTIONAL") || env("PRC_DIAG_ABLATE_HUFFMAN"));
+    test_indice_array_plain_sign(ctx, !env("PRC_DIAG_HUFFMAN_WHERE_OPTIONAL"));
 
     remove(PRC_PATH);
     PRC_ASSERT_EQ(prc_api_release_context(ctx), 0);

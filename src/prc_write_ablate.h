@@ -46,7 +46,9 @@
                                to within one bit. Where the format leaves the
                                choice to the writer, the array is written
                                without Huffman coding at all, which is also
-                               the default (see the next switch). Where it
+                               the default, unless the next switch is set
+                               too: then it is Huffman-coded with these
+                               equal-length codes. Where it
                                does not (a character array of more than three
                                known values), a Huffman block has to be
                                present, and the equal-length codes are the
@@ -55,8 +57,10 @@
                                Huffman-code the arrays whose compression the
                                format leaves to the writer, as the writer did
                                before plain became the default. For comparing
-                               the two forms; PRC_DIAG_ABLATE_HUFFMAN
-                               overrides it.
+                               the two forms. With PRC_DIAG_ABLATE_HUFFMAN as
+                               well, those arrays get its equal-length codes,
+                               so every Huffman block in the file is written
+                               but none uses how often a value occurs.
      PRC_DIAG_ABLATE_BYTE_PAD  Round every variable bit length in the
                                compressed tessellation's integer arrays up to
                                a whole number of bytes: the point_array

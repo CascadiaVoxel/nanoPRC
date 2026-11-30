@@ -160,13 +160,17 @@ if(PRC_ENABLE_DIAG_ENV)
   add_test(NAME test_write_ablation_all COMMAND test_write_ablation)
   set_tests_properties(test_write_ablation_all PROPERTIES
     ENVIRONMENT "PRC_DIAG_ABLATE_NORMALS=1;PRC_DIAG_ABLATE_COLORS=1;PRC_DIAG_ABLATE_TEXTURES=1;PRC_DIAG_ABLATE_HUFFMAN=1;PRC_DIAG_ABLATE_DEFLATE=1;PRC_DIAG_ABLATE_DUMP_DIR=${PRC_ABLATION_DUMP_DIR}")
+  # Both Huffman switches: Huffman where optional, with equal-length codes
+  add_test(NAME test_write_ablation_equal_length COMMAND test_write_ablation)
+  set_tests_properties(test_write_ablation_equal_length PROPERTIES
+    ENVIRONMENT "PRC_DIAG_ABLATE_HUFFMAN=1;PRC_DIAG_HUFFMAN_WHERE_OPTIONAL=1")
   add_test(NAME test_write_ablation_byte_pad COMMAND test_write_ablation)
   set_tests_properties(test_write_ablation_byte_pad PROPERTIES
     ENVIRONMENT "PRC_DIAG_ABLATE_BYTE_PAD=1;PRC_DIAG_HUFFMAN_WHERE_OPTIONAL=1;PRC_DIAG_ABLATE_DUMP_DIR=${PRC_ABLATION_DUMP_DIR}")
   # Each run writes and removes the same files.
   set_tests_properties(test_write_ablation test_write_ablation_normals
     test_write_ablation_colors_deflate test_write_ablation_tiny_huffman test_write_ablation_huffman_optional
-    test_write_ablation_all test_write_ablation_byte_pad
+    test_write_ablation_all test_write_ablation_equal_length test_write_ablation_byte_pad
     PROPERTIES RESOURCE_LOCK prc_write_ablation)
 endif()
 
@@ -186,6 +190,9 @@ if(PRC_ENABLE_DIAG_ENV)
   add_test(NAME test_write_byte_pad_huffman_flat COMMAND test_write_byte_pad)
   set_tests_properties(test_write_byte_pad_huffman_flat PROPERTIES
     ENVIRONMENT "PRC_DIAG_ABLATE_BYTE_PAD=1;PRC_DIAG_ABLATE_HUFFMAN=1")
+  add_test(NAME test_write_byte_pad_equal_length COMMAND test_write_byte_pad)
+  set_tests_properties(test_write_byte_pad_equal_length PROPERTIES
+    ENVIRONMENT "PRC_DIAG_ABLATE_BYTE_PAD=1;PRC_DIAG_ABLATE_HUFFMAN=1;PRC_DIAG_HUFFMAN_WHERE_OPTIONAL=1")
 endif()
 add_executable(test_schema_bounds tests/unit/test_schema_bounds.c)
 target_link_libraries(test_schema_bounds prc_static)

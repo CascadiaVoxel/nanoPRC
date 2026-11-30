@@ -2948,6 +2948,41 @@ prc_subdivide_trim_boundary_triangle(prc_context *ctx, uint32_t num_loops, const
        return 0;
    }
 
+/* Drops the triangles that have no area in uv, keeping the others in order, and returns how many are
+   kept. Such a triangle covers none of the surface, but its corners can still be apart on it: three
+   samples along a straight stretch of a loop in uv, which on a cone or cylinder is an arc of its rim.
+   Its three corners then lie in the plane of the rim, and it shows as a sliver lying flat across the
+   end face. A triangle counts as having no area when twice its area is at most 1e-9 times the square
+   of its longest side, so the test does not depend on the size of the uv domain */
+uint32_t
+prc_drop_zero_uv_area_triangles(const prc_vec2 *uv, uint32_t *triangles, uint32_t num_triangles)
+{
+    uint32_t t, kept = 0;
+
+    for (t = 0; t < num_triangles; t++)
+    {
+        prc_vec2 a = uv[triangles[t * 3]];
+        prc_vec2 b = uv[triangles[t * 3 + 1]];
+        prc_vec2 c = uv[triangles[t * 3 + 2]];
+        double ab = (b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y);
+        double bc = (c.x - b.x) * (c.x - b.x) + (c.y - b.y) * (c.y - b.y);
+        double ca = (a.x - c.x) * (a.x - c.x) + (a.y - c.y) * (a.y - c.y);
+        double longest = ab > bc ? (ab > ca ? ab : ca) : (bc > ca ? bc : ca);
+        double area2 = fabs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
+
+        if (area2 <= 1e-9 * longest)
+            continue;
+        if (kept != t)
+        {
+            triangles[kept * 3] = triangles[t * 3];
+            triangles[kept * 3 + 1] = triangles[t * 3 + 1];
+            triangles[kept * 3 + 2] = triangles[t * 3 + 2];
+        }
+        kept++;
+    }
+    return kept;
+}
+
 /* Tessellates a curved (Cone/Cylinder/Sphere/Torus) face bounded by loop(s),
    whether a genuine simple closed trim polygon or a loop that winds around a
    periodic uv axis (degenerating to a line rather than an enclosed area in
@@ -3532,6 +3567,8 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
     prc_free(ctx, fringe_poly_triangles);
 
 fringe_done:
+
+    fringe_num_triangles = prc_drop_zero_uv_area_triangles(fringe_verts, fringe_triangles, fringe_num_triangles);
 
     if (has_wrapping_loop && true_outer_loop.uv_samples != NULL)
     {

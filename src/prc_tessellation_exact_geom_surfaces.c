@@ -1119,8 +1119,21 @@ prc_compute_surface_normal(prc_context *ctx, surface_func surface_eval_func,
 
     prc_vec_sub(pu1, pu0, &tangent_u);
     prc_vec_sub(pv1, pv0, &tangent_v);
-    prc_vec_cross(tangent_u, tangent_v, normal);
-    code = prc_vec_normalize(normal);
+    /* Make the tangents unit length before crossing them. Their length scales with the step,
+       and prc_vec_normalize gives up below FLT_EPSILON, which is an absolute length: with steps
+       of 1e-4 the cross of the raw tangents is about 1e-8, and the normal fell back to +z, up
+       to a right angle away from the true one. Unit tangents keep the same direction, and the
+       length of their cross is the sine of the angle between them, so only a point where the
+       surface really has no normal (a tangent of zero length, or two parallel tangents, as at a
+       cone's apex) falls back */
+    code = prc_vec_normalize(&tangent_u);
+    if (code >= 0)
+        code = prc_vec_normalize(&tangent_v);
+    if (code >= 0)
+    {
+        prc_vec_cross(tangent_u, tangent_v, normal);
+        code = prc_vec_normalize(normal);
+    }
     if (code < 0)
     {
         normal->x = 0.0;

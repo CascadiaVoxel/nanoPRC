@@ -46,7 +46,9 @@
                                to within one bit. Where the format leaves the
                                choice to the writer, the array is written
                                without Huffman coding at all, which is also
-                               the default (see the next switch). Where it
+                               the default, unless the next switch is set
+                               too: then it is Huffman-coded with these
+                               equal-length codes. Where it
                                does not (a character array of more than three
                                known values), a Huffman block has to be
                                present, and the equal-length codes are the
@@ -55,8 +57,31 @@
                                Huffman-code the arrays whose compression the
                                format leaves to the writer, as the writer did
                                before plain became the default. For comparing
-                               the two forms; PRC_DIAG_ABLATE_HUFFMAN
-                               overrides it.
+                               the two forms. With PRC_DIAG_ABLATE_HUFFMAN as
+                               well, those arrays get its equal-length codes,
+                               so every Huffman block in the file is written
+                               but none uses how often a value occurs.
+     PRC_DIAG_ABLATE_BYTE_PAD  Round every variable bit length in the
+                               compressed tessellation's integer arrays up to
+                               a whole number of bytes: the point_array
+                               offsets, and the triangle_face_array and
+                               point_reference_array indices (prc_bitwrite_
+                               compressed_integer_array and _indice_array,
+                               which nothing else calls). Both the length
+                               table and the values use the padded length, so
+                               every value takes whole bytes and repeated
+                               runs of values become repeated byte strings;
+                               the values decode unchanged. A first index
+                               length past 24 bits (the format keeps it
+                               within 0-31), or any length past 32, stays as
+                               it is and is counted. Nothing else changes.
+                               PRC cannot put padding bits between fields, so
+                               each array's values start at whatever bit
+                               phase the stream has reached: the same phase
+                               for every value, zero only by chance. One
+                               stderr line per array gives the padded and
+                               unpadded counts and that phase. Combines with
+                               every other switch here.
      PRC_DIAG_ABLATE_DEFLATE   Store every deflated stream (each file
                                section, and raw pictures) at zlib level 0:
                                still zlib format, so still readable, but not
@@ -84,6 +109,7 @@ typedef struct prc_write_ablation_s
     uint8_t tiny_textures;
     uint8_t huffman;
     uint8_t huffman_where_optional;
+    uint8_t byte_pad;
     uint8_t deflate;
     const char *dump_dir;       /* NULL: no dump */
 } prc_write_ablation;

@@ -1688,15 +1688,16 @@ prc_int32_bit_width_signed(int32_t v)
    single array Huffman-coded, chosen per file, would have saved only 0.15%
    more.
    PRC_DIAG_HUFFMAN_WHERE_OPTIONAL (prc_write_ablate.h) restores Huffman
-   coding for these arrays, for comparison; PRC_DIAG_ABLATE_HUFFMAN and
-   PRC_DIAG_FORCE_UNCOMPRESSED_CHARARRAY keep them plain regardless. Arrays
+   coding for these arrays, for comparison; with PRC_DIAG_ABLATE_HUFFMAN as
+   well, their codes are the equal-length ones that switch gives, so the two
+   together measure Huffman coding with no use made of frequencies.
+   PRC_DIAG_FORCE_UNCOMPRESSED_CHARARRAY keeps them plain regardless. Arrays
    without the flag are unaffected: a character array of more than three
    known values is always Huffman-coded, as the format requires. */
 static int
 prc_bitwrite_huffman_where_optional(void)
 {
     return prc_diag_getenv("PRC_DIAG_HUFFMAN_WHERE_OPTIONAL") != NULL &&
-        prc_diag_getenv("PRC_DIAG_ABLATE_HUFFMAN") == NULL &&
         prc_diag_getenv("PRC_DIAG_FORCE_UNCOMPRESSED_CHARARRAY") == NULL;
 }
 
@@ -1891,6 +1892,47 @@ prc_bitwrite_short_array(prc_context *ctx, prc_bit_write_state *state,
     }
 }
 
+/* PRC_DIAG_ABLATE_BYTE_PAD (prc_write_ablate.h): a variable bit length rounded
+   up to a whole number of bytes, so that every value of the array takes whole
+   bytes and a run of repeated values becomes a run of repeated byte strings.
+   The value decodes unchanged: the extra length only adds leading zero
+   magnitude bits. A length whose padded form would pass limit is left as it
+   is and counted in *unpadded; 0 stays 0. */
+static uint32_t
+prc_byte_pad_bit_length(uint32_t length, uint32_t limit, uint32_t *padded, uint32_t *unpadded)
+{
+    uint32_t p = (length + 7u) & ~7u;
+
+    if (p > limit)
+    {
+        (*unpadded)++;
+        return length;
+    }
+    if (p != length)
+        (*padded)++;
+    return p;
+}
+
+/* After an array's bit-length table: with PRC_DIAG_ABLATE_BYTE_PAD, one stderr
+   line per array giving how many lengths were padded and left unpadded, and
+   the bit phase (the stream's bit offset mod 8) at which its values start.
+   PRC has no way to put padding bits between fields, so the values keep
+   whatever phase the stream has reached: the same for every value, but zero
+   only by chance. With PRC_DIAG_TESS_FIELD_SIZES, a mark in that
+   instrumentation's own format, so the table and the values can be told
+   apart. */
+static void
+prc_report_bit_length_table_end(const prc_bit_write_state *state, const char *array, uint8_t byte_pad,
+    uint32_t elements, uint32_t padded, uint32_t unpadded)
+{
+    if (byte_pad)
+        fprintf(stderr, "PRC_DIAG_ABLATE_BYTE_PAD: %s elements=%u padded=%u unpadded=%u values_phase=%u\n",
+            array, elements, padded, unpadded, (unsigned)state->bit_fill);
+    if (prc_diag_getenv("PRC_DIAG_TESS_FIELD_SIZES") != NULL)
+        fprintf(stderr, "PRC_DIAG_TESS_FIELD_SIZES: after %-24s byte_pos=%zu bit_fill=%u\n",
+            array, state->byte_pos, (unsigned)state->bit_fill);
+}
+
 /* Pairs with prc_bitread_compressed_integer_array (prc_bit.c 1425-1456,
    "Inverse of 10.8 Writecompressedintegerarray"): a character array of
    per-element bit lengths, then each value written with exactly the bit
@@ -1903,6 +1945,8 @@ prc_bitwrite_compressed_integer_array(prc_context *ctx, prc_bit_write_state *sta
     uint8_t *bit_lengths;
     uint32_t k;
     int result;
+    uint8_t byte_pad = prc_diag_getenv("PRC_DIAG_ABLATE_BYTE_PAD") != NULL;
+    uint32_t padded = 0, unpadded = 0;
 
     if (state->error)
         return -1;
@@ -1911,7 +1955,11 @@ prc_bitwrite_compressed_integer_array(prc_context *ctx, prc_bit_write_state *sta
        regardless of data_size, so the empty case still writes a character
        array (of size 0) rather than nothing. */
     if (data_size == 0)
-        return prc_bitwrite_character_array(ctx, state, NULL, 0, 6, 1, 0);
+    {
+        result = prc_bitwrite_character_array(ctx, state, NULL, 0, 6, 1, 0);
+        prc_report_bit_length_table_end(state, "integer_array.lengths", byte_pad, 0, 0, 0);
+        return result;
+    }
 
     /* matches: bit_lengths[k] is later fed straight into
        prc_bitread_int_variable_bit(ctx, state, bit_lengths[k]) per element
@@ -2081,6 +2129,13 @@ prc_bitwrite_compressed_integer_array(prc_context *ctx, prc_bit_write_state *sta
         }
     }
 
+    /* PRC_DIAG_ABLATE_BYTE_PAD: whole bytes per value, up to the 32 bits the
+       reader takes for one value (prc_bitread_uint_variable_bit); the 6-bit
+       table entry holds up to 63. A 22-bit length, already 23, becomes 24. */
+    if (byte_pad)
+        for (k = 0; k < data_size; k++)
+            bit_lengths[k] = (uint8_t)prc_byte_pad_bit_length(bit_lengths[k], 32, &padded, &unpadded);
+
     /* matches: bit_lengths = prc_bitread_character_array(ctx, state, &size,
        6, true, 0); (prc_bit.c 1435) -- the bit-length table itself, written
        (and possibly Huffman-compressed) before any of the values it
@@ -2091,6 +2146,7 @@ prc_bitwrite_compressed_integer_array(prc_context *ctx, prc_bit_write_state *sta
         prc_free(ctx, bit_lengths);
         return result;
     }
+    prc_report_bit_length_table_end(state, "integer_array.lengths", byte_pad, data_size, padded, unpadded);
 
     /* matches: for (k = 0; k < size; k++) data[k] =
        prc_bitread_int_variable_bit(ctx, state, bit_lengths[k]);
@@ -2125,6 +2181,8 @@ prc_bitwrite_compressed_indice_array(prc_context *ctx, prc_bit_write_state *stat
     uint32_t k;
     uint8_t plain;
     int result;
+    uint8_t byte_pad = prc_diag_getenv("PRC_DIAG_ABLATE_BYTE_PAD") != NULL;
+    uint32_t padded = 0, unpadded = 0;
 
     if (state->error)
         return -1;
@@ -2135,7 +2193,11 @@ prc_bitwrite_compressed_indice_array(prc_context *ctx, prc_bit_write_state *stat
        which always hard-codes true/0), since the reader lets the caller
        control compression here too. */
     if (data_size == 0)
-        return prc_bitwrite_character_array(ctx, state, NULL, 0, 6, has_comp_bit, num_known);
+    {
+        result = prc_bitwrite_character_array(ctx, state, NULL, 0, 6, has_comp_bit, num_known);
+        prc_report_bit_length_table_end(state, "indice_array.lengths", byte_pad, 0, 0, 0);
+        return result;
+    }
 
     bit_lengths = (uint8_t *)prc_malloc(ctx, sizeof(uint8_t) * data_size);
     needed = (uint32_t *)prc_malloc(ctx, sizeof(uint32_t) * data_size);
@@ -2203,6 +2265,10 @@ prc_bitwrite_compressed_indice_array(prc_context *ctx, prc_bit_write_state *stat
         prc_error(ctx, PRC_ERROR_PARSE, "First index needs >= 32 bits in prc_bitwrite_compressed_indice_array\n");
         return -1;
     }
+    /* PRC_DIAG_ABLATE_BYTE_PAD: the first length is absolute and must stay
+       within 0-31 (above), so one of 25 bits or more stays unpadded */
+    if (byte_pad)
+        needed[0] = prc_byte_pad_bit_length(needed[0], 31, &padded, &unpadded);
     bit_lengths[0] = (uint8_t)needed[0];
 
     /* matches: for (k = 0; k < size; k++) if (bit_lengths[k] >= 32)
@@ -2248,6 +2314,11 @@ prc_bitwrite_compressed_indice_array(prc_context *ctx, prc_bit_write_state *stat
         needed[k] = prc_diag_getenv("PRC_DIAG_NATURAL_BITWIDTH_INDICE") != NULL
             ? (1 + prc_bit_width_u32(abs_diff) < 2 ? 2 : 1 + prc_bit_width_u32(abs_diff))
             : 1 + prc_spec_bits_for_unsigned(abs_diff);
+        /* PRC_DIAG_ABLATE_BYTE_PAD: the delta below is then between padded
+           lengths, multiples of 8 up to 32, so it stays within [-32, 31]
+           (an unpadded first length of 25 to 31 included) */
+        if (byte_pad)
+            needed[k] = prc_byte_pad_bit_length(needed[k], 32, &padded, &unpadded);
         delta = (int32_t)needed[k] - (int32_t)needed[k - 1];
         if (delta < -32 || delta > 31)
         {
@@ -2264,6 +2335,8 @@ prc_bitwrite_compressed_indice_array(prc_context *ctx, prc_bit_write_state *stat
        6, has_comp_bit, num_known); (prc_bit.c 1543) -- the (possibly
        Huffman-compressed) delta table, written before any index value. */
     result = prc_bitwrite_character_array(ctx, state, bit_lengths, data_size, 6, has_comp_bit, num_known);
+    if (result == 0)
+        prc_report_bit_length_table_end(state, "indice_array.lengths", byte_pad, data_size, padded, unpadded);
 
     /* matches: data[0] = prc_bitread_int_variable_bit(ctx, state, bit_count);
        (prc_bit.c 1570), bit_count == bit_lengths[0] == needed[0] here. */

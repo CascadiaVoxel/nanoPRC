@@ -2034,6 +2034,31 @@ prc_deduce_iso_trim_curve(prc_context *ctx,
         curve_index, compressed_data);
 }
 
+/* A curve that bounds a PRC_HCG_IsoNURBS face is stored without its start and
+   end points (7.9.21.9.2 "PRC_HCG_Line", Table 234; 7.9.21.9.3.2
+   "ParticularCircle", Table 236; 7.9.21.9.3.3 "GeneralCircle", Table 237), and
+   the reader returns (0, 0, 0) for both. A face that shares such a curve cannot
+   yet be built from it */
+static uint8_t
+prc_compressed_curve_ends_not_stored(const prc_compressed_curve *comp_curve)
+{
+    switch (comp_curve->curve_type)
+    {
+    case PRC_HCG_Line:
+        return comp_curve->hcg_line.start_end_data.ends_not_stored;
+    case PRC_HCG_Circle:
+        if (comp_curve->hcg_circle.is_particular_circle)
+            return comp_curve->hcg_circle.particular_circle.compressed_iso_spline;
+        return comp_curve->hcg_circle.general_circle.compressed_iso_spline;
+    case PRC_HCG_BsplineHermiteCurve:
+        return comp_curve->hcg_bspline_hermite_curve.start_end_data.ends_not_stored;
+    case PRC_HCG_CompositeCurve:
+        return comp_curve->hcg_composite_curve.start_end_data.ends_not_stored;
+    default:
+        return 0;
+    }
+}
+
 static uint8_t
 prc_is_degenerate_iso_curve(prc_context *ctx, prc_compressed_curve *comp_curve,
     prc_vec3 start_pt, prc_vec3 end_pt,
@@ -2117,6 +2142,15 @@ prc_construct_loop_from_iso_curves(prc_context *ctx, prc_content_compressed_face
     if (prc_is_degenerate_iso_curve(ctx, curve[0], start_curve0, end_curve0, compressed_data) ||
         prc_is_degenerate_iso_curve(ctx, curve[1], start_curve1, end_curve1, compressed_data))
     {
+        /* Ends that the file left out read as (0, 0, 0) and so look like a
+           curve of zero length. Skipping the face would leave its deduced
+           curves unset for the faces that use them later */
+        if (prc_compressed_curve_ends_not_stored(curve[0]) ||
+            prc_compressed_curve_ends_not_stored(curve[1]))
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "IsoNURBS trim curve has no stored ends, not yet supported\n");
+            return PRC_ERROR_PARSE;
+        }
         return 1; /* Degenerate zero-area ISO face: signal caller to skip */
     }
 

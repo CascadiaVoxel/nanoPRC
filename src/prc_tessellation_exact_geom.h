@@ -110,6 +110,9 @@ typedef struct prc_uint32_pair_s
 #define PRC_CURVED_LOOP_SUBDIVIDE_MAX_DEPTH 3
 /* Cap on prc_split_curved_triangle_edges's recursion, each level halving at least one edge in uv */
 #define PRC_CURVED_EDGE_SPLIT_MAX_DEPTH 12
+/* Caps on the passes of the two fringe diagonal swaps (each pass swaps a triangle at most once) */
+#define PRC_FRINGE_DELAUNAY_MAX_PASSES 256
+#define PRC_FRINGE_SWAP_MAX_PASSES 8
    /* Safety cap on prc_subdivide_trim_boundary_triangle's recursion. In
       practice only the one branch of the fan-split that keeps straddling the
       trim curve recurses this deep (siblings resolve to all-in/all-out after
@@ -233,6 +236,14 @@ int prc_split_curved_triangle_edges(prc_context *ctx, surface_func surface_eval_
     uint32_t **out_tris, uint32_t *out_num_triangles, uint32_t *out_tris_cap);
 /* Drops the triangles with no area in uv, keeping the others in order; returns how many are kept */
 uint32_t prc_drop_zero_uv_area_triangles(const prc_vec2 *uv, uint32_t *triangles, uint32_t num_triangles);
+/* Swaps the diagonals of an ear-clipped fringe towards a Delaunay triangulation in uv scaled by scale_u and
+   scale_v; never swaps an edge only one triangle has. *num_swaps_out gets the number of swaps */
+int prc_swap_fringe_diagonals_delaunay(prc_context *ctx, const prc_vec2 *uv, uint32_t *triangles,
+    uint32_t num_triangles, double scale_u, double scale_v, uint32_t *num_swaps_out);
+/* Swaps the diagonal of each fringe triangle that faces backwards in 3D with a neighbour's, where both new
+   triangles face the way the surface does; sign is -1 when the triangles are written out reversed, else 1 */
+int prc_swap_reversed_fringe_diagonals(prc_context *ctx, const prc_vec2 *uv, const prc_exact_geom_vertex *verts,
+    uint32_t *triangles, uint32_t num_triangles, double sign, uint32_t *num_swaps_out);
 int prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index, uint32_t face_index, prc_topo_face *topo_face, uint8_t orientation, prc_nano_brep_ref_data *brep_ref_data, prc_topo_context *topo_context);
 
 /* Surfaces prototypes */

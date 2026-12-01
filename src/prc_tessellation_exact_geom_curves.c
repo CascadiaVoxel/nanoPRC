@@ -67,7 +67,7 @@ prc_circle_tolerance(const prc_hcg_circle_information *info)
 }
 
 static void
-prc_compute_hcg_circle_theta(prc_hcg_circle_information *info)
+prc_compute_hcg_circle_theta(prc_context *ctx, prc_hcg_circle_information *info)
 {
     prc_vec3 start_rel;
     prc_vec3 end_rel;
@@ -76,6 +76,7 @@ prc_compute_hcg_circle_theta(prc_hcg_circle_information *info)
     double dot_se;
     double signed_angle;
     double tolerance = prc_circle_tolerance(info);
+    int code;
 
     info->theta = 0.0;
 
@@ -150,9 +151,21 @@ prc_compute_hcg_circle_theta(prc_hcg_circle_information *info)
     }
 
     normal = info->normal;
-    prc_vec_normalize_sqrt(&normal);
-    prc_vec_normalize_sqrt(&start_rel);
-    prc_vec_normalize_sqrt(&end_rel);
+    code = prc_vec_normalize_sqrt(&normal);
+    if (code < 0)
+    {
+        prc_error(ctx, code, "Failed to normalize normal in prc_compute_hcg_circle_theta\n");
+    }
+    code = prc_vec_normalize_sqrt(&start_rel);
+    if (code < 0)
+    {
+        prc_error(ctx, code, "Failed to normalize start_rel in prc_compute_hcg_circle_theta\n");
+    }
+    code = prc_vec_normalize_sqrt(&end_rel);
+    if (code < 0)
+    {
+        prc_error(ctx, code, "Failed to normalize end_rel in prc_compute_hcg_circle_theta\n");
+    }
 
     dot_se = prc_vec_dot_product(start_rel, end_rel);
     prc_vec_cross(start_rel, end_rel, &cross_vec);
@@ -171,7 +184,11 @@ prc_compute_hcg_circle_theta(prc_hcg_circle_information *info)
         prc_vec_sub(info->middle_of_arc_point, info->center, &mid_rel);
         if (prc_vec_length_sqrt(mid_rel) > tolerance)
         {
-            prc_vec_normalize_sqrt(&mid_rel);
+            code = prc_vec_normalize_sqrt(&mid_rel);
+            if (code < 0)
+            {
+                prc_error(ctx, code, "Failed to normalize mid_rel in prc_compute_hcg_circle_theta\n");
+            }
             prc_vec_cross(start_rel, mid_rel, &mid_cross);
             mid_dot = prc_vec_dot_product(normal, mid_cross);
             if (mid_dot < 0.0)
@@ -371,7 +388,7 @@ prc_get_hcg_circle_data(prc_context *ctx, prc_hcg_circle *hcg_circle,
 
     if (info->has_center && info->has_start_end_points)
     {
-        prc_compute_hcg_circle_theta(info);
+        prc_compute_hcg_circle_theta(ctx, info);
     }
 
     return 0;

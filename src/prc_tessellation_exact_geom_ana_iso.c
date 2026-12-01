@@ -237,11 +237,13 @@ prc_build_iso_cylinder_from_circle_data(prc_context *ctx,
     return 0;
 }
 
-static void
-prc_compute_circle_angle_basis(const prc_vec3 *plane_normal, prc_vec3 *u_axis, prc_vec3 *v_axis)
+static int
+prc_compute_circle_angle_basis(prc_context *ctx, const prc_vec3 *plane_normal,
+    prc_vec3 *u_axis, prc_vec3 *v_axis)
 {
     prc_vec3 ref_axis;
     prc_vec3 normal = *plane_normal;
+    int code;
 
     if (fabs(normal.z) > 0.9)
     {
@@ -257,13 +259,24 @@ prc_compute_circle_angle_basis(const prc_vec3 *plane_normal, prc_vec3 *u_axis, p
     }
 
     prc_vec_cross(ref_axis, normal, u_axis);
-    prc_vec_normalize_sqrt(u_axis);
+    code = prc_vec_normalize_sqrt(u_axis);
+    if (code < 0)
+    {
+        prc_error(ctx, code, "Degenerate u_axis in prc_compute_circle_angle_basis\n");
+        return code;
+    }
     prc_vec_cross(normal, *u_axis, v_axis);
-    prc_vec_normalize_sqrt(v_axis);
+    code = prc_vec_normalize_sqrt(v_axis);
+    if (code < 0)
+    {
+        prc_error(ctx, code, "Degenerate v_axis in prc_compute_circle_angle_basis\n");
+        return code;
+    }
+    return 0;
 }
 
 static double
-prc_compute_circle_angle(const prc_vec3 *center, const prc_vec3 *plane_normal,
+prc_compute_circle_angle(prc_context *ctx, const prc_vec3 *center, const prc_vec3 *plane_normal,
     const prc_vec3 *point)
 {
     prc_vec3 u_axis;
@@ -271,8 +284,13 @@ prc_compute_circle_angle(const prc_vec3 *center, const prc_vec3 *plane_normal,
     prc_vec3 rel;
     double x;
     double y;
+    int code;
 
-    prc_compute_circle_angle_basis(plane_normal, &u_axis, &v_axis);
+    code = prc_compute_circle_angle_basis(ctx, plane_normal, &u_axis, &v_axis);
+    if (code < 0)
+    {
+        return 0; /* Degenerate case */
+    }
     prc_vec_sub(*point, *center, &rel);
     x = prc_vec_dot_product(rel, u_axis);
     y = prc_vec_dot_product(rel, v_axis);
@@ -452,9 +470,9 @@ prc_build_iso_torus_from_circle_data(prc_context *ctx,
 
     if (major_radius_circle_info->has_start_end_points && major_radius_circle_info->has_center)
     {
-        double theta_start = prc_compute_circle_angle(&major_radius_circle_info->center, &torus_axis,
+        double theta_start = prc_compute_circle_angle(ctx, &major_radius_circle_info->center, &torus_axis,
             &major_radius_circle_info->start_point);
-        double theta_end = prc_compute_circle_angle(&major_radius_circle_info->center, &torus_axis,
+        double theta_end = prc_compute_circle_angle(ctx, &major_radius_circle_info->center, &torus_axis,
             &major_radius_circle_info->end_point);
         u_min = theta_start;
         u_max = theta_end;
@@ -462,9 +480,9 @@ prc_build_iso_torus_from_circle_data(prc_context *ctx,
     }
     if (minor_radius_circle_info->has_start_end_points && minor_radius_circle_info->has_center)
     {
-        double theta_start = prc_compute_circle_angle(&minor_radius_circle_info->center, &torus_axis,
+        double theta_start = prc_compute_circle_angle(ctx, &minor_radius_circle_info->center, &torus_axis,
             &minor_radius_circle_info->start_point);
-        double theta_end = prc_compute_circle_angle(&minor_radius_circle_info->center, &torus_axis,
+        double theta_end = prc_compute_circle_angle(ctx, &minor_radius_circle_info->center, &torus_axis,
             &minor_radius_circle_info->end_point);
         v_min = theta_start;
         v_max = theta_end;
@@ -1473,7 +1491,11 @@ prc_create_deduced_curve(prc_context *ctx, prc_compressed_curve *src_curve,
                 if (prc_vec_normalize_sqrt(&mid_arc_offset) < 0)
                 {
                     prc_vec_cross(chord, des_normal, &mid_arc_offset);
-                    prc_vec_normalize_sqrt(&mid_arc_offset);
+                    if (prc_vec_normalize_sqrt(&mid_arc_offset) < 0)
+                    {
+                        prc_error(ctx, PRC_ERROR_PARSE, "Degenerate vectors in prc_create_deduced_curve\n");
+                        return PRC_ERROR_PARSE;
+                    }
                 }
                 prc_vec_scale(radius, &mid_arc_offset);
                 prc_vec_add(des_center, mid_arc_offset, &p_circle_des->middle_of_arc.point);
@@ -1527,7 +1549,12 @@ prc_create_deduced_curve(prc_context *ctx, prc_compressed_curve *src_curve,
                 prc_vec_cross(v1, v2, &des_normal);
             }
         }
-        prc_vec_normalize_sqrt(&des_normal);
+        code = prc_vec_normalize_sqrt(&des_normal);
+        if (code < 0)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Zero vector for normal\n");
+            /* Do we need to throw an error here? */
+        }
 
         /* Save original raw normal direction for geometric reference */
         prc_vec3 raw_normal = des_normal;
@@ -1599,7 +1626,12 @@ prc_create_deduced_curve(prc_context *ctx, prc_compressed_curve *src_curve,
             /* --- STANDARD CHORD BISECTOR RULE --- (Cylinders, Sphere Meridians, Torus Minors) */
             prc_vec3 bisector_dir;
             prc_vec_cross(chord, des_normal, &bisector_dir);
-            prc_vec_normalize_sqrt(&bisector_dir);
+            code = prc_vec_normalize_sqrt(&bisector_dir);
+            if (code < 0)
+            {
+                prc_error(ctx, PRC_ERROR_PARSE, "Zero vector for bisector_dir\n");
+                /* Do we need to throw an error here? */
+            }
 
             double dist_to_center = 0.0;
             if (radius > half_chord_len)
@@ -1659,7 +1691,12 @@ prc_create_deduced_curve(prc_context *ctx, prc_compressed_curve *src_curve,
                 {
                     /* For axial projection, compute mid - arc directly outward from center to chord midpoint */
                     prc_vec_sub(chord_mid, des_center, &mid_arc_offset);
-                    prc_vec_normalize_sqrt(&mid_arc_offset);
+                    code = prc_vec_normalize_sqrt(&mid_arc_offset);
+                    if (code < 0)
+                    {
+                        prc_error(ctx, PRC_ERROR_PARSE, "Zero vector for mid_arc_offset\n");
+                        /* Do we need to throw an error here? */
+                    }
                 }
                 else
                 {
@@ -1978,7 +2015,12 @@ prc_deduce_iso_trim_curve(prc_context *ctx,
                     prc_vec_sub(maj_info.end_point, maj_info.center, &v2);
                     prc_vec_cross(v1, v2, &torus_data->normal);
                 }
-                prc_vec_normalize_sqrt(&torus_data->normal);
+                code = prc_vec_normalize_sqrt(&torus_data->normal);
+                if (code < 0)
+                {
+                    prc_error(ctx, PRC_ERROR_PARSE, "Zero vector for torus_data->normal\n");
+                    /* Do we need to throw an error here? */
+                }
             }
         }
     }
@@ -2366,7 +2408,8 @@ prc_get_plane_data_from_iso_curves(prc_context *ctx, prc_ptr_topology *loop,
         prc_vec_sub(pts[(i + 1) % 4], pts[i], &transform->rotation[0]);
         if (prc_vec_length_sqrt(transform->rotation[0]) > 1e-9)
         {
-            prc_vec_normalize_sqrt(&transform->rotation[0]);
+            /* Code can't be negative here due to the above test */
+            code = prc_vec_normalize_sqrt(&transform->rotation[0]);
             found_x = 1;
             break;
         }
@@ -2398,7 +2441,8 @@ prc_get_plane_data_from_iso_curves(prc_context *ctx, prc_ptr_topology *loop,
             prc_vec_cross(transform->rotation[0], vec_v, &plane_normal);
             if (prc_vec_length_sqrt(plane_normal) > 1e-9)
             {
-                prc_vec_normalize_sqrt(&plane_normal);
+                /* code can't be negative due to the above test */
+                code = prc_vec_normalize_sqrt(&plane_normal);
                 found_normal = 1;
                 break;
             }
@@ -2422,13 +2466,18 @@ prc_get_plane_data_from_iso_curves(prc_context *ctx, prc_ptr_topology *loop,
     transform->rotation[0].x -= dot_xz * plane_normal.x;
     transform->rotation[0].y -= dot_xz * plane_normal.y;
     transform->rotation[0].z -= dot_xz * plane_normal.z;
-    prc_vec_normalize_sqrt(&transform->rotation[0]);
+    code = prc_vec_normalize_sqrt(&transform->rotation[0]);
+    if (code < 0)
+    {
+        prc_error(ctx, code, "Failed to normalize transform->rotation[0] in prc_get_plane_data_from_iso_curves\n");
+        return code;
+    }
 
     prc_vec_cross(plane_normal, transform->rotation[0], &transform->rotation[1]);
     code = prc_vec_normalize_sqrt(&transform->rotation[1]);
     if (code < 0)
     {
-        prc_error(ctx, code, "Failed to normalize Y-axis vector in prc_get_plane_data_from_iso_curves\n");
+        prc_error(ctx, code, "Failed to normalize transform->rotation[1] in prc_get_plane_data_from_iso_curves\n");
         return code;
     }
 

@@ -66,8 +66,9 @@ int main(int argc, char *argv[])
         /* If memory checking enabled this should catch any leaks that might
            occur due to a parsing error. Those should have been handled
            but this will provide a report if PRC_DEBUG_MEMORY is defined. */
-        code = prc_api_release_context(ctx);
         printf("prc_api_open_contents failed\n");
+        prc_api_print_error_stack(ctx);
+        code = prc_api_release_context(ctx);
         exit(1);
     }
     prc_api_print_error_stack(ctx);
@@ -77,6 +78,7 @@ int main(int argc, char *argv[])
     if (code < 0)
     {
         printf("prc_api_prep_model_tree failed\n");
+        prc_api_print_error_stack(ctx);
         exit(1);
     }
     code = prc_api_create_model_tree(ctx, data, &model_tree, num_parts,
@@ -84,6 +86,7 @@ int main(int argc, char *argv[])
     if (code < 0)
     {
         printf("prc_api_create_model_tree failed\n");
+        prc_api_print_error_stack(ctx);
         exit(1);
     }
 
@@ -101,6 +104,7 @@ int main(int argc, char *argv[])
     if (code < 0)
     {
         printf("prc_api_get_number_tessellations failed\n");
+        prc_api_print_error_stack(ctx);
         exit(1);
     }
     prc_api_tess *tesses = calloc(totalTesselations, sizeof(prc_api_tess));
@@ -134,6 +138,7 @@ int main(int argc, char *argv[])
         if (code < 0)
         {
             printf("prc_api_initialize_tessellation failed\n");
+            prc_api_print_error_stack(ctx);
             exit(1);
         }
 
@@ -150,6 +155,7 @@ int main(int argc, char *argv[])
             if (code < 0)
             {
                 printf("prc_api_get_tessallation_vertices failed\n");
+                prc_api_print_error_stack(ctx);
                 exit(1);
             }
         }
@@ -162,6 +168,7 @@ int main(int argc, char *argv[])
                 if (code < 0)
                 {
                     printf("prc_api_get_tessallation_vertices failed\n");
+                    prc_api_print_error_stack(ctx);
                     exit(1);
                 }
             }
@@ -267,6 +274,7 @@ int main(int argc, char *argv[])
                     if (code < 0)
                     {
                         printf("prc_api_get_graphics_primitive failed\n");
+                        prc_api_print_error_stack(ctx);
                         exit(1);
                     }
 

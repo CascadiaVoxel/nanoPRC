@@ -1256,6 +1256,12 @@ int main(int argc, char *argv[])
 
 cleanup:
 
+    /* The library's own account of a failure is on the context's error stack */
+    if (exit_code != 0 && ctx != NULL)
+    {
+        prc_api_print_error_stack(ctx);
+    }
+
     /* ---- Finalize and release everything, in all cases ------------------ */
 
     if (writer_initialized)

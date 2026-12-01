@@ -885,8 +885,9 @@ void Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
         /* If memory checking enabled this should catch any leaks that might
            occur due to a parsing error. Those should have been handled
            but this will provide a report if PRC_DEBUG_MEMORY is defined. */
-        code = prc_api_release_context(ctx);
         printf("Scene::load: prc_api_open_contents failed\n");
+        prc_api_print_error_stack(ctx);
+        code = prc_api_release_context(ctx);
         exit(1);
     }
     prc_api_print_error_stack(ctx);
@@ -896,6 +897,7 @@ void Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
     if (code < 0)
     {
         printf("Scene::load: prc_api_prep_model_tree failed\n");
+        prc_api_print_error_stack(ctx);
         exit(1);
     }
 
@@ -904,6 +906,7 @@ void Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
     if (code < 0)
     {
         printf("Scene::load: prc_api_create_model_tree failed\n");
+        prc_api_print_error_stack(ctx);
         exit(1);
     }
 
@@ -922,6 +925,7 @@ void Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
     if (code < 0)
     {
         printf("Scene::load: prc_api_get_number_tessellations failed\n");
+        prc_api_print_error_stack(ctx);
         exit(1);
     }
     prc_api_tess *tesses = new prc_api_tess[totalTesselations]();
@@ -982,6 +986,7 @@ void Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
         if (code < 0)
         {
             printf("Scene::load: prc_api_initialize_tessellation failed\n");
+            prc_api_print_error_stack(ctx);
             exit(1);
         }
 
@@ -1006,6 +1011,7 @@ void Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
             if (code < 0)
             {
                 printf("Scene::load: prc_api_get_tessallation_vertices failed\n");
+                prc_api_print_error_stack(ctx);
                 exit(1);
             }
         }
@@ -1018,6 +1024,7 @@ void Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
                 if (code < 0)
                 {
                     printf("Scene::load: prc_api_get_tessallation_vertices failed\n");
+                    prc_api_print_error_stack(ctx);
                     exit(1);
                 }
             }
@@ -1038,6 +1045,7 @@ void Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
                 if (code < 0)
                 {
                     printf("Scene::load: prc_api_get_line_tessallation_vertices failed\n");
+                    prc_api_print_error_stack(ctx);
                     exit(1);
                 }
             }
@@ -1100,6 +1108,7 @@ void Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
                     if (code < 0)
                     {
                         printf("Scene::load: prc_api_get_exact_geometry_tessallation_vertices failed\n");
+                        prc_api_print_error_stack(ctx);
                         exit(1);
                     }
                 }
@@ -1227,6 +1236,7 @@ void Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
             if (code < 0)
             {
                 printf("Scene::load: prc_api_get_view failed\n");
+                prc_api_print_error_stack(ctx);
                 exit(1);
             }
             camera->addView(matrix, camera_z, i, name);

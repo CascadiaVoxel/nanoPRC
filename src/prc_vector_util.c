@@ -53,6 +53,7 @@ prc_vec_cross(prc_vec3 vec1, prc_vec3 vec2, prc_vec3 *output)
 double
 prc_vec_length(prc_vec3 vec)
 {
+
     union ieee754_float fval;
     double dsquared;
     double x = vec.x;
@@ -135,7 +136,7 @@ prc_vec_normalize_sqrt(prc_vec3 *vec)
 {
     double len = prc_vec_length_sqrt(*vec);
 
-    if (len >= FLT_EPSILON)
+    if (len > 0)
     {
         vec->x = vec->x / len;
         vec->y = vec->y / len;

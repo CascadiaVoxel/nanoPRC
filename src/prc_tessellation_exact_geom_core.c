@@ -5405,7 +5405,7 @@ prc_map_loops_to_surface(prc_context *ctx, prc_topo_face *topo_face, uint8_t ori
         /* Two loops that each go once round the torus bound a band of it */
         prc_lift_wrapping_band(loop_samples, num_loops, 1, 2.0 * PRC_PI / fabs(v_coeff_a));
         prc_lift_wrapping_band(loop_samples, num_loops, 0, 2.0 * PRC_PI / fabs(u_coeff_a));
-#ifdef PRC_DEBUG_TORUS_TRIM
+#if PRC_DEBUG_TORUS_TRIM
         fprintf(stderr, "=== TORUS UV MAPPING DEBUG ===\n");
         fprintf(stderr, "Torus major_radius=%.6f, minor_radius=%.6f, has_transform=%u, is_identity=%u\n",
             major_radius, minor_radius, torus->has_transform, torus->exact_geom_transform.is_identity);

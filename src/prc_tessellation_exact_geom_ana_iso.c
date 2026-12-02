@@ -1692,6 +1692,19 @@ prc_create_deduced_curve(prc_context *ctx, prc_compressed_curve *src_curve,
                     /* For axial projection, compute mid - arc directly outward from center to chord midpoint */
                     prc_vec_sub(chord_mid, des_center, &mid_arc_offset);
                     code = prc_vec_normalize_sqrt(&mid_arc_offset);
+                    if (code < 0 && info.has_middle_of_arc_point && info.has_center)
+                    {
+                        /* A half circle: its chord passes through the center, so
+                           the chord gives no direction. The deduced arc covers the
+                           same angles about the axis as the source arc, so take the
+                           direction of the source arc's middle point, with its part
+                           along the axis removed */
+                        prc_vec3 axial = raw_normal;
+                        prc_vec_sub(info.middle_of_arc_point, info.center, &mid_arc_offset);
+                        prc_vec_scale(prc_vec_dot_product(mid_arc_offset, raw_normal), &axial);
+                        prc_vec_sub(mid_arc_offset, axial, &mid_arc_offset);
+                        code = prc_vec_normalize_sqrt(&mid_arc_offset);
+                    }
                     if (code < 0)
                     {
                         prc_error(ctx, PRC_ERROR_PARSE, "Zero vector for mid_arc_offset\n");

@@ -50,6 +50,7 @@
         int rc_ = (expr); \
         if (rc_ < 0) { \
             fprintf(stderr, "Error: %s (code: %d)\n", (msg), rc_); \
+            prc_api_print_error_stack(ctx); \
             ret = 1; \
             goto cleanup; \
         } \
@@ -528,6 +529,7 @@ int main(int argc, char *argv[])
     if (!data)
     {
         fprintf(stderr, "Error: Failed to open or parse input contents from %s\n", input_path);
+        prc_api_print_error_stack(ctx);
         prc_api_release_context(ctx);
         return 1;
     }

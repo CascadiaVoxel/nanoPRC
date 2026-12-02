@@ -211,6 +211,8 @@ void Product::render(MeshShader *shader) const
                     (void *)(_meshes[i].offset * sizeof(GLuint)));
             }
             glDisable(GL_POLYGON_OFFSET_FILL);
+            /* A markup mesh last leaves depth writes off, and glClear would then not clear depth */
+            glDepthMask(GL_TRUE);
         }
 
         // PASS 2: Render all transparent meshes (only if this Product IS transparent)

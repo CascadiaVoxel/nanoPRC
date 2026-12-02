@@ -651,7 +651,8 @@ typedef enum {
     PRC_HCG_BsplineHermiteCurve = 2,
     PRC_HCG_Ellipse = 12,
     PRC_HCG_CompositeCurve = 13,
-    PRC_HCG_Deduced = 100  /* A special case where we "add" a curve that we later have to deduce from the other curves */
+    PRC_HCG_Deduced = 100, /* A special case where we "add" a curve that we later have to deduce from the other curves */
+    PRC_HCG_SurfaceBoundary = 101 /* Not in the file: a side of an IsoNURBS face's surface (prc_hcg_surface_boundary_s) */
 } PRC_Compressed_curve_t;
 
 /* Used for working with exact geometry transforms. Put in here as we want
@@ -845,6 +846,7 @@ typedef struct prc_base_topology_s prc_base_topology;
 typedef struct prc_ptr_topology_s prc_ptr_topology;
 typedef struct prc_hcg_bspline_hermite_curve_s prc_hcg_bspline_hermite_curve;
 typedef struct prc_hcg_composite_curve_s prc_hcg_composite_curve;
+typedef struct prc_hcg_surface_boundary_s prc_hcg_surface_boundary;
 typedef struct prc_compressed_vertex_s prc_compressed_vertex;
 typedef struct prc_compressed_point_s prc_compressed_point;
 typedef struct prc_compressed_shell_s prc_compressed_shell;
@@ -3420,6 +3422,7 @@ struct prc_start_end_data_s
 struct prc_hcg_line_s
 {
     uint32_t type;
+    uint8_t compressed_iso_spline; /* Needed to know if start_end_data is valid */
     prc_start_end_data start_end_data;
 };
 
@@ -3496,6 +3499,19 @@ struct prc_hcg_composite_curve_s
     uint8_t is_closed;
     uint32_t number_of_curves;
     prc_ref_or_compressed_curve *curves;
+};
+
+/* Not in the file. A trim curve of a PRC_HCG_IsoNURBS face with iso_boundary
+   set is a side of the face's surface, so the file stores nothing for it, but
+   it takes a number and other faces may reference it. It is built when the
+   face is tessellated, as the NURBS curve along that side, and runs from
+   start to end in the face's loop */
+struct prc_hcg_surface_boundary_s
+{
+    prc_crv_nurbs *nurbs; /* Owned; NULL until the face is tessellated */
+    uint8_t reversed;     /* The loop runs along the curve against its parameter */
+    prc_vec3 start;
+    prc_vec3 end;
 };
 
 /* Table 232 */
@@ -3598,6 +3614,10 @@ struct prc_iso_nurbs_trim_curve_s
     uint8_t is_referenced;
     uint32_t trim_curve_index;
     prc_iso_nurbs_trim_crv trim_curve;
+    /* Not part of the table, and not owned: the curve table slot a circle,
+       line or side of the surface is stored in, so the face can fill it in
+       when it is tessellated */
+    prc_compressed_curve *stored_curve;
 };
 
 /* Table 215 PRC_HCG_IsoNURBS */
@@ -3800,6 +3820,7 @@ struct prc_compressed_curve_s
         prc_hcg_circle hcg_circle;
         prc_hcg_bspline_hermite_curve hcg_bspline_hermite_curve;
         prc_hcg_composite_curve hcg_composite_curve;
+        prc_hcg_surface_boundary hcg_surface_boundary;
     };
 };
 

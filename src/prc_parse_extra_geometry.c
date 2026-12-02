@@ -7132,7 +7132,7 @@ prc_parse_topo_contexts(prc_context *ctx, prc_bit_state *bit_state,
     data->has_scale = prc_bitread_bit(ctx, bit_state);
     if (data->has_scale)
     {
-        data->has_scale_option_undefined_in_spec = prc_bitread_double(ctx, bit_state);
+        data->scale = prc_bitread_double(ctx, bit_state);
     }
     data->number_of_bodies = prc_bitread_uint32(ctx, bit_state);
     if (data->number_of_bodies > 0)

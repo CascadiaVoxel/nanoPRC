@@ -29,7 +29,8 @@ int prc_check_section_consumed(prc_context *ctx, const prc_bit_state *bit_state,
     const uint8_t *buffer, uint32_t size_in_bytes, const char *section_name);
 
 int prc_parse_file_extra_geometry(prc_context *ctx, prc_filestructure *file_struct);
-int prc_parse_file_tessellation(prc_context *ctx, prc_filestructure *file_struct, uint8_t debug_tess);
+int prc_parse_file_tessellation(prc_context *ctx, prc_filestructure *file_struct, uint32_t file_structure_index,
+    uint8_t debug_tess);
 int prc_parse_file_geometry(prc_context *ctx, prc_filestructure *file_struct);
 int prc_parse_file_schema_and_global(prc_context *ctx, prc_filestructure *file_struct);
 int prc_parse_file_tree(prc_context *ctx, prc_filestructure *file_struct);

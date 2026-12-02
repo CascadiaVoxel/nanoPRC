@@ -761,8 +761,12 @@ prc_write_prc_buffer(prc_context *ctx,
     *out_size = 0;
 
     prc_write_ablation_get(&ablation);
-    if (prc_write_ablation_any(&ablation))
-        prc_write_ablation_report(&ablation);
+    if (prc_write_ablation_any(&ablation) && prc_write_ablation_report(&ablation) != 0)
+    {
+        prc_error(ctx, PRC_ERROR_INTERNAL,
+            "PRC_DIAG_HUFFMAN_WHERE_OPTIONAL names an array that does not exist; nothing written\n");
+        return PRC_ERROR_INTERNAL;
+    }
 
     default_style_index = prc_write_add_default_style(ctx, tables);
     if (default_style_index == 0)

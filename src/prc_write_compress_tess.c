@@ -4559,9 +4559,12 @@ prc_write_compress_tess_to_stream_ex(prc_context *ctx, prc_bit_write_state *stat
     if (prc_bitwrite_float(ctx, state, (float)trav->origin[2]) != 0)
         goto werr;
     PRC_DIAG_TESS_FIELD_SIZES_MARK("tolerance+origin");
+    /* Each array write is named, for PRC_DIAG_HUFFMAN_WHERE_OPTIONAL */
+    state->array_name = "point_array";
     if (prc_bitwrite_compressed_integer_array(ctx, state, trav->point_array,
             trav->point_array_size) != 0)
         goto werr;
+    state->array_name = NULL;
     PRC_DIAG_TESS_FIELD_SIZES_MARK("point_array");
     /* edge_status_array occurs in real files in TWO sizes, and both are
        conforming: T entries, one 2-bit field per triangle, and 3*T entries,
@@ -4612,17 +4615,21 @@ prc_write_compress_tess_to_stream_ex(prc_context *ctx, prc_bit_write_state *stat
             return PRC_ERROR_MEMORY;
         }
         memcpy(padded, trav->edge_status_array, (size_t)t_count * sizeof(uint8_t));
+        state->array_name = "edge_status_array";
         if (prc_bitwrite_character_array(ctx, state, padded, padded_count, 2, 1, 0) != 0)
         {
             prc_free(ctx, padded);
             goto werr;
         }
+        state->array_name = NULL;
         prc_free(ctx, padded);
     }
     PRC_DIAG_TESS_FIELD_SIZES_MARK("edge_status_array");
+    state->array_name = "triangle_face_array";
     if (prc_bitwrite_compressed_indice_array(ctx, state, trav->triangle_face_array,
             trav->triangle_face_array_size, 1, 0) != 0)
         goto werr;
+    state->array_name = NULL;
     PRC_DIAG_TESS_FIELD_SIZES_MARK("triangle_face_array");
     if (prc_bitwrite_uint32(ctx, state, trav->points_is_reference_array_size) != 0)
         goto werr;
@@ -4676,9 +4683,11 @@ prc_write_compress_tess_to_stream_ex(prc_context *ctx, prc_bit_write_state *stat
                 if (prc_bitwrite_bit(ctx, state, normal_binary_data[k]) != 0)
                     goto werr;
             }
+            state->array_name = "normal_angle_array";
             if (prc_bitwrite_short_array(ctx, state, normal_angle_array,
                     normal_angle_array_count, 1, PRC_ENCODE_NORMAL_ANGLE_BITS) != 0)
                 goto werr;
+            state->array_name = NULL;
             /* is_face_planar: NULL (this write facility's only real
                caller) means every face non-planar, routing all decoding
                through the per-vertex path and never the separate
@@ -4708,9 +4717,11 @@ prc_write_compress_tess_to_stream_ex(prc_context *ctx, prc_bit_write_state *stat
                 if (prc_bitwrite_bit(ctx, state, 1) != 0)
                     goto werr;
             }
+            state->array_name = "point_color_array";
             if (prc_bitwrite_character_array(ctx, state, point_colors,
                     num_point_colors * 5u, 8, 1, 0) != 0)
                 goto werr;
+            state->array_name = NULL;
         }
         if (prc_bitwrite_bit(ctx, state, 0) != 0)   /* is_multiple_line_attribute */
             goto werr;
@@ -4739,11 +4750,13 @@ prc_write_compress_tess_to_stream_ex(prc_context *ctx, prc_bit_write_state *stat
                 return PRC_ERROR_MEMORY;
             }
             memset(no_style_per_face, 0, (size_t)face_count * sizeof(int32_t));
+            state->array_name = "line_attribute_array";
             if (prc_bitwrite_short_array(ctx, state, no_style_per_face, face_count, 1, 16) != 0)
             {
                 prc_free(ctx, no_style_per_face);
                 goto werr;
             }
+            state->array_name = NULL;
             prc_free(ctx, no_style_per_face);
             PRC_DIAG_TESS_FIELD_SIZES_MARK("line_attribute_array");
         }
@@ -4757,6 +4770,7 @@ prc_write_compress_tess_to_stream_ex(prc_context *ctx, prc_bit_write_state *stat
     return 0;
 
 werr:
+    state->array_name = NULL;
     prc_error(ctx, PRC_ERROR_INTERNAL, "prc_write_compress_tess_to_stream: bit write failed\n");
     return PRC_ERROR_INTERNAL;
 }

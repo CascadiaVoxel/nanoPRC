@@ -61,6 +61,18 @@
                                well, those arrays get its equal-length codes,
                                so every Huffman block in the file is written
                                but none uses how often a value occurs.
+                               Set to 1, all, yes, true, on, or nothing, it
+                               acts on every such array, as before. Set to a
+                               list of array names, separated by commas or
+                               spaces, it acts on those arrays only, so each
+                               can be measured on its own. The names are
+                               point_array (its table of bit lengths),
+                               edge_status_array, triangle_face_array (its
+                               table of bit lengths), normal_angle_array,
+                               point_color_array and line_attribute_array.
+                               A name that no array has is reported on
+                               stderr and the write fails, so a misspelt
+                               name cannot measure the wrong condition.
      PRC_DIAG_ABLATE_BYTE_PAD  Round every variable bit length in the
                                compressed tessellation's integer arrays up to
                                a whole number of bytes: the point_array
@@ -109,6 +121,7 @@ typedef struct prc_write_ablation_s
     uint8_t tiny_textures;
     uint8_t huffman;
     uint8_t huffman_where_optional;
+    const char *huffman_where_optional_list; /* NULL: every array */
     uint8_t byte_pad;
     uint8_t deflate;
     const char *dump_dir;       /* NULL: no dump */
@@ -120,8 +133,16 @@ void prc_write_ablation_get(prc_write_ablation *a);
 /* 1 if any switch is on. */
 int prc_write_ablation_any(const prc_write_ablation *a);
 
-/* Prints the switches that are on, on one stderr line. */
-void prc_write_ablation_report(const prc_write_ablation *a);
+/* 1 if PRC_DIAG_HUFFMAN_WHERE_OPTIONAL asks for the array of this name
+   (which may be NULL) to be Huffman-coded: set for every array, or set to a
+   list that names it. */
+int prc_write_ablation_huffman_where_optional_selects(const char *array_name);
+
+/* Prints the switches that are on, on one stderr line, and any name in
+   PRC_DIAG_HUFFMAN_WHERE_OPTIONAL's list that no array has. Returns how many
+   such names there are: the writer fails when there are any, so a misspelt
+   name cannot quietly measure the wrong condition. */
+int prc_write_ablation_report(const prc_write_ablation *a);
 
 /* The caller's tessellation entries with the switched-off channels removed,
    as a copy: the caller's own arrays are never changed. *out is entries

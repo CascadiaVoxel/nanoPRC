@@ -28,6 +28,7 @@
 #include "prc_bit.h"
 #include "prc_double.h"
 #include "prc_diag_env.h"
+#include "prc_write_ablate.h"
 
 /* ------------------------------------------------------------------ */
 /* Core buffer / bit-level primitives                                  */
@@ -70,6 +71,7 @@ prc_bitwrite_init(prc_context *ctx, prc_bit_write_state *state, size_t initial_c
     state->bit_fill = 0;
     state->error = 0;
     state->curr_name = NULL;
+    state->array_name = NULL;
 
     state->buf = (uint8_t *)prc_malloc(ctx, initial_capacity);
     if (state->buf == NULL)
@@ -1693,11 +1695,13 @@ prc_int32_bit_width_signed(int32_t v)
    together measure Huffman coding with no use made of frequencies.
    PRC_DIAG_FORCE_UNCOMPRESSED_CHARARRAY keeps them plain regardless. Arrays
    without the flag are unaffected: a character array of more than three
-   known values is always Huffman-coded, as the format requires. */
+   known values is always Huffman-coded, as the format requires.
+   PRC_DIAG_HUFFMAN_WHERE_OPTIONAL can name single arrays; the array being
+   written is state->array_name, set by the caller. */
 static int
-prc_bitwrite_huffman_where_optional(void)
+prc_bitwrite_huffman_where_optional(const prc_bit_write_state *state)
 {
-    return prc_diag_getenv("PRC_DIAG_HUFFMAN_WHERE_OPTIONAL") != NULL &&
+    return prc_write_ablation_huffman_where_optional_selects(state->array_name) &&
         prc_diag_getenv("PRC_DIAG_FORCE_UNCOMPRESSED_CHARARRAY") == NULL;
 }
 
@@ -1723,7 +1727,7 @@ prc_bitwrite_character_array(prc_context *ctx, prc_bit_write_state *state,
        derives `compressed` further down from num_known (prc_bit.c 922-934):
        false when num_known <= 3, true (mandatory Huffman) otherwise. When
        it's free to choose (has_comp_bit), this writer writes plain. */
-    compressed = has_comp_bit ? (uint8_t)prc_bitwrite_huffman_where_optional() : ((num_known > 3) ? 1 : 0);
+    compressed = has_comp_bit ? (uint8_t)prc_bitwrite_huffman_where_optional(state) : ((num_known > 3) ? 1 : 0);
     /* DIAGNOSTIC (2026-07-24, PRC_DIAG_FORCE_UNCOMPRESSED_CHARARRAY): forces
        compressed=0 even when has_comp_bit would otherwise mandate Huffman
        compression -- added to test whether Huffman-compressing a character
@@ -1825,7 +1829,7 @@ prc_bitwrite_short_array(prc_context *ctx, prc_bit_write_state *state,
     /* Plain, but only when every value survives the plain form's 16 bits;
        otherwise the Huffman block (with equal-length codes under
        PRC_DIAG_ABLATE_HUFFMAN). */
-    if (compressed && !prc_bitwrite_huffman_where_optional())
+    if (compressed && !prc_bitwrite_huffman_where_optional(state))
     {
         compressed = 0;
         for (k = 0; k < data_size; k++)
@@ -2291,7 +2295,7 @@ prc_bitwrite_compressed_indice_array(prc_context *ctx, prc_bit_write_state *stat
        diagnostic switches included: a switch that wrote flagged arrays plain
        without being counted here once wrote 0x3F into a plain table, which
        Acrobat rejected ("3D parsing error") on a mesh with many faces. */
-    plain = has_comp_bit ? !prc_bitwrite_huffman_where_optional() : (num_known <= 3);
+    plain = has_comp_bit ? !prc_bitwrite_huffman_where_optional(state) : (num_known <= 3);
     for (k = 1; k < data_size; k++)
     {
         int64_t diff = (int64_t)data[k] - (int64_t)data[k - 1];

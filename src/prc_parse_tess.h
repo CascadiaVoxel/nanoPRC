@@ -22,6 +22,8 @@
 
 int prc_parse_tess(prc_context *ctx, prc_bit_state *bit_state, prc_tess *data, uint8_t debug_tess);
 int prc_parse_tess_3d_compressed(prc_context *ctx, prc_bit_state *bit_state, prc_tess_3d_compressed **data_in, uint8_t debug_tess);
+void prc_diag_dump_tess_arrays(const prc_tess_3d_compressed *data, uint32_t file_structure_index,
+    uint32_t tessellation_index);
 int prc_parse_tess_3d(prc_context *ctx, prc_bit_state *bit_state, prc_tess_3d **data_in);
 int prc_parse_tess_3d_wire(prc_context *ctx, prc_bit_state *bit_state, prc_tess_3d_wire **data_in);
 

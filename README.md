@@ -192,6 +192,26 @@ available.
 Kraft sum of the stored code lengths — the property that distinguishes a textbook-optimal tree (sum 1)
 from the phantom-wrapped shape real PRC producers emit (sum exactly 1/2, one wasted leading bit).
 
+#### Dumping the compressed tessellation's integer arrays
+
+Setting `PRC_DIAG_DUMP_TESS_ARRAYS` to a path (or `-` for stdout) makes the reader append, for every
+compressed tessellation it reads, each of its integer arrays as the file stores them, before any
+decoding: one line per array with its name, the number of values and the values themselves, between a
+`PRC_TESS_ARRAYS begin file_structure <f> tessellation <n> tolerance <t>` line and a `PRC_TESS_ARRAYS end`
+line. `f` is the file structure's index in the file and `n` the tessellation's index in that file
+structure's list, counting every kind of tessellation, so a record can be matched to the model tree.
+Offsets (`point_array`, `normal_angle_array`, `line_attribute_array`) are printed as signed numbers;
+`triangle_face_array` and `point_reference_array` are stored as differences from the value before
+(ISO 14739-1 10.9 "Writecompressedindicearray"): each is printed as the reader holds it, added up, and
+again on a line named `triangle_face_array.stored` or `point_reference_array.stored` with the differences
+as the file stores them.
+`PRC_DIAG_DUMP_TESS_ARRAYS_TAG` adds a label to the first line, for sweeping a corpus into one file. A file
+nanoPRC writes is dumped by reading it back. The list of arrays is in `src/prc_parse_tess.c`.
+
+A full dump of a large model is very large. For a sweep, set the variable to `-` and pipe the demo's
+stdout into a script that reads the records as they arrive (the `PRC_TESS_ARRAYS` lines mark them off
+from the demo's own output) and keeps only hashes or histograms; keep full dumps for a few models.
+
 #### Ablating parts of the write pipeline
 
 For measuring how much each stage of the writer contributes to a file's size, these switches turn one
@@ -205,7 +225,7 @@ and the writer prints the switches in use on stderr.
 | `PRC_DIAG_ABLATE_TEXTURES` | Texture coordinates, textures and texture layers dropped; materials kept |
 | `PRC_DIAG_ABLATE_TINY_TEXTURES` | Every texture image replaced by one 2 x 2 RGB image (red, green, blue, white); texture coordinates kept |
 | `PRC_DIAG_ABLATE_HUFFMAN` | Huffman codes built with every value weighted equally (equal-length codes); arrays the format lets the writer leave uncoded are written plain, as they are by default |
-| `PRC_DIAG_HUFFMAN_WHERE_OPTIONAL` | Arrays the format lets the writer leave uncoded are Huffman-coded, as the writer did before plain became the default |
+| `PRC_DIAG_HUFFMAN_WHERE_OPTIONAL` | Arrays the format lets the writer leave uncoded are Huffman-coded, as the writer did before plain became the default. Set to `1` (or `all`, or empty) for every such array; set to a list of names, separated by commas, for those arrays only: `point_array`, `edge_status_array`, `triangle_face_array`, `normal_angle_array`, `point_color_array`, `line_attribute_array` (for `point_array` and `triangle_face_array`, only their tables of bit lengths can be Huffman-coded). A name that no array has fails the write |
 | `PRC_DIAG_ABLATE_DEFLATE` | Every deflated stream stored at zlib level 0 |
 | `PRC_DIAG_ABLATE_DUMP_DIR` | Each section's bytes before deflate also written to this directory, for entropy coders tried outside nanoPRC |
 

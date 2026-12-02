@@ -3408,6 +3408,7 @@ struct prc_compressed_nurbs_s
 /* Table 239 StartEndData */
 struct prc_start_end_data_s
 {
+    uint8_t ends_not_stored; /* The curve bounds a PRC_HCG_IsoNURBS, so the file leaves its ends out */
     uint8_t is_vertex;
     prc_compressed_vertex start_vertex;
     prc_compressed_vertex end_vertex;

@@ -286,6 +286,7 @@ prc_parse_start_end_data(prc_context *ctx, prc_bit_state *bit_state,
 {
     int code;
 
+    data->ends_not_stored = compressed_data->compressed_iso_spline ? 1 : 0;
     if (!compressed_data->compressed_iso_spline)
     {
         if (compressed_data->is_a_compressed_face)

@@ -23,10 +23,10 @@
      where both new triangles face the way the surface does.
    The test checks on a four-sided patch, as two triangles, that:
    - the long diagonal of a thin quad is swapped for the short one, and not when the scale makes
-     the short one long;
+     the short one long, and never along an edge three triangles have;
    - a backwards triangle is swapped so both face out, with the corners kept as separate copies
      per triangle (matched by uv), and is left alone when the sign says the face is written out
-     reversed and the swap would not help;
+     reversed and the swap would not help, and copies at -0 and +0 match;
    - the edges only one triangle has (the patch's outline) are the same after every swap, and
      every triangle still runs counter-clockwise in uv. */
 
@@ -138,6 +138,25 @@ int main(void)
         PRC_ASSERT_EQ(check_patch(uv, tris, 2, uv[0], uv[1], uv[2], uv[3]), 0);
     }
 
+    /* The same thin quad with a third triangle on a-c: an edge more than two triangles have is
+       never swapped */
+    {
+        prc_vec2 uv[5];
+        uint32_t tris[9] = { 0, 1, 2, 0, 2, 3, 2, 0, 4 };
+        uint32_t start[9];
+
+        uv[0].x = 0.0; uv[0].y = 0.0;
+        uv[1].x = 1.0; uv[1].y = -0.1;
+        uv[2].x = 2.0; uv[2].y = 0.0;
+        uv[3].x = 1.0; uv[3].y = 0.1;
+        uv[4].x = 1.0; uv[4].y = 0.2;
+        memcpy(start, tris, sizeof(tris));
+
+        PRC_ASSERT_EQ(prc_swap_fringe_diagonals_delaunay(ctx, uv, tris, 3, 1.0, 1.0, &swaps), 0);
+        PRC_ASSERT_EQ(swaps, 0);
+        PRC_ASSERT(memcmp(tris, start, sizeof(tris)) == 0);
+    }
+
     /* A unit square in uv split along a-c, whose corner c lies at (2, -0.5) in 3D: the triangle
        a, b, c faces down though its corners' normals face up. Each triangle keeps its own copies
        of the corners */
@@ -181,6 +200,15 @@ int main(void)
         /* all facing out now, so nothing more is swapped */
         PRC_ASSERT_EQ(prc_swap_reversed_fringe_diagonals(ctx, uv, v, tris, 2, 1.0, &swaps), 0);
         PRC_ASSERT_EQ(swaps, 0);
+
+        /* again from the start, with the second triangle's copy of a at -0 in u and v: it equals
+           the first's +0, so the edge a-c is still shared and the swap is made */
+        memcpy(tris, start, sizeof(tris));
+        uv[3].x = -0.0; uv[3].y = -0.0;
+        PRC_ASSERT_EQ(prc_swap_reversed_fringe_diagonals(ctx, uv, v, tris, 2, 1.0, &swaps), 0);
+        PRC_ASSERT_EQ(swaps, 1);
+        PRC_ASSERT(faces_up(v, &tris[0], 1.0));
+        PRC_ASSERT(faces_up(v, &tris[3], 1.0));
     }
 
     PRC_ASSERT_EQ(prc_api_release_context(ctx), 0);

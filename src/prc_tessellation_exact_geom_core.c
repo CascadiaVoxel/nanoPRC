@@ -3001,21 +3001,81 @@ prc_uv_less(prc_vec2 p, prc_vec2 q)
     return p.x < q.x || (p.x == q.x && p.y < q.y);
 }
 
+/* Whether two edge refs have the same ends */
 static int
-prc_compare_uv_edge_refs(const void *pa, const void *pb)
+prc_uv_edge_same(const prc_uv_edge_ref *ea, const prc_uv_edge_ref *eb)
 {
-    const prc_uv_edge_ref *ea = (const prc_uv_edge_ref *)pa;
-    const prc_uv_edge_ref *eb = (const prc_uv_edge_ref *)pb;
+    return ea->a.x == eb->a.x && ea->a.y == eb->a.y && ea->b.x == eb->b.x && ea->b.y == eb->b.y;
+}
 
-    if (prc_uv_less(ea->a, eb->a))
-        return -1;
-    if (prc_uv_less(eb->a, ea->a))
-        return 1;
-    if (prc_uv_less(ea->b, eb->b))
-        return -1;
-    if (prc_uv_less(eb->b, ea->b))
-        return 1;
-    return 0;
+/* One step of the splitmix64 mixer, folding in v */
+static uint64_t
+prc_mix64(uint64_t h, uint64_t v)
+{
+    uint64_t z = h ^ v;
+
+    z += 0x9E3779B97F4A7C15ULL;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
+/* The bits of d, with -0 taken as +0 since the two compare equal */
+static uint64_t
+prc_double_bits(double d)
+{
+    uint64_t b;
+
+    if (d == 0.0)
+        d = 0.0;
+    memcpy(&b, &d, sizeof(b));
+    return b;
+}
+
+/* The first slot to probe for an edge in a table of mask + 1 slots */
+static uint32_t
+prc_uv_edge_hash_start(const prc_uv_edge_ref *e, uint32_t mask)
+{
+    uint64_t h = prc_mix64(0, prc_double_bits(e->a.x));
+
+    h = prc_mix64(h, prc_double_bits(e->a.y));
+    h = prc_mix64(h, prc_double_bits(e->b.x));
+    h = prc_mix64(h, prc_double_bits(e->b.y));
+    return (uint32_t)h & mask;
+}
+
+/* Fills slots (mask + 1 of them, a power of 2 at least twice n) with refs 0 to n - 1, each slot
+   holding a refs index plus 1, or 0 when empty. Linear probing: every ref with the same ends as
+   another lies in the run of full slots that starts at their first slot */
+static void
+prc_uv_edge_hash_build(const prc_uv_edge_ref *refs, uint32_t n, uint32_t *slots, uint32_t mask)
+{
+    uint32_t i, h;
+
+    memset(slots, 0, ((size_t)mask + 1) * sizeof(uint32_t));
+    for (i = 0; i < n; i++)
+    {
+        h = prc_uv_edge_hash_start(&refs[i], mask);
+        while (slots[h] != 0)
+            h = (h + 1) & mask;
+        slots[h] = i + 1;
+    }
+}
+
+/* Puts in found the indices of up to max refs with the same ends as key, and returns how many */
+static uint32_t
+prc_uv_edge_hash_find(const prc_uv_edge_ref *refs, const uint32_t *slots, uint32_t mask,
+    const prc_uv_edge_ref *key, uint32_t *found, uint32_t max)
+{
+    uint32_t h = prc_uv_edge_hash_start(key, mask), count = 0;
+
+    while (slots[h] != 0 && count < max)
+    {
+        if (prc_uv_edge_same(&refs[slots[h] - 1], key))
+            found[count++] = slots[h] - 1;
+        h = (h + 1) & mask;
+    }
+    return count;
 }
 
 /* Twice the signed uv area of the triangle a, b, c: positive when it runs counter-clockwise */
@@ -3092,12 +3152,18 @@ prc_swap_fringe_diagonals(prc_context *ctx, const prc_vec2 *uv, const prc_exact_
     int delaunay = verts == NULL;
     prc_uv_edge_ref *refs = NULL;
     uint32_t *where = NULL;
+    uint32_t *slots = NULL;
     uint8_t *touched = NULL;
-    uint32_t n = num_triangles * 3, t, k, pass;
+    uint32_t n = num_triangles * 3, t, k, pass, mask;
 
     *num_swaps_out = 0;
     if (num_triangles < 2)
         return 0;
+    if (num_triangles > 0x0FFFFFFFu)
+    {
+        prc_error(ctx, PRC_ERROR_MEMORY, "Too many fringe triangles in prc_swap_fringe_diagonals\n");
+        return PRC_ERROR_MEMORY;
+    }
     if (!delaunay)
     {
         for (t = 0; t < num_triangles; t++)
@@ -3111,11 +3177,16 @@ prc_swap_fringe_diagonals(prc_context *ctx, const prc_vec2 *uv, const prc_exact_
     refs = (prc_uv_edge_ref *)prc_malloc(ctx, n * sizeof(prc_uv_edge_ref));
     where = (uint32_t *)prc_malloc(ctx, n * sizeof(uint32_t));
     touched = (uint8_t *)prc_malloc(ctx, num_triangles * sizeof(uint8_t));
-    if (refs == NULL || where == NULL || touched == NULL)
+    for (mask = 1; mask < 2 * n; mask <<= 1)
+        ;
+    mask--;
+    slots = (uint32_t *)prc_malloc(ctx, ((size_t)mask + 1) * sizeof(uint32_t));
+    if (refs == NULL || where == NULL || touched == NULL || slots == NULL)
     {
         prc_free(ctx, refs);
         prc_free(ctx, where);
         prc_free(ctx, touched);
+        prc_free(ctx, slots);
         prc_error(ctx, PRC_ERROR_MEMORY, "Allocation failure in prc_swap_fringe_diagonals\n");
         return PRC_ERROR_MEMORY;
     }
@@ -3144,9 +3215,9 @@ prc_swap_fringe_diagonals(prc_context *ctx, const prc_vec2 *uv, const prc_exact_
                     e->slot = k;
                 }
             }
-            qsort(refs, n, sizeof(prc_uv_edge_ref), prc_compare_uv_edge_refs);
             for (k = 0; k < n; k++)
-                where[refs[k].triangle * 3 + refs[k].slot] = k;
+                where[k] = k;
+            prc_uv_edge_hash_build(refs, n, slots, mask);
         }
         memset(touched, 0, num_triangles);
 
@@ -3182,27 +3253,15 @@ prc_swap_fringe_diagonals(prc_context *ctx, const prc_vec2 *uv, const prc_exact_
             {
                 uint32_t slot = order[kk];
                 uint32_t pos = where[t * 3 + slot], other_pos, t2, slot2;
-                uint32_t x, y, z, qv;
+                uint32_t x, y, z, qv, found[3];
                 prc_uv_edge_ref probe;
                 int better;
 
-                /* the edge must be shared with exactly one other triangle */
-                if (pos > 0 && prc_compare_uv_edge_refs(&refs[pos - 1], &refs[pos]) == 0)
-                {
-                    other_pos = pos - 1;
-                    if (other_pos > 0 && prc_compare_uv_edge_refs(&refs[other_pos - 1], &refs[pos]) == 0)
-                        continue;
-                    if (pos + 1 < n && prc_compare_uv_edge_refs(&refs[pos + 1], &refs[pos]) == 0)
-                        continue;
-                }
-                else if (pos + 1 < n && prc_compare_uv_edge_refs(&refs[pos + 1], &refs[pos]) == 0)
-                {
-                    other_pos = pos + 1;
-                    if (other_pos + 1 < n && prc_compare_uv_edge_refs(&refs[other_pos + 1], &refs[pos]) == 0)
-                        continue;
-                }
-                else
+                /* the edge must be shared with exactly one other triangle (an edge a swap has
+                   removed still counts, as it keeps its entry) */
+                if (prc_uv_edge_hash_find(refs, slots, mask, &refs[pos], found, 3) != 2)
                     continue;
+                other_pos = found[0] == pos ? found[1] : found[0];
                 t2 = refs[other_pos].triangle;
                 slot2 = refs[other_pos].slot;
                 if (t2 == PRC_FRINGE_EDGE_REMOVED || t2 == t || touched[t2])
@@ -3227,7 +3286,7 @@ prc_swap_fringe_diagonals(prc_context *ctx, const prc_vec2 *uv, const prc_exact_
                 /* the new diagonal must not be an edge already */
                 probe.a = prc_uv_less(uv[qv], uv[z]) ? uv[qv] : uv[z];
                 probe.b = prc_uv_less(uv[qv], uv[z]) ? uv[z] : uv[qv];
-                if (bsearch(&probe, refs, n, sizeof(prc_uv_edge_ref), prc_compare_uv_edge_refs) != NULL)
+                if (prc_uv_edge_hash_find(refs, slots, mask, &probe, found, 1) != 0)
                     continue;
 
                 if (!delaunay)
@@ -3268,6 +3327,7 @@ prc_swap_fringe_diagonals(prc_context *ctx, const prc_vec2 *uv, const prc_exact_
     prc_free(ctx, refs);
     prc_free(ctx, where);
     prc_free(ctx, touched);
+    prc_free(ctx, slots);
     return 0;
 }
 

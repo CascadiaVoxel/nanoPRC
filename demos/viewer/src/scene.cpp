@@ -276,6 +276,7 @@ void Scene::render(Camera *camera)
 
     //glDisable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
     glDisable(GL_CULL_FACE);
 
 #ifdef __APPLE__
@@ -315,6 +316,9 @@ void Scene::render(Camera *camera)
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     return;
 #endif
+
+    /* glClear honours the depth mask */
+    glDepthMask(GL_TRUE);
 
     /* Shadow mapping */
     if (!_wireframe && _shadowMap)

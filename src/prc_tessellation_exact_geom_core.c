@@ -822,6 +822,22 @@ prc_tri_earclip(prc_context *ctx, prc_tri_vertex *verts, uint32_t head,
     return 0;
 }
 
+/* Whether the direction from ring vertex a toward point b starts inside the
+   polygon, that is, lies within the corner the ring makes at a (the ring runs
+   CCW, so the inside is on the left of prev -> a -> next) */
+static int
+prc_tri_locally_inside(const prc_tri_vertex *verts, uint32_t a, prc_vec2 b)
+{
+    prc_vec2 p = verts[verts[a].prev].uv;
+    prc_vec2 v = verts[a].uv;
+    prc_vec2 n = verts[verts[a].next].uv;
+
+    if (prc_tri_cross(p, v, n) > 0.0)
+        return prc_tri_cross(v, n, b) >= 0.0 && prc_tri_cross(p, v, b) >= 0.0;
+
+    return prc_tri_cross(v, n, b) >= 0.0 || prc_tri_cross(p, v, b) >= 0.0;
+}
+
 /* Finds the outer-ring vertex mutually visible with hole_start's uv, so a
    hole can be bridged into the outer ring without crossing it. Classic
    hole-elimination technique: cast a rightward ray from hole_start, take
@@ -911,6 +927,27 @@ prc_tri_find_hole_bridge(const prc_tri_vertex *verts, uint32_t outer_head,
         bridge = best_vertex;
     }
 
+    /* Once holes are bridged in, the ring can pass through the same point more
+       than once (each bridge duplicates its outer vertex). Only the copy whose
+       corner opens toward the hole gives a slit that crosses nothing, so when
+       the chosen copy does not, take the one that does */
+    if (!prc_tri_locally_inside(verts, bridge, h))
+    {
+        prc_vec2 m_point = verts[bridge].uv;
+
+        cur = outer_head;
+        do
+        {
+            if (cur != bridge && verts[cur].uv.x == m_point.x && verts[cur].uv.y == m_point.y &&
+                prc_tri_locally_inside(verts, cur, h))
+            {
+                bridge = cur;
+                break;
+            }
+            cur = verts[cur].next;
+        } while (cur != outer_head);
+    }
+
     *bridge_out = bridge;
 
     return 0;
@@ -980,7 +1017,7 @@ prc_tri_eliminate_hole(prc_context *ctx, prc_tri_vertex *verts, uint32_t *next_f
    the triangle indices refer to. Caller owns and must free *verts_out and
    *triangles_out */
 static int
-prc_triangulate_planar_loops(prc_context *ctx, uint32_t num_loops, prc_loop_samples *loop_samples,
+prc_triangulate_planar_loops_once(prc_context *ctx, uint32_t num_loops, prc_loop_samples *loop_samples,
     prc_vec2 **verts_out, uint32_t *num_verts_out,
     uint32_t **triangles_out, uint32_t *num_triangles_out)
 {
@@ -1123,6 +1160,189 @@ prc_triangulate_planar_loops(prc_context *ctx, uint32_t num_loops, prc_loop_samp
     *num_verts_out = next_free;
 
     prc_free(ctx, verts);
+
+    return 0;
+}
+
+/* Squared distance from p to the segment a-b */
+static double
+prc_uv_point_segment_dist2(prc_vec2 p, prc_vec2 a, prc_vec2 b)
+{
+    double dx = b.x - a.x, dy = b.y - a.y;
+    double len2 = dx * dx + dy * dy;
+    double t = 0.0;
+    double ex, ey;
+
+    if (len2 > 0.0)
+    {
+        t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2;
+        if (t < 0.0)
+            t = 0.0;
+        else if (t > 1.0)
+            t = 1.0;
+    }
+    ex = a.x + t * dx - p.x;
+    ey = a.y + t * dy - p.y;
+    return ex * ex + ey * ey;
+}
+
+/* Whether the segments a-b and c-d cross, or come within tol of each other */
+static int
+prc_uv_segments_meet(prc_vec2 a, prc_vec2 b, prc_vec2 c, prc_vec2 d, double tol)
+{
+    double d1 = prc_tri_cross(a, b, c);
+    double d2 = prc_tri_cross(a, b, d);
+    double d3 = prc_tri_cross(c, d, a);
+    double d4 = prc_tri_cross(c, d, b);
+    double tol2 = tol * tol;
+
+    if (((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0)) &&
+        ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0)))
+        return 1;
+
+    return prc_uv_point_segment_dist2(c, a, b) <= tol2 ||
+        prc_uv_point_segment_dist2(d, a, b) <= tol2 ||
+        prc_uv_point_segment_dist2(a, c, d) <= tol2 ||
+        prc_uv_point_segment_dist2(b, c, d) <= tol2;
+}
+
+/* Whether the sampled edges of two loops cross or come within tol of each other */
+static int
+prc_uv_loops_meet(const prc_loop_samples *la, const prc_loop_samples *lb, double tol)
+{
+    double amin_x, amin_y, amax_x, amax_y, bmin_x, bmin_y, bmax_x, bmax_y;
+    uint32_t i, j;
+
+    if (la->num_samples < 2 || lb->num_samples < 2)
+        return 0;
+
+    amin_x = amax_x = la->uv_samples[0].x;
+    amin_y = amax_y = la->uv_samples[0].y;
+    for (i = 1; i < la->num_samples; i++)
+    {
+        prc_vec2 p = la->uv_samples[i];
+
+        amin_x = p.x < amin_x ? p.x : amin_x;
+        amax_x = p.x > amax_x ? p.x : amax_x;
+        amin_y = p.y < amin_y ? p.y : amin_y;
+        amax_y = p.y > amax_y ? p.y : amax_y;
+    }
+    bmin_x = bmax_x = lb->uv_samples[0].x;
+    bmin_y = bmax_y = lb->uv_samples[0].y;
+    for (i = 1; i < lb->num_samples; i++)
+    {
+        prc_vec2 p = lb->uv_samples[i];
+
+        bmin_x = p.x < bmin_x ? p.x : bmin_x;
+        bmax_x = p.x > bmax_x ? p.x : bmax_x;
+        bmin_y = p.y < bmin_y ? p.y : bmin_y;
+        bmax_y = p.y > bmax_y ? p.y : bmax_y;
+    }
+    if (amax_x + tol < bmin_x || bmax_x + tol < amin_x || amax_y + tol < bmin_y || bmax_y + tol < amin_y)
+        return 0;
+
+    for (i = 0; i + 1 < la->num_samples; i++)
+    {
+        for (j = 0; j + 1 < lb->num_samples; j++)
+        {
+            if (prc_uv_segments_meet(la->uv_samples[i], la->uv_samples[i + 1],
+                    lb->uv_samples[j], lb->uv_samples[j + 1], tol))
+                return 1;
+        }
+    }
+
+    return 0;
+}
+
+/* Triangulates the outer loop with its holes. If that fails, it tries once more
+   without the hole loops whose edges touch or cross another loop: the joining of
+   holes into the outer ring and the ear clipping both need loops that keep
+   apart, and engraved lettering or a logo can give holes that touch along a
+   stretch. The face then comes out whole over those holes instead of missing
+   altogether. When the second try works, the errors from the first are cleared */
+static int
+prc_triangulate_planar_loops(prc_context *ctx, uint32_t num_loops, prc_loop_samples *loop_samples,
+    prc_vec2 **verts_out, uint32_t *num_verts_out,
+    uint32_t **triangles_out, uint32_t *num_triangles_out)
+{
+    prc_exception *saved_top = ctx->exception;
+    uint32_t saved_repeat = (saved_top != NULL) ? saved_top->repeat_count : 0;
+    prc_loop_samples *kept;
+    uint32_t num_kept = 0;
+    uint32_t num_dropped = 0;
+    double min_x = 0.0, min_y = 0.0, max_x = 0.0, max_y = 0.0;
+    double extent, tol;
+    int have_extent = 0;
+    uint32_t k, o, i;
+    int code;
+
+    code = prc_triangulate_planar_loops_once(ctx, num_loops, loop_samples,
+        verts_out, num_verts_out, triangles_out, num_triangles_out);
+    if (code != PRC_ERROR_INTERNAL || num_loops < 2)
+        return code;
+
+    for (k = 0; k < num_loops; k++)
+    {
+        for (i = 0; i < loop_samples[k].num_samples; i++)
+        {
+            prc_vec2 p = loop_samples[k].uv_samples[i];
+
+            if (!have_extent)
+            {
+                min_x = max_x = p.x;
+                min_y = max_y = p.y;
+                have_extent = 1;
+            }
+            min_x = p.x < min_x ? p.x : min_x;
+            max_x = p.x > max_x ? p.x : max_x;
+            min_y = p.y < min_y ? p.y : min_y;
+            max_y = p.y > max_y ? p.y : max_y;
+        }
+    }
+    extent = (max_x - min_x) > (max_y - min_y) ? (max_x - min_x) : (max_y - min_y);
+    tol = 1e-6 * extent;
+
+    kept = (prc_loop_samples *)prc_calloc(ctx, num_loops, sizeof(prc_loop_samples));
+    if (kept == NULL)
+    {
+        prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate loops in prc_triangulate_planar_loops\n");
+        return PRC_ERROR_MEMORY;
+    }
+
+    for (k = 0; k < num_loops; k++)
+    {
+        int meets = 0;
+
+        if (!loop_samples[k].is_outer_loop)
+        {
+            for (o = 0; o < num_loops && !meets; o++)
+            {
+                if (o != k)
+                    meets = prc_uv_loops_meet(&loop_samples[k], &loop_samples[o], tol);
+            }
+        }
+        if (meets)
+            num_dropped++;
+        else
+            kept[num_kept++] = loop_samples[k];
+    }
+
+    if (num_dropped == 0)
+    {
+        prc_free(ctx, kept);
+        return code;
+    }
+
+    code = prc_triangulate_planar_loops_once(ctx, num_kept, kept,
+        verts_out, num_verts_out, triangles_out, num_triangles_out);
+    prc_free(ctx, kept);
+    if (code < 0)
+        return code;
+
+    while (ctx->exception != NULL && ctx->exception != saved_top)
+        prc_error_pop(ctx);
+    if (saved_top != NULL)
+        saved_top->repeat_count = saved_repeat;
 
     return 0;
 }

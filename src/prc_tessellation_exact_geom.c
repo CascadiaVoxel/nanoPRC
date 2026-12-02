@@ -924,6 +924,12 @@ prc_approximate_objects_exact_geom(prc_context *ctx, prc_api_data data_in, uint3
                     prc_error(ctx, code, "Failed in prc_sample_curve\n");
                     return code;
                 }
+                /* A face can be read without being drawn (an IsoNURBS face is only
+                   used for the trim curves of its neighbours, and a face whose
+                   loops bound no area is skipped). Mark it as a face with nothing
+                   to draw, so the caller gets an empty face instead of an error */
+                if (data->exact_geom_tess_part[geom_count].shells[i].faces[j].tess_data == NULL)
+                    data->exact_geom_tess_part[geom_count].shells[i].faces[j].type = PRC_EXACT_GEOM_UNKNOWN;
                 (*num_tessellations)++;
                 break;
             }

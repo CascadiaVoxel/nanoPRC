@@ -1818,6 +1818,16 @@ prc_get_compressed_curve_start_end(prc_context *ctx, prc_compressed_curve *comp_
         code = prc_get_start_end_data(ctx, &comp_curve->hcg_composite_curve.start_end_data,
             start, end, compressed_data);
         break;
+    case PRC_HCG_SurfaceBoundary:
+        if (comp_curve->hcg_surface_boundary.nurbs == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE,
+                "A side of an IsoNURBS face was used before the face was tessellated\n");
+            return PRC_ERROR_PARSE;
+        }
+        *start = comp_curve->hcg_surface_boundary.start;
+        *end = comp_curve->hcg_surface_boundary.end;
+        break;
     default:
         prc_error(ctx, PRC_ERROR_PARSE, "Unsupported curve type in prc_get_compressed_curve_start_end\n");
         return PRC_ERROR_PARSE;
@@ -1915,6 +1925,11 @@ prc_choose_loop_curve_directions(const prc_vec3 *start, const prc_vec3 *end,
     if (diagonal <= 0.0)
         return 0;
     tolerance = 1e-5 * diagonal;
+    /* A small loop can meet a curve whose end was evaluated from a surface
+       corner rather than read from the file, and the two differ by the file's
+       rounding; do not ask for a closer join than that */
+    if (tolerance < 10.0 * VERTEX_COINCIDENCE_TOLERANCE)
+        tolerance = 10.0 * VERTEX_COINCIDENCE_TOLERANCE;
 
     if (prc_count_closed_joints(start, end, default_reversed, count, tolerance) == count)
         return 0;
@@ -1968,7 +1983,8 @@ prc_orient_ana_loop_coedges(prc_context *ctx, prc_ana_face_trim_loop *ana_loop,
         /* Other curve types have no end points here: leave the loop as it is */
         if (curve->curve_type != PRC_HCG_Line && curve->curve_type != PRC_HCG_Circle &&
             curve->curve_type != PRC_HCG_BsplineHermiteCurve &&
-            curve->curve_type != PRC_HCG_CompositeCurve)
+            curve->curve_type != PRC_HCG_CompositeCurve &&
+            curve->curve_type != PRC_HCG_SurfaceBoundary)
             return;
         if (prc_get_compressed_curve_start_end(ctx, curve, &start[j], &end[j], compressed_data) < 0)
             return;
@@ -2050,8 +2066,9 @@ prc_deduce_iso_trim_curve(prc_context *ctx,
 /* A curve that bounds a PRC_HCG_IsoNURBS face is stored without its start and
    end points (7.9.21.9.2 "PRC_HCG_Line", Table 234; 7.9.21.9.3.2
    "ParticularCircle", Table 236; 7.9.21.9.3.3 "GeneralCircle", Table 237), and
-   the reader returns (0, 0, 0) for both. A face that shares such a curve cannot
-   yet be built from it */
+   the reader returns (0, 0, 0) for both until the IsoNURBS face is tessellated
+   and fills them in (prc_fill_iso_nurbs_trim_curve_ends). A face that shares
+   such a curve before then cannot be built from it */
 static uint8_t
 prc_compressed_curve_ends_not_stored(const prc_compressed_curve *comp_curve)
 {
@@ -2161,10 +2178,34 @@ prc_construct_loop_from_iso_curves(prc_context *ctx, prc_content_compressed_face
         if (prc_compressed_curve_ends_not_stored(curve[0]) ||
             prc_compressed_curve_ends_not_stored(curve[1]))
         {
-            prc_error(ctx, PRC_ERROR_PARSE, "IsoNURBS trim curve has no stored ends, not yet supported\n");
+            prc_error(ctx, PRC_ERROR_PARSE, "IsoNURBS trim curve used before its IsoNURBS face gave it ends\n");
             return PRC_ERROR_PARSE;
         }
         return 1; /* Degenerate zero-area ISO face: signal caller to skip */
+    }
+
+    /* A referenced curve normally runs against its stored direction, but one
+       whose ends were filled in from an IsoNURBS face can come the other way
+       round. Curve 1 must start where curve 0 ends: when the usual directions
+       do not meet there and flipping one curve makes them meet, flip it */
+    {
+        prc_vec3 s0 = reverse_curve0 ? end_curve0 : start_curve0;
+        prc_vec3 e0 = reverse_curve0 ? start_curve0 : end_curve0;
+        prc_vec3 s1 = reverse_curve1 ? end_curve1 : start_curve1;
+        prc_vec3 e1 = reverse_curve1 ? start_curve1 : end_curve1;
+
+        if (prc_vec_dist_between_two_points(e0, s1) > LOOP_DEGENERACY_TEST)
+        {
+            if (prc_vec_dist_between_two_points(e0, e1) <= LOOP_DEGENERACY_TEST)
+                reverse_curve1 = !reverse_curve1;
+            else if (prc_vec_dist_between_two_points(s0, s1) <= LOOP_DEGENERACY_TEST)
+                reverse_curve0 = !reverse_curve0;
+            else if (prc_vec_dist_between_two_points(s0, e1) <= LOOP_DEGENERACY_TEST)
+            {
+                reverse_curve0 = !reverse_curve0;
+                reverse_curve1 = !reverse_curve1;
+            }
+        }
     }
 
     /* 2. Load any referenced curves among 3 & 4, and resolve common_vertex */
@@ -2239,6 +2280,21 @@ prc_construct_loop_from_iso_curves(prc_context *ctx, prc_content_compressed_face
             /* Curve 3 runs reversed: common_vertex -> loop_end_of_1 */
             common_vertex = start_curve2;
             coedge_orientation[2] = 0;
+        }
+
+        /* When curve 4 is referenced too, it runs from common_vertex to the
+           start of curve 1: take the direction that ends there */
+        if (!deduce_curve4)
+        {
+            code = prc_get_compressed_curve_start_end(ctx, curve[3], &start_curve3, &end_curve3, compressed_data);
+            if (code < 0)
+            {
+                prc_error(ctx, code, "Failed to get start and end points of fourth trim curve in prc_construct_loop_from_iso_curves\n");
+                return code;
+            }
+            coedge_orientation[3] =
+                prc_vec_dist_between_two_points(end_curve3, loop_start_of_0) <
+                prc_vec_dist_between_two_points(start_curve3, loop_start_of_0) ? 1 : 0;
         }
     }
     else /* !deduce_curve4 */
@@ -3048,6 +3104,331 @@ prc_get_sphere_data_from_iso_curves(prc_context *ctx, prc_ptr_topology *loop,
 
         /*  Set the translation directly to the circle's center */
         transform->translation = sphere_center;
+    }
+    return 0;
+}
+
+/* The natural boundaries of an IsoNURBS face's surface, in the order the
+   sense array steps through them */
+#define PRC_ISO_SIDE_UMIN 0
+#define PRC_ISO_SIDE_VMIN 1
+#define PRC_ISO_SIDE_UMAX 2
+#define PRC_ISO_SIDE_VMAX 3
+
+/* The side of the surface that trim curve i of an IsoNURBS face lies on.
+   The first two values of the sense array give the side of the first curve,
+   as sense_array[0] + 2 * sense_array[1], and the last value gives the
+   direction: TRUE steps Umin, Vmin, Umax, Vmax, FALSE steps the other way.
+   This is measured, not taken from the text: the text of PRC_HCG_IsoNURBS
+   reads the two values in the other order, and gives the last one the other
+   meaning, but across prc-db and a private set this rule puts 13,265 of the
+   13,277 stored loop vertices on the surface corner between their two curves
+   (the other 12 are on faces where two corners coincide, or nearly so), and
+   the text's rule puts 2,860 there */
+static uint32_t
+prc_iso_nurbs_side(const uint8_t *sense_array, uint32_t i)
+{
+    uint32_t first = (uint32_t)sense_array[0] + 2 * (uint32_t)sense_array[1];
+    uint32_t step = sense_array[2] ? 1 : 3; /* 3 steps back by one, modulo 4 */
+
+    return (first + step * i) % 4;
+}
+
+/* The point of the surface where two of its sides meet */
+static int
+prc_iso_nurbs_corner(prc_context *ctx, prc_surf_nurbs *nurbs,
+    uint32_t side_a, uint32_t side_b, prc_vec3 *corner)
+{
+    prc_surface_params surf_params = { 0 };
+    uint32_t num_ctrl_u = nurbs->highest_index_of_control_points_u + 1;
+    uint32_t num_ctrl_v = nurbs->highest_index_of_control_points_v + 1;
+    uint8_t at_umax, at_vmax;
+    double u, v;
+
+    /* One side must be a U side and the other a V side */
+    if ((side_a & 1) == (side_b & 1))
+    {
+        prc_error(ctx, PRC_ERROR_INTERNAL, "Sides %u and %u of an IsoNURBS face do not meet\n",
+            side_a, side_b);
+        return PRC_ERROR_INTERNAL;
+    }
+    at_umax = side_a == PRC_ISO_SIDE_UMAX || side_b == PRC_ISO_SIDE_UMAX;
+    at_vmax = side_a == PRC_ISO_SIDE_VMAX || side_b == PRC_ISO_SIDE_VMAX;
+
+    /* The ends of the parameter range: knots du and num_ctrl_u (likewise v) */
+    u = nurbs->knot_vector_u[at_umax ? num_ctrl_u : nurbs->du];
+    v = nurbs->knot_vector_v[at_vmax ? num_ctrl_v : nurbs->dv];
+    surf_params.surface_params = nurbs;
+    *corner = prc_evaluate_surf_nurbs(ctx, &surf_params, u, v);
+    return 0;
+}
+
+/* Whether a curve in the curve table has its ends yet. A circle or line that
+   trims an IsoNURBS face has none until that face fills them in, and a
+   deduced curve has none until the face that deduces it is tessellated */
+static uint8_t
+prc_compressed_curve_has_ends(prc_compressed_curve *comp_curve)
+{
+    switch (comp_curve->curve_type)
+    {
+    case PRC_HCG_Line:
+        return !comp_curve->hcg_line.compressed_iso_spline;
+    case PRC_HCG_Circle:
+        if (comp_curve->hcg_circle.is_particular_circle)
+            return !comp_curve->hcg_circle.particular_circle.compressed_iso_spline;
+        return !comp_curve->hcg_circle.general_circle.compressed_iso_spline;
+    case PRC_HCG_BsplineHermiteCurve:
+    case PRC_HCG_CompositeCurve:
+        return 1;
+    case PRC_HCG_SurfaceBoundary:
+        return comp_curve->hcg_surface_boundary.nurbs != NULL;
+    default:
+        return 0;
+    }
+}
+
+/* The NURBS curve along one side of a NURBS surface. The surface at a fixed
+   value of one parameter is a NURBS curve in the other, whose control points
+   are the surface's, in homogeneous form, combined with the basis functions of
+   the fixed parameter at that value; so this is exact whether or not the knot
+   vector is clamped at that end. The surface's control points carry their
+   weight already (see prc_evaluate_surf_nurbs) and a curve's do not, so each
+   is divided by its weight */
+static int
+prc_create_nurbs_surface_side(prc_context *ctx, const prc_surf_nurbs *surf,
+    uint32_t side, prc_crv_nurbs **side_curve)
+{
+    uint32_t num_ctrl_u = surf->highest_index_of_control_points_u + 1;
+    uint32_t num_ctrl_v = surf->highest_index_of_control_points_v + 1;
+    /* A U side (Umin, Umax) has u fixed and runs along v */
+    uint8_t along_v = (side & 1) == 0;
+    uint32_t fixed_degree = along_v ? surf->du : surf->dv;
+    uint32_t fixed_count = along_v ? num_ctrl_u : num_ctrl_v;
+    const double *fixed_knots = along_v ? surf->knot_vector_u : surf->knot_vector_v;
+    uint32_t count = along_v ? num_ctrl_v : num_ctrl_u;
+    uint32_t num_knots = along_v ? surf->highest_index_of_knots_v + 1 : surf->highest_index_of_knots_u + 1;
+    const double *knots = along_v ? surf->knot_vector_v : surf->knot_vector_u;
+    double N[PRC_BSPLINE_MAX_DEGREE + 1];
+    double fixed;
+    uint32_t span, k, a;
+    prc_crv_nurbs *curve;
+
+    *side_curve = NULL;
+    if (surf->du > PRC_BSPLINE_MAX_DEGREE || surf->dv > PRC_BSPLINE_MAX_DEGREE)
+    {
+        prc_error(ctx, PRC_ERROR_INTERNAL, "NURBS surface degree exceeds supported maximum\n");
+        return PRC_ERROR_INTERNAL;
+    }
+
+    fixed = fixed_knots[side >= 2 ? fixed_count : fixed_degree];
+    span = prc_bspline_find_span(fixed_degree, fixed_count, fixed, fixed_knots);
+    prc_bspline_basis_funs(span, fixed, fixed_degree, fixed_knots, N);
+
+    curve = (prc_crv_nurbs *)prc_calloc(ctx, 1, sizeof(prc_crv_nurbs));
+    if (curve == NULL)
+    {
+        prc_error(ctx, PRC_ERROR_MEMORY, "Memory allocation failed in prc_create_nurbs_surface_side\n");
+        return PRC_ERROR_MEMORY;
+    }
+    curve->p = (prc_control_points_nurbs_crv *)prc_calloc(ctx, count, sizeof(prc_control_points_nurbs_crv));
+    curve->u = (double *)prc_calloc(ctx, num_knots, sizeof(double));
+    if (curve->p == NULL || curve->u == NULL)
+    {
+        prc_free(ctx, curve->p);
+        prc_free(ctx, curve->u);
+        prc_free(ctx, curve);
+        prc_error(ctx, PRC_ERROR_MEMORY, "Memory allocation failed in prc_create_nurbs_surface_side\n");
+        return PRC_ERROR_MEMORY;
+    }
+
+    for (k = 0; k < count; k++)
+    {
+        double x = 0.0, y = 0.0, z = 0.0, w = 0.0;
+
+        for (a = 0; a <= fixed_degree; a++)
+        {
+            uint32_t f = span - fixed_degree + a;
+            const prc_control_points_nurbs_surf *cp =
+                &surf->p[along_v ? f * num_ctrl_v + k : k * num_ctrl_v + f];
+
+            x += N[a] * cp->x;
+            y += N[a] * cp->y;
+            z += N[a] * cp->z;
+            w += N[a] * (surf->is_rational ? cp->w : 1.0);
+        }
+        if (w == 0.0)
+        {
+            prc_free(ctx, curve->p);
+            prc_free(ctx, curve->u);
+            prc_free(ctx, curve);
+            prc_error(ctx, PRC_ERROR_PARSE, "Zero weight on a side of a NURBS surface\n");
+            return PRC_ERROR_PARSE;
+        }
+        curve->p[k].x = x / w;
+        curve->p[k].y = y / w;
+        curve->p[k].z = z / w;
+        curve->p[k].w = w;
+    }
+    memcpy(curve->u, knots, num_knots * sizeof(double));
+
+    curve->tag = PRC_TYPE_CRV_NURBS;
+    curve->is_rational = surf->is_rational;
+    curve->d = along_v ? surf->dv : surf->du;
+    curve->highest_index_of_control_points = count - 1;
+    curve->highest_index_of_knots = num_knots - 1;
+    curve->knot_type = KEPRCKnotTypeUnspecified;
+    curve->curve_form = PRC_KEPRCBSplineCurveFormUnspecified;
+    *side_curve = curve;
+    return 0;
+}
+
+/* Fill the curve table slots of an IsoNURBS face's trim curves that have
+   iso_boundary set: each is the side of the surface that the sense array
+   gives, running from where it meets curve i - 1 to where it meets curve
+   i + 1. A face tessellated more than once keeps what it built the first
+   time */
+static int
+prc_build_iso_nurbs_boundary_curves(prc_context *ctx, prc_hcg_iso_nurbs *iso_nurbs,
+    prc_surf_nurbs *nurbs)
+{
+    uint32_t i;
+    int code;
+
+    for (i = 0; i < 4; i++)
+    {
+        prc_iso_nurbs_trim_curve *trim_curve = &iso_nurbs->curves[i];
+        prc_hcg_surface_boundary *boundary;
+        uint32_t side, side_before, side_after;
+        prc_vec3 start, end;
+
+        if (trim_curve->is_referenced || !trim_curve->trim_curve.iso_boundary ||
+            trim_curve->stored_curve == NULL ||
+            trim_curve->stored_curve->curve_type != PRC_HCG_SurfaceBoundary)
+            continue;
+        boundary = &trim_curve->stored_curve->hcg_surface_boundary;
+        if (boundary->nurbs != NULL)
+            continue;
+
+        side = prc_iso_nurbs_side(iso_nurbs->sense_array, i);
+        side_before = prc_iso_nurbs_side(iso_nurbs->sense_array, (i + 3) % 4);
+        side_after = prc_iso_nurbs_side(iso_nurbs->sense_array, (i + 1) % 4);
+        code = prc_iso_nurbs_corner(ctx, nurbs, side, side_before, &start);
+        if (code < 0)
+            return code;
+        code = prc_iso_nurbs_corner(ctx, nurbs, side, side_after, &end);
+        if (code < 0)
+            return code;
+        code = prc_create_nurbs_surface_side(ctx, nurbs, side, &boundary->nurbs);
+        if (code < 0)
+            return code;
+
+        /* The curve's parameter runs from the Umin or Vmin end of the side; the
+           loop starts it at the side it meets first */
+        boundary->reversed = side_before == PRC_ISO_SIDE_UMAX || side_before == PRC_ISO_SIDE_VMAX;
+        boundary->start = start;
+        boundary->end = end;
+    }
+    return 0;
+}
+
+/* The circles and lines that trim an IsoNURBS face are stored without their
+   ends, so a face that references one of them has no ends to work with. Each
+   end is where the curve meets its neighbour in the face's loop: the face
+   stores that point as a loop vertex when neither curve is a reference;
+   otherwise it is taken from the neighbour, the end of it nearer the surface
+   corner, or, when the neighbour has no ends either, the surface corner
+   itself. Curve i runs from its meeting with curve i - 1 to its meeting with
+   curve i + 1 */
+static int
+prc_fill_iso_nurbs_trim_curve_ends(prc_context *ctx, prc_hcg_iso_nurbs *iso_nurbs,
+    prc_surf_nurbs *nurbs, prc_nano_brep_compressed_data *compressed_data)
+{
+    prc_compressed_vertex *loop_vertex[4];
+    uint32_t i, e;
+    int code;
+
+    /* loop_vertex[k] is where curve k meets curve k + 1 */
+    loop_vertex[0] = &iso_nurbs->loop_vertex0;
+    loop_vertex[1] = &iso_nurbs->loop_vertex1;
+    loop_vertex[2] = &iso_nurbs->loop_vertex2;
+    loop_vertex[3] = &iso_nurbs->loop_vertex3;
+
+    for (i = 0; i < 4; i++)
+    {
+        prc_iso_nurbs_trim_curve *trim_curve = &iso_nurbs->curves[i];
+        prc_start_end_data ends = { 0 };
+
+        if (trim_curve->is_referenced || trim_curve->trim_curve.iso_boundary ||
+            trim_curve->stored_curve == NULL)
+            continue;
+
+        ends.is_vertex = 1;
+        for (e = 0; e < 2; e++)
+        {
+            /* e = 0 is the start, where curve i meets curve i - 1; e = 1 is
+               the end, where it meets curve i + 1 */
+            uint32_t neighbour = e == 0 ? (i + 3) % 4 : (i + 1) % 4;
+            uint32_t meeting = e == 0 ? neighbour : i;
+            prc_compressed_vertex *vertex = e == 0 ? &ends.start_vertex : &ends.end_vertex;
+            prc_iso_nurbs_trim_curve *other = &iso_nurbs->curves[neighbour];
+            prc_compressed_curve *other_curve = NULL;
+            prc_vec3 corner;
+
+            if (!other->is_referenced)
+            {
+                *vertex = *loop_vertex[meeting];
+                continue;
+            }
+
+            code = prc_iso_nurbs_corner(ctx, nurbs, prc_iso_nurbs_side(iso_nurbs->sense_array, i),
+                prc_iso_nurbs_side(iso_nurbs->sense_array, neighbour), &corner);
+            if (code < 0)
+                return code;
+
+            vertex->not_already_stored = 1;
+            vertex->point_data.point = corner;
+
+            if (other->trim_curve_index < compressed_data->current_curve_index)
+                other_curve = compressed_data->curves[other->trim_curve_index];
+            if (other_curve != NULL && prc_compressed_curve_has_ends(other_curve))
+            {
+                prc_vec3 start, end;
+
+                code = prc_get_compressed_curve_start_end(ctx, other_curve, &start, &end,
+                    compressed_data);
+                if (code < 0)
+                    return code;
+                vertex->point_data.point =
+                    prc_vec_dist_between_two_points(start, corner) <=
+                    prc_vec_dist_between_two_points(end, corner) ? start : end;
+            }
+        }
+
+        /* Fill the face's own copy, then the copy in the curve table */
+        if (trim_curve->trim_curve.is_a_circle)
+        {
+            prc_hcg_circle *circle = &trim_curve->trim_curve.compressed_circle;
+
+            if (circle->is_particular_circle)
+            {
+                circle->particular_circle.start_end_data = ends;
+                circle->particular_circle.compressed_iso_spline = 0;
+            }
+            else
+            {
+                circle->general_circle.start_end_data = ends;
+                circle->general_circle.compressed_iso_spline = 0;
+            }
+            trim_curve->stored_curve->hcg_circle = *circle;
+        }
+        else
+        {
+            prc_hcg_line *line = &trim_curve->trim_curve.compressed_line;
+
+            line->start_end_data = ends;
+            line->compressed_iso_spline = 0;
+            trim_curve->stored_curve->hcg_line = *line;
+        }
     }
     return 0;
 }
@@ -4190,6 +4571,24 @@ prc_tessellate_compressed_face(prc_context *ctx, prc_data *data, uint32_t shell_
             return code;
         }
 
+        /* Give this face's circles and lines their ends, and build the sides
+           of its surface, before any later face references them. Faces are
+           tessellated in the order they are stored, and a reference is always
+           to a curve stored earlier */
+        code = prc_fill_iso_nurbs_trim_curve_ends(ctx, &topo_face->hcg_iso_nurbs,
+            &nurbs, compressed_data);
+        if (code < 0)
+        {
+            prc_error(ctx, code, "Failed in prc_fill_iso_nurbs_trim_curve_ends\n");
+            goto free_iso_nurbs;
+        }
+        code = prc_build_iso_nurbs_boundary_curves(ctx, &topo_face->hcg_iso_nurbs, &nurbs);
+        if (code < 0)
+        {
+            prc_error(ctx, code, "Failed in prc_build_iso_nurbs_boundary_curves\n");
+            goto free_iso_nurbs;
+        }
+
         synthetic_surface.surface_type = PRC_TYPE_SURF_NURBS;
         synthetic_surface.surf_nurbs = &nurbs;
         synthetic_face.has_tolerance = 0;
@@ -4200,8 +4599,14 @@ prc_tessellate_compressed_face(prc_context *ctx, prc_data *data, uint32_t shell_
         synthetic_face.index_of_outer_loop = -1;
 
         /* Now the loops TODO WIP */
-        //synthetic_face.number_of_loops = 
+        //synthetic_face.number_of_loops =
 
+    free_iso_nurbs:
+        prc_free(ctx, nurbs.p);
+        prc_free(ctx, nurbs.knot_vector_u);
+        prc_free(ctx, nurbs.knot_vector_v);
+        if (code < 0)
+            return code;
         break;
     }
 

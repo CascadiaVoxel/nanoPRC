@@ -1486,6 +1486,16 @@ prc_release_compressed_curve(prc_context *ctx, prc_compressed_curve *data)
             prc_free(ctx, data->hcg_composite_curve.curves);
         break;
 
+    case PRC_HCG_SurfaceBoundary:
+        if (data->hcg_surface_boundary.nurbs != NULL)
+        {
+            prc_free(ctx, data->hcg_surface_boundary.nurbs->p);
+            prc_free(ctx, data->hcg_surface_boundary.nurbs->u);
+            prc_free(ctx, data->hcg_surface_boundary.nurbs);
+            data->hcg_surface_boundary.nurbs = NULL;
+        }
+        break;
+
     default:
         break;
     }

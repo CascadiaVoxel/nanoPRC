@@ -732,6 +732,7 @@ prc_parse_hcg_line(prc_context *ctx, prc_bit_state *bit_state,
         data->type = PRC_HCG_Line;
     }
 
+    data->compressed_iso_spline = compressed_data->compressed_iso_spline;
     code = prc_parse_start_end_data(ctx, bit_state, compressed_data,
                                     &data->start_end_data);
     if (code < 0)
@@ -2136,14 +2137,22 @@ prc_parse_iso_nurbs_trim_curve(prc_context *ctx, prc_bit_state *bit_state,
         /* A curve with iso_boundary set is the surface's own boundary, so
            nothing is stored for it, but it still takes a number: across
            prc-db, number_of_edge_refs equals the count of curves stored on iso
-           faces only when these are counted (1,566 of them, in 63 bodies). */
+           faces only when these are counted (1,566 of them, in 63 bodies).
+           Other faces reference it by that number, so it gets a slot, which
+           the face fills with the side of its surface when it is tessellated
+           (prc_build_iso_nurbs_boundary_curves) */
         if (data->trim_curve.iso_boundary)
         {
             uint32_t number;
-            code = prc_next_ref_number(ctx, compressed_data, compressed_data->number_of_edge_refs,
-                &compressed_data->iso_curve_count, &compressed_data->ana_curve_count, &number);
-            if (code < 0)
-                return code;
+            prc_compressed_curve *comp_crv = prc_next_curve_slot(ctx, compressed_data, &number);
+            if (comp_crv == NULL)
+            {
+                prc_error(ctx, PRC_ERROR_MEMORY, "Failed in prc_parse_iso_nurbs_trim_curve\n");
+                return PRC_ERROR_MEMORY;
+            }
+            comp_crv->curve_type = PRC_HCG_SurfaceBoundary;
+            comp_crv->hcg_surface_boundary.nurbs = NULL;
+            data->stored_curve = comp_crv;
         }
         else
         {
@@ -2165,6 +2174,9 @@ prc_parse_iso_nurbs_trim_curve(prc_context *ctx, prc_bit_state *bit_state,
                 comp_crv->curve_type = PRC_HCG_Line;
                 comp_crv->hcg_line = data->trim_curve.compressed_line;
             }
+            /* The file stores no ends for this curve; they are filled in from
+               the face when it is tessellated (prc_fill_iso_nurbs_trim_curve_ends) */
+            data->stored_curve = comp_crv;
         }
     }
     else

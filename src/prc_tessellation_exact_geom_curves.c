@@ -557,8 +557,14 @@ prc_evaluate_hermite_compressed(prc_context *ctx, void *params, double input)
         return output;
     }
 
-    start_point = curve->start_end_data.start_point.point;
-    end_point = curve->start_end_data.end_point.point;
+    /* In a compressed face the ends are vertices, which may be references to
+       the body's vertex table; in a wire body they are points */
+    if (prc_get_start_end_data(ctx, &curve->start_end_data, &start_point, &end_point,
+            ctx->internal.nano_compressed_brep_ref_data) < 0)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "Failed to get the ends in prc_evaluate_hermite_compressed\n");
+        return output;
+    }
 
     if (input <= 0.0)
     {
@@ -1346,6 +1352,29 @@ prc_get_compressed_curve_sample_info(prc_context *ctx, prc_compressed_curve *cur
         prc_error(ctx, PRC_ERROR_INTERNAL, "TODO implement this\n");
         return PRC_ERROR_INTERNAL;
 
+        break;
+    }
+
+    case PRC_HCG_SurfaceBoundary:
+    {
+        /* A side of an IsoNURBS face's surface, sampled in the direction the
+           face's loop runs along it */
+        prc_crv_nurbs *nurbs = curve->hcg_surface_boundary.nurbs;
+        double first, last;
+
+        if (nurbs == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE,
+                "A side of an IsoNURBS face was used before the face was tessellated\n");
+            return PRC_ERROR_PARSE;
+        }
+        first = nurbs->u[nurbs->d];
+        last = nurbs->u[nurbs->highest_index_of_knots - nurbs->d];
+        sample_info->curve_params = nurbs;
+        sample_info->curve_eval_func = prc_evaluate_crv_nurbs;
+        sample_info->start = curve->hcg_surface_boundary.reversed ? last : first;
+        sample_info->end = curve->hcg_surface_boundary.reversed ? first : last;
+        sample_info->num_samples = CURVE_SAMPLES;
         break;
     }
 

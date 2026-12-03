@@ -3094,7 +3094,7 @@ struct prc_topo_context_s
     uint8_t has_face_thickness;
     double smallest_face_thickness;
     uint8_t has_scale;
-    double has_scale_option_undefined_in_spec;
+    double scale; /* When has_scale: coordinates * scale are in the part's units */
     uint32_t number_of_bodies;
     prc_topo *bodies; /* Not just a body */
 };

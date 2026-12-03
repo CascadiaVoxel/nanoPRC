@@ -729,9 +729,10 @@ prc_count_wires_in_topo(prc_context *ctx, prc_topo *topo)
     return 0;
 }
 
-/* Main entry point for tessellation of exact geometry objects */
-int
-prc_approximate_objects_exact_geom(prc_context *ctx, prc_api_data data_in, uint32_t *num_tessellations)
+/* Tessellates the exact geometry of one part, in the coordinates of its
+   topological context */
+static int
+prc_approximate_objects_exact_geom_in_context(prc_context *ctx, prc_api_data data_in, uint32_t *num_tessellations)
 {
     prc_data *data = (prc_data *)data_in;
     uint32_t geom_count = data->exact_geom_tess_part_count;
@@ -975,4 +976,57 @@ prc_approximate_objects_exact_geom(prc_context *ctx, prc_api_data data_in, uint3
     }
 
     return 0;
+}
+
+/* Main entry point for tessellation of exact geometry objects. A topological
+   context may give a scale (ISO 14739-1 "PRC_TYPE_TOPO_Context": its values
+   times the scale are in the part's units, and with no scale none is applied),
+   so the tessellation's positions are multiplied by it. Normals keep their
+   direction under a uniform scale */
+int
+prc_approximate_objects_exact_geom(prc_context *ctx, prc_api_data data_in, uint32_t *num_tessellations)
+{
+    prc_data *data = (prc_data *)data_in;
+    prc_exact_geom_tess *part = &data->exact_geom_tess_part[data->exact_geom_tess_part_count];
+    prc_topo_context *topo_context =
+        &data->file_struct[part->file_index].geometry->exact_geometry.topo_contexts[part->topo_context_index];
+    double scale;
+    uint32_t i, j, k;
+    int code;
+
+    code = prc_approximate_objects_exact_geom_in_context(ctx, data_in, num_tessellations);
+    if (code < 0)
+        return code;
+
+    if (!topo_context->has_scale || topo_context->scale == 1.0 || !(topo_context->scale > 0.0))
+        return code;
+    scale = topo_context->scale;
+
+    for (i = 0; i < part->number_of_shells; i++)
+    {
+        for (j = 0; j < part->shells[i].number_of_faces; j++)
+        {
+            prc_exact_geom_face *face = &part->shells[i].faces[j];
+
+            if (face->tess_data != NULL && face->tess_data->vertices != NULL)
+            {
+                for (k = 0; k < face->tess_data->number_of_vertices; k++)
+                {
+                    face->tess_data->vertices[k].position[0] = (float)(face->tess_data->vertices[k].position[0] * scale);
+                    face->tess_data->vertices[k].position[1] = (float)(face->tess_data->vertices[k].position[1] * scale);
+                    face->tess_data->vertices[k].position[2] = (float)(face->tess_data->vertices[k].position[2] * scale);
+                }
+            }
+            if (face->wire_data != NULL && face->wire_data->points != NULL)
+            {
+                for (k = 0; k < face->wire_data->number_of_points; k++)
+                {
+                    face->wire_data->points[k].x *= scale;
+                    face->wire_data->points[k].y *= scale;
+                    face->wire_data->points[k].z *= scale;
+                }
+            }
+        }
+    }
+    return code;
 }

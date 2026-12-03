@@ -127,6 +127,8 @@ void MeshShader::load()
     uMaterial_tint = _shader.getUniformLocation("uMaterial.tint");
     uMaterial_diffuseMap = _shader.getUniformLocation("uMaterial.diffuseMap");
     uMaterial_hasDiffuseMap = _shader.getUniformLocation("uMaterial.hasDiffuseMap");
+    uMaterial_borderU = _shader.getUniformLocation("uMaterial.borderU");
+    uMaterial_borderV = _shader.getUniformLocation("uMaterial.borderV");
     uMaterial_specularMap = _shader.getUniformLocation("uMaterial.specularMap");
     uMaterial_hasSpecularMap = _shader.getUniformLocation("uMaterial.hasSpecularMap");
 
@@ -150,7 +152,7 @@ MeshShader::MeshShader() : uModel(-1), uView(-1), uProjection(-1), uViewport(-1)
                            uPointLight_position(-1), uPointLight_color(-1), uPointLight_intensity(-1),
                            uFillDir(-1), uFillSpecDir(-1), uFillIntensity(-1),
                            uMaterial_diffuse(-1), uMaterial_specular(-1), uMaterial_shininess(-1), uMaterial_tint(-1),
-                           uMaterial_diffuseMap(-1), uMaterial_hasDiffuseMap(-1), uIsLine(-1), uEnableShadows(-1),
+                           uMaterial_diffuseMap(-1), uMaterial_hasDiffuseMap(-1), uMaterial_borderU(-1), uMaterial_borderV(-1), uIsLine(-1), uEnableShadows(-1),
                            uWireframe(-1), uFullbright(-1), uAmbientWeight(-1), uDiffuseWeight(-1),
                            uDebugMode(-1), uVertexMaterial(-1), uMaterial_alpha(-1)
 {

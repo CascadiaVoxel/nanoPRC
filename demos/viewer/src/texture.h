@@ -26,17 +26,24 @@ class Texture
 public:
     constexpr GLuint id() const { return _id; }
 
+    /** True if the file says ClampToBorder (wrapping value 2) along u or v: outside 0..1 the surface
+        shows its own colour, not the image. The shader does that; the texture itself is clamped. */
+    constexpr bool borderU() const { return _wrapU == 2; }
+    constexpr bool borderV() const { return _wrapV == 2; }
+
     void retain();
     void release();
 
     void load(const prc_api_texture &texture, bool isFontAtlas = false);
 
-    constexpr Texture() : _id(0), _refs(0) {}
+    constexpr Texture() : _id(0), _refs(0), _wrapU(0), _wrapV(0) {}
     ~Texture();
 
 private:
     GLuint _id;
     size_t _refs;
+    uint32_t _wrapU;
+    uint32_t _wrapV;
 };
 
 #endif // _TEXTURE_H_

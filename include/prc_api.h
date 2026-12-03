@@ -184,6 +184,13 @@ typedef struct prc_api_texture_s
     /** The components the layer applies to: red 0x1, green 0x2, blue 0x4,
         alpha 0x8. 0xF if the file gives none. */
     uint8_t components;
+    /** How the image repeats outside 0..1, along u and along v, as the file
+        stores it (Table "Texture wrapping mode"): 0 unknown (the application
+        chooses; a viewer should repeat), 1 repeat, 2 clamp to border (outside
+        0..1 the surface shows its own colour, not the image), 3 clamp, 4 clamp
+        to edge, 5 mirrored repeat. */
+    uint32_t wrap_u;
+    uint32_t wrap_v;
     /** How many layers follow this one. A renderer combines them in order
         after it; prc_api_get_texture_layer fetches each. */
     uint32_t num_layers;

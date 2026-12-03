@@ -840,7 +840,8 @@ prc_parse_file_tree(prc_context *ctx, prc_filestructure *file_struct)
 
 /* Table 48 PRC_TYPE_ASM_FileStructureTessellation */
 int
-prc_parse_file_tessellation(prc_context *ctx, prc_filestructure *file_struct, uint8_t debug_tess_in)
+prc_parse_file_tessellation(prc_context *ctx, prc_filestructure *file_struct, uint32_t file_structure_index,
+    uint8_t debug_tess_in)
 {
     prc_bit_state bit_state;
     uint32_t type;
@@ -927,6 +928,8 @@ prc_parse_file_tessellation(prc_context *ctx, prc_filestructure *file_struct, ui
                 prc_error(ctx, code, "Failed in prc_parse_tess\n");
                 return code;
             }
+            if (data->tess[k].tess_type == PRC_TYPE_TESS_3D_Compressed)
+                prc_diag_dump_tess_arrays(data->tess[k].tess_3d_compressed, file_structure_index, k);
         }
     }
     return 0;

@@ -160,6 +160,10 @@ struct prc_bit_write_state_s
        written, NULL at the start. A copy, so callers' strings need not
        outlive it. Set by prc_write_name. */
     char     *curr_name;
+    /* The name of the compressed tessellation array being written, such as
+       "point_array", or NULL. Set by the caller around each array write, so
+       PRC_DIAG_HUFFMAN_WHERE_OPTIONAL can act on single arrays. Not owned */
+    const char *array_name;
 };
 
 int prc_bitwrite_init(prc_context *ctx, prc_bit_write_state *state, size_t initial_capacity);

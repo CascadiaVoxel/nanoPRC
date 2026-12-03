@@ -1072,6 +1072,154 @@ prc_parse_tess_markup(prc_context *ctx, prc_bit_state *bit_state, prc_tess_marku
 
 #define DEBUG_COMPRESSED_TESS 0
 
+/* PRC_DIAG_DUMP_TESS_ARRAYS=<path> ("-" for stdout): for each compressed
+   tessellation read, appends every integer array as the file stores it,
+   before any decoding, for trying other ways of coding them outside
+   nanoPRC. It is on the read side so that it serves any file, whoever wrote
+   it; a file nanoPRC writes is dumped by reading it back, which gives the
+   values the writer stored. One line per array that is present: its name,
+   the number of values, then each value, separated by spaces; point_array,
+   normal_angle_array and line_attribute_array are printed as signed numbers.
+   triangle_face_array and point_reference_array are stored as differences
+   from the value before; each is printed twice, as the reader holds it (the
+   differences added up, for checking decoded meshes) and, on a line named
+   with ".stored" added, as the file stores it (the values the coder sees). Each tessellation starts with a line
+   "PRC_TESS_ARRAYS begin file_structure <f> tessellation <n> tolerance <t>",
+   f being the file structure's index in the file and n the tessellation's
+   index in that file structure's list (all kinds of tessellation counted),
+   and ends with "PRC_TESS_ARRAYS end". Called from the tessellation section
+   loop (prc_parse_file_tessellation), where both indices are known.
+   PRC_DIAG_DUMP_TESS_ARRAYS_TAG, if set, is added to that first line as
+   "tag <label>", so a corpus can be swept into one file with a label per
+   input file. The arrays are point_array (the coded point offsets),
+   edge_status_array, triangle_face_array, points_is_reference_array,
+   point_reference_array, normal_is_reversed, normal_binary_data,
+   normal_angle_array, is_face_planar, is_point_color_on_face,
+   point_color_array, is_multiple_line_attribute_on_face,
+   line_attribute_array, face_has_texture and behaviors_array. The texture
+   block's own arrays are not included. A per-face flag array the file
+   stores as one value for every face is shown as the reader holds it, that
+   value repeated for each face. */
+static void
+prc_diag_dump_tess_array_u8(FILE *f, const char *name, const uint8_t *values, uint32_t count)
+{
+    uint32_t k;
+
+    if (values == NULL)
+        return;
+    fprintf(f, "%s %u", name, count);
+    for (k = 0; k < count; k++)
+        fprintf(f, " %u", (unsigned)values[k]);
+    fprintf(f, "\n");
+}
+
+static void
+prc_diag_dump_tess_array_i32(FILE *f, const char *name, const int32_t *values, uint32_t count)
+{
+    uint32_t k;
+
+    if (values == NULL)
+        return;
+    fprintf(f, "%s %u", name, count);
+    for (k = 0; k < count; k++)
+        fprintf(f, " %ld", (long)values[k]);
+    fprintf(f, "\n");
+}
+
+/* An index array as the file stores it (ISO 14739-1 10.9
+   "Writecompressedindicearray"): the first value, then each value's
+   difference from the one before. The reader adds the differences up
+   (prc_bitread_compressed_indice_array); this takes them back out. The
+   arithmetic is unsigned, so it gives back exactly what was read even where
+   the sum wrapped round */
+static void
+prc_diag_dump_tess_array_stored(FILE *f, const char *name, const void *values, uint32_t count)
+{
+    const uint32_t *v = (const uint32_t *)values;
+    uint32_t k;
+
+    if (values == NULL)
+        return;
+    fprintf(f, "%s.stored %u", name, count);
+    for (k = 0; k < count; k++)
+        fprintf(f, " %ld", (long)(int32_t)(k == 0 ? v[0] : v[k] - v[k - 1]));
+    fprintf(f, "\n");
+}
+
+static void
+prc_diag_dump_tess_array_u32(FILE *f, const char *name, const uint32_t *values, uint32_t count)
+{
+    uint32_t k;
+
+    if (values == NULL)
+        return;
+    fprintf(f, "%s %u", name, count);
+    for (k = 0; k < count; k++)
+        fprintf(f, " %lu", (unsigned long)values[k]);
+    fprintf(f, "\n");
+}
+
+void
+prc_diag_dump_tess_arrays(const prc_tess_3d_compressed *data, uint32_t file_structure_index,
+    uint32_t tessellation_index)
+{
+    const char *path = prc_diag_getenv("PRC_DIAG_DUMP_TESS_ARRAYS");
+    const char *tag;
+    FILE *f;
+
+    if (path == NULL || path[0] == '\0')
+        return;
+    if (strcmp(path, "-") == 0)
+        f = stdout;
+    else
+    {
+        f = fopen(path, "a");
+        if (f == NULL)
+        {
+            fprintf(stderr, "PRC_DIAG_DUMP_TESS_ARRAYS: cannot open %s\n", path);
+            return;
+        }
+    }
+
+    tag = prc_diag_getenv("PRC_DIAG_DUMP_TESS_ARRAYS_TAG");
+    /* The record is marked at both ends, so a script reading a demo's own
+       output on stdout can pick it out. tessellation is the index in the file
+       structure's list of tessellations (all kinds counted), the number the
+       model tree refers to */
+    fprintf(f, "PRC_TESS_ARRAYS begin file_structure %u tessellation %u tolerance %.17g",
+        file_structure_index, tessellation_index, data->tolerance);
+    if (tag != NULL)
+        fprintf(f, " tag %s", tag);
+    fprintf(f, "\n");
+    prc_diag_dump_tess_array_i32(f, "point_array", data->point_array, data->point_array_size);
+    prc_diag_dump_tess_array_u8(f, "edge_status_array", data->edge_status_array, data->edge_status_array_size);
+    prc_diag_dump_tess_array_u32(f, "triangle_face_array", data->triangle_face_array, data->triangle_face_array_size);
+    prc_diag_dump_tess_array_stored(f, "triangle_face_array", data->triangle_face_array,
+        data->triangle_face_array_size);
+    prc_diag_dump_tess_array_u8(f, "points_is_reference_array", data->points_is_reference_array,
+        data->reference_array_size);
+    prc_diag_dump_tess_array_i32(f, "point_reference_array", data->point_reference_array,
+        data->point_reference_array_size);
+    prc_diag_dump_tess_array_stored(f, "point_reference_array", data->point_reference_array,
+        data->point_reference_array_size);
+    prc_diag_dump_tess_array_u8(f, "normal_is_reversed", data->normal_is_reversed, data->triangle_face_array_size);
+    prc_diag_dump_tess_array_u8(f, "normal_binary_data", data->normal_binary_data, data->normal_binary_data_size);
+    prc_diag_dump_tess_array_i32(f, "normal_angle_array", data->normal_angle_array, data->normal_angle_array_size);
+    prc_diag_dump_tess_array_u8(f, "is_face_planar", data->is_face_planar, data->face_number);
+    prc_diag_dump_tess_array_u8(f, "is_point_color_on_face", data->is_point_color_on_face, data->face_number);
+    prc_diag_dump_tess_array_u8(f, "point_color_array", data->point_color_array, data->point_color_array_size);
+    prc_diag_dump_tess_array_u8(f, "is_multiple_line_attribute_on_face", data->is_multiple_line_attribute_on_face,
+        data->face_number);
+    prc_diag_dump_tess_array_i32(f, "line_attribute_array", data->line_attribute_array,
+        data->line_attribute_array_size);
+    prc_diag_dump_tess_array_u8(f, "face_has_texture", data->face_has_texture, data->face_number);
+    prc_diag_dump_tess_array_u8(f, "behaviors_array", data->behaviors_array, data->behaviors_array_size);
+    fprintf(f, "PRC_TESS_ARRAYS end\n");
+
+    if (f != stdout)
+        fclose(f);
+}
+
 /* Table 174 PRC_TYPE_TESS_3D_COMPRESSED. To compute the compressed point mesh we need
    tolerance, point_array, edge_status_array, point_reference_array, reference_array_size,
    and point_is_a_reference */
@@ -1561,6 +1709,7 @@ prc_parse_tess_3d_compressed(prc_context *ctx, prc_bit_state *bit_state, prc_tes
             return PRC_ERROR_MEMORY;
         }
     }
+
 
     /* Lets see if there is ANY left right data in here */
     for (k = 0; k < data->edge_status_array_size; k++)

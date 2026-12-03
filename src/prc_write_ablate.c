@@ -23,6 +23,105 @@
 
 #define PRC_WRITE_ABLATION_CREASE_DEGREES 30.0
 
+/* The arrays PRC_DIAG_HUFFMAN_WHERE_OPTIONAL can name: the compressed
+   tessellation arrays whose compression the format leaves to the writer
+   (prc_write_compress_tess.c sets these names around each write) */
+static const char *const prc_huffman_optional_arrays[] = {
+    "point_array",
+    "edge_status_array",
+    "triangle_face_array",
+    "normal_angle_array",
+    "point_color_array",
+    "line_attribute_array",
+    NULL
+};
+
+/* Whether the variable's value means every array, as setting it to
+   anything did before names could be given */
+static int
+prc_huffman_list_means_all(const char *value)
+{
+    return value[0] == '\0' || strcmp(value, "1") == 0 || strcmp(value, "all") == 0 ||
+        strcmp(value, "yes") == 0 || strcmp(value, "true") == 0 || strcmp(value, "on") == 0;
+}
+
+/* Whether name is one of the items of list, which are separated by commas
+   or spaces */
+static int
+prc_huffman_list_has(const char *list, const char *name, size_t name_length)
+{
+    const char *p = list;
+
+    while (*p != '\0')
+    {
+        const char *start;
+        size_t length;
+
+        while (*p == ',' || *p == ' ')
+            p++;
+        start = p;
+        while (*p != '\0' && *p != ',' && *p != ' ')
+            p++;
+        length = (size_t)(p - start);
+        if (length > 0 && length == name_length && strncmp(start, name, length) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+int
+prc_write_ablation_huffman_where_optional_selects(const char *array_name)
+{
+    const char *value = prc_diag_getenv("PRC_DIAG_HUFFMAN_WHERE_OPTIONAL");
+
+    if (value == NULL)
+        return 0;
+    if (prc_huffman_list_means_all(value))
+        return 1;
+    return array_name != NULL && prc_huffman_list_has(value, array_name, strlen(array_name));
+}
+
+/* Names in the list that no array has, on stderr, so a misspelt name is not
+   taken for a measurement of no array. Returns how many there are */
+static int
+prc_huffman_list_report_unknown(const char *list)
+{
+    const char *p = list;
+    int unknown = 0;
+
+    while (*p != '\0')
+    {
+        const char *start;
+        size_t length;
+        int k, known = 0;
+
+        while (*p == ',' || *p == ' ')
+            p++;
+        start = p;
+        while (*p != '\0' && *p != ',' && *p != ' ')
+            p++;
+        length = (size_t)(p - start);
+        if (length == 0)
+            continue;
+        for (k = 0; prc_huffman_optional_arrays[k] != NULL; k++)
+        {
+            if (strlen(prc_huffman_optional_arrays[k]) == length &&
+                strncmp(prc_huffman_optional_arrays[k], start, length) == 0)
+                known = 1;
+        }
+        if (!known)
+        {
+            unknown++;
+            fprintf(stderr, "PRC_DIAG_HUFFMAN_WHERE_OPTIONAL: no array is called \"%.*s\"; the names are",
+                (int)length, start);
+            for (k = 0; prc_huffman_optional_arrays[k] != NULL; k++)
+                fprintf(stderr, " %s", prc_huffman_optional_arrays[k]);
+            fprintf(stderr, "\n");
+        }
+    }
+    return unknown;
+}
+
 void
 prc_write_ablation_get(prc_write_ablation *a)
 {
@@ -32,7 +131,10 @@ prc_write_ablation_get(prc_write_ablation *a)
     a->textures = prc_diag_getenv("PRC_DIAG_ABLATE_TEXTURES") != NULL;
     a->tiny_textures = prc_diag_getenv("PRC_DIAG_ABLATE_TINY_TEXTURES") != NULL;
     a->huffman = prc_diag_getenv("PRC_DIAG_ABLATE_HUFFMAN") != NULL;
-    a->huffman_where_optional = prc_diag_getenv("PRC_DIAG_HUFFMAN_WHERE_OPTIONAL") != NULL;
+    a->huffman_where_optional_list = prc_diag_getenv("PRC_DIAG_HUFFMAN_WHERE_OPTIONAL");
+    a->huffman_where_optional = a->huffman_where_optional_list != NULL;
+    if (a->huffman_where_optional && prc_huffman_list_means_all(a->huffman_where_optional_list))
+        a->huffman_where_optional_list = NULL;
     a->byte_pad = prc_diag_getenv("PRC_DIAG_ABLATE_BYTE_PAD") != NULL;
     a->deflate = prc_diag_getenv("PRC_DIAG_ABLATE_DEFLATE") != NULL;
     a->dump_dir = prc_diag_getenv("PRC_DIAG_ABLATE_DUMP_DIR");
@@ -47,20 +149,26 @@ prc_write_ablation_any(const prc_write_ablation *a)
         a->huffman || a->huffman_where_optional || a->byte_pad || a->deflate || a->dump_dir != NULL;
 }
 
-void
+int
 prc_write_ablation_report(const prc_write_ablation *a)
 {
-    fprintf(stderr, "PRC_DIAG_ABLATE: writing with%s%s%s%s%s%s%s%s%s%s\n",
+    fprintf(stderr, "PRC_DIAG_ABLATE: writing with%s%s%s%s%s%s%s%s%s%s%s%s%s\n",
         a->normals ? " normals-off" : "",
         a->colors ? " colors-off" : "",
         a->textures ? " textures-off" : "",
         a->tiny_textures ? " tiny-textures" : "",
         a->huffman ? " huffman-flat" : "",
         a->huffman_where_optional ? " huffman-where-optional" : "",
+        a->huffman_where_optional_list != NULL ? "[" : "",
+        a->huffman_where_optional_list != NULL ? a->huffman_where_optional_list : "",
+        a->huffman_where_optional_list != NULL ? "]" : "",
         a->byte_pad ? " byte-padded" : "",
         a->deflate ? " deflate-stored" : "",
         a->dump_dir != NULL ? " sections-dumped-to " : "",
         a->dump_dir != NULL ? a->dump_dir : "");
+    if (a->huffman_where_optional_list != NULL)
+        return prc_huffman_list_report_unknown(a->huffman_where_optional_list);
+    return 0;
 }
 
 /* Does any switch change this entry? */

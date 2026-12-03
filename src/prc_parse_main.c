@@ -1224,7 +1224,7 @@ prc_open_contents(prc_context *ctx, const char* infile)
                 }
 #endif
                 uint8_t debug_tess = 0;
-                code = prc_parse_file_tessellation(ctx, &file_struct[k], debug_tess);
+                code = prc_parse_file_tessellation(ctx, &file_struct[k], k, debug_tess);
                 if (code < 0)
                 {
                     prc_error(ctx, code, "Error in prc_parse_file_tessellation\n");

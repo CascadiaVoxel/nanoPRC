@@ -664,16 +664,46 @@ prc_count_shells_faces_in_topo(prc_context *ctx, prc_topo *topo,
            number of faces in all of the shells in all of the connex entities.*/
         prc_topo_brep_data_compress *brep_data_comp = topo->topo_brep_data_compress;
 
-        /* We will handle just the single_connex compressed at this time. */
-        if (!brep_data_comp->single_connex_test)
+        /* One shell for a single connex; for several, every shell of every
+           connex, in the order they are stored (see prc_compressed_body_shell) */
+        if (brep_data_comp->single_connex_test)
         {
-            prc_error(ctx, PRC_ERROR_INTERNAL, "Multi-connex in compressed brep not yet supported");
-            return;
+            *num_shells = 1;
         }
-        /* In this case we just have a single shell and how every many faces that shell has */
-        *num_shells = 1;
+        else
+        {
+            uint32_t c;
+
+            for (c = 0; c < brep_data_comp->multi_connex.number_of_connex; c++)
+                *num_shells += brep_data_comp->multi_connex.connex[c].number_of_shells;
+        }
+        (void)ctx;
         *num_faces = brep_data_comp->number_of_faces;
     }
+}
+
+/* The shell_index-th compressed shell of a compressed brep: the single connex's
+   shell, or, with several connexes, the shells of all of them in the order
+   they are stored. Faces are tessellated in that order, which is also the
+   order they were read in, so a reference to a curve always finds it stored
+   by an earlier face. NULL if there is no such shell */
+static prc_compressed_shell *
+prc_compressed_body_shell(prc_topo_brep_data_compress *brep_data_comp, uint32_t shell_index)
+{
+    uint32_t c;
+
+    if (brep_data_comp->single_connex_test)
+        return shell_index == 0 ? &brep_data_comp->single_connex : NULL;
+
+    for (c = 0; c < brep_data_comp->multi_connex.number_of_connex; c++)
+    {
+        prc_compressed_connex *connex = &brep_data_comp->multi_connex.connex[c];
+
+        if (shell_index < connex->number_of_shells)
+            return &connex->shells[shell_index];
+        shell_index -= connex->number_of_shells;
+    }
+    return NULL;
 }
 
 static uint32_t
@@ -760,8 +790,9 @@ prc_approximate_objects_exact_geom(prc_context *ctx, prc_api_data data_in, uint3
         }
         else if (topo->tag == PRC_TYPE_TOPO_BrepDataCompress)
         {
-            /* Note we only handle the single connex case for now.. */
-            num_faces_in_shell = topo->topo_brep_data_compress->single_connex.number_of_faces;
+            prc_compressed_shell *comp_shell = prc_compressed_body_shell(topo->topo_brep_data_compress, i);
+
+            num_faces_in_shell = (comp_shell != NULL) ? comp_shell->number_of_faces : 0;
         }
         else if (topo->tag == PRC_TYPE_TOPO_SingleWireBodyCompress || topo->tag == PRC_TYPE_TOPO_SingleWireBody)
         {
@@ -906,17 +937,16 @@ prc_approximate_objects_exact_geom(prc_context *ctx, prc_api_data data_in, uint3
                 prc_topo_brep_data_compress *brep_data_comp = topo->topo_brep_data_compress;
                 uint8_t orientation = 0;
                 prc_compressed_face *compressed_face;
+                prc_compressed_shell *comp_shell = prc_compressed_body_shell(brep_data_comp, i);
 
-                /* Skip a number of cases as we learn to walk before running */
-                if (!brep_data_comp->single_connex_test)
+                if (comp_shell == NULL || j >= comp_shell->number_of_faces)
                 {
-                    /* We don't handle multi-connex here yet */
-                    data->exact_geom_tess_part[geom_count].shells[i].faces[j].type = PRC_EXACT_GEOM_UNKNOWN;
-                    return 0;
+                    prc_error(ctx, PRC_ERROR_INTERNAL, "No such compressed face in prc_approximate_objects_exact_geom\n");
+                    return PRC_ERROR_INTERNAL;
                 }
 
                 data->exact_geom_tess_part[geom_count].shells[i].faces[j].orientation = orientation;
-                compressed_face = &brep_data_comp->single_connex.faces[j];
+                compressed_face = &comp_shell->faces[j];
                 code = prc_tessellate_compressed_face(ctx, data, i, j,
                                     compressed_face, brep_data_comp->ref_data);
                 if (code < 0)

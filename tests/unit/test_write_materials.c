@@ -1370,6 +1370,7 @@ test_texture_layers_read(prc_context *ctx)
     }
     items[0].texture_image = png_x;
     items[0].texture_image_size = sizeof(png_x);
+    items[0].texture_wrap_u = PRC_API_WRITE_TEXTURE_WRAP_CLAMP_TO_BORDER; /* read back as wrap_u below */
     items[0].texture_layers = layers;
     items[0].num_texture_layers = 2;
     items[1].texture_image = png_e;
@@ -1390,6 +1391,9 @@ test_texture_layers_read(prc_context *ctx)
     /* A diffuse image, then an opacity mask, then a reflection at 0.25. */
     t = &tesses[0].tess_faces[0].texture;
     PRC_ASSERT_EQ(t->kind, (uint32_t)PRC_API_TEXTURE_KIND_DIFFUSE);
+    /* the wrapping modes reach the public texture as the file stores them */
+    PRC_ASSERT_EQ(t->wrap_u, (uint32_t)PRC_texture_wrapping_clamp_to_border);
+    PRC_ASSERT_EQ(t->wrap_v, (uint32_t)PRC_texture_wrapping_repeat);
     PRC_ASSERT_EQ(t->mapping_attributes, 0x1u);
     PRC_ASSERT_NEAR(t->intensity, 1.0, 1e-12);
     PRC_ASSERT_EQ(t->components, 0x7);
@@ -1438,6 +1442,7 @@ test_texture_layers_read(prc_context *ctx)
     /* A plain diffuse image states nothing, and reads with the defaults. */
     t = &tesses[2].tess_faces[0].texture;
     PRC_ASSERT_EQ(t->kind, (uint32_t)PRC_API_TEXTURE_KIND_DIFFUSE);
+    PRC_ASSERT_EQ(t->wrap_u, (uint32_t)PRC_texture_wrapping_repeat);
     PRC_ASSERT_EQ(t->mapping_attributes, 0u);
     PRC_ASSERT_NEAR(t->intensity, 1.0, 1e-12);
     PRC_ASSERT_EQ(t->components, 0xF);

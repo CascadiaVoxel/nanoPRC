@@ -96,6 +96,8 @@ prc_api_initialize_texture(prc_context *ctx, prc_api_texture *texture)
     texture->mapping_attributes = 0;
     texture->intensity = 1.0;
     texture->components = 0xF;
+    texture->wrap_u = 0;
+    texture->wrap_v = 0;
     texture->num_layers = 0;
     texture->reserved = NULL;
 }
@@ -121,6 +123,8 @@ prc_internal_api_fill_texture(const prc_internal_texture *texture, prc_api_textu
     texture_out->mapping_attributes = texture->mapping_attributes;
     texture_out->intensity = texture->intensity;
     texture_out->components = texture->components;
+    texture_out->wrap_u = (uint32_t)texture->wrapping_u;
+    texture_out->wrap_v = (uint32_t)texture->wrapping_v;
     texture_out->num_layers = 0;
     for (next = texture->next_texture; next != NULL; next = next->next_texture)
     {

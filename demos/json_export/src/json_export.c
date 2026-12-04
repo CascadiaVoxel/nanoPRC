@@ -552,6 +552,8 @@ static void write_texture(prc_context *ctx, json_writer *w, const prc_api_textur
     json_writer_kv_uint32(w, "height", t->height);
     json_writer_kv_uint32(w, "num_channels", t->num_channels);
     json_writer_kv_bool(w, "data_present", t->data != NULL);
+    json_writer_kv_uint32(w, "wrap_u", t->wrap_u);
+    json_writer_kv_uint32(w, "wrap_v", t->wrap_v);
     json_writer_kv_bool(w, "has_transform", t->has_transform);
 
     if (t->has_transform)

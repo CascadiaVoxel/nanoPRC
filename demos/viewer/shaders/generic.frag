@@ -39,6 +39,9 @@ struct Material
 
     sampler2D diffuseMap;
     bool hasDiffuseMap;
+    /* The file says ClampToBorder along u or v: outside 0..1 the surface shows its own colour */
+    bool borderU;
+    bool borderV;
 
     sampler2D specularMap;
     bool hasSpecularMap;
@@ -61,6 +64,17 @@ uniform vec3 uSkyColorHorizon;
 uniform vec3 uSkyColorZenith;
 
 uniform Material uMaterial;
+
+/* The diffuse texture at the texture coordinates, as stored. Where the file's wrapping mode is
+   ClampToBorder (display the surface colour along the texture limits) and the coordinates are outside
+   0..1, the surface's own colour is shown instead of the image. */
+vec4 sampleDiffuse()
+{
+    if ((uMaterial.borderU && (TexCoords.x < 0.0 || TexCoords.x > 1.0)) ||
+        (uMaterial.borderV && (TexCoords.y < 0.0 || TexCoords.y > 1.0)))
+        return vec4(uMaterial.diffuse, 1.0);
+    return texture(uMaterial.diffuseMap, TexCoords);
+}
 uniform bool uIsLine;
 uniform bool uVertexMaterial;
 
@@ -396,12 +410,12 @@ void main()
             /* A textured triangle among materials shows its texture, as on
                the lit path below */
             if (uMaterial.hasDiffuseMap && VUvSet > 0.5)
-                color = toLinear(texture(uMaterial.diffuseMap, TexCoords).rgb);
+                color = toLinear(sampleDiffuse().rgb);
             alpha = clamp(VAlpha * uMaterial.alpha, 0.0, 1.0);
         }
         else
         {
-            vec4 texel = uMaterial.hasDiffuseMap ? texture(uMaterial.diffuseMap, TexCoords)
+            vec4 texel = uMaterial.hasDiffuseMap ? sampleDiffuse()
                                                  : vec4(uMaterial.diffuse, 1.0);
             /* A fully clear texel draws nothing, and writes no depth */
             if (uMaterial.hasDiffuseMap && texel.a < 0.5 / 255.0)
@@ -432,7 +446,7 @@ void main()
         /* A textured triangle among materials: the texture gives its diffuse
            colour, as it does on the material path below */
         if (uMaterial.hasDiffuseMap && VUvSet > 0.5)
-            diffuseContrib = toLinear(texture(uMaterial.diffuseMap, TexCoords).rgb);
+            diffuseContrib = toLinear(sampleDiffuse().rgb);
         
         /* Compute lighting */
         /* The ambient term is formed from the colours as stored: a material's
@@ -443,7 +457,7 @@ void main()
            the material path below, so a side the sun does not reach still
            shows its texture */
         if (uMaterial.hasDiffuseMap && VUvSet > 0.5)
-            ambientTerm = ambient * texture(uMaterial.diffuseMap, TexCoords).rgb * uAmbientWeight;
+            ambientTerm = ambient * sampleDiffuse().rgb * uAmbientWeight;
         vec3 diffuseTerm = calcDirDiffuse(uDirLight, normal, diffuseContrib);
         diffuseTerm += calcPointDiffuse(uPointLight, normal, FragPos,
             diffuseContrib);
@@ -474,10 +488,10 @@ void main()
     vec3 ambient = mix(uSkyColorHorizon, uSkyColorZenith, cosTheta) * 0.42; // Keep some depth without washing out color
 
     /* Sample textures */
-    vec3 diffuseStored = uMaterial.hasDiffuseMap ? texture(uMaterial.diffuseMap, TexCoords).rgb : uMaterial.diffuse;
+    vec3 diffuseStored = uMaterial.hasDiffuseMap ? sampleDiffuse().rgb : uMaterial.diffuse;
     vec3 diffuseContrib = toLinear(diffuseStored);
     vec3 specularContrib = toLinear(uMaterial.hasSpecularMap ? texture(uMaterial.specularMap, TexCoords).rgb : uMaterial.specular);
-    float alphaDiffuse = uMaterial.hasDiffuseMap ? texture(uMaterial.diffuseMap, TexCoords).a : 1.0;
+    float alphaDiffuse = uMaterial.hasDiffuseMap ? sampleDiffuse().a : 1.0;
     float alphaSpecular = uMaterial.hasSpecularMap ? texture(uMaterial.specularMap, TexCoords).a : 1.0;
     float alpha = min(alphaDiffuse, alphaSpecular);
     

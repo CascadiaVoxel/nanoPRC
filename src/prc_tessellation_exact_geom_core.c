@@ -20,6 +20,7 @@
 #include "prc_tessellation_exact_geom.h"
 #include <stdio.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 
@@ -2932,6 +2933,100 @@ prc_nearest_point_on_trim_loops(uint32_t num_loops, const prc_loop_samples *loop
     return best >= 0.0;
 }
 
+/* Whether v is a multiple of step from origin, to within a small fraction of the step */
+static int
+prc_on_lattice(double v, double origin, double step)
+{
+    double q = (v - origin) / step;
+
+    return fabs(q - floor(q + 0.5)) < 1e-9;
+}
+
+typedef struct
+{
+    int64_t qu, qv;
+    uint32_t index;
+} prc_weld_key;
+
+static int
+prc_weld_key_cmp(const void *x, const void *y)
+{
+    const prc_weld_key *a = (const prc_weld_key *)x, *b = (const prc_weld_key *)y;
+
+    if (a->qu != b->qu)
+        return a->qu < b->qu ? -1 : 1;
+    if (a->qv != b->qv)
+        return a->qv < b->qv ? -1 : 1;
+    return a->index < b->index ? -1 : (a->index > b->index ? 1 : 0);
+}
+
+/* Puts every fringe vertex that is within tol_u, tol_v of another on the same uv, so that the thin or
+   empty triangles a cut leaves where it passes next to a corner lose their area and can be dropped.
+   A cluster takes the uv of a vertex on the lattice of the grid's cells split down to 2^-depth (the
+   corners and midpoints that neighbouring cells share exactly), else of its first vertex. Two passes,
+   the second on a grid shifted by half a tolerance, for clusters that straddle a boundary of the first.
+   Returns how many vertices moved */
+uint32_t
+prc_weld_fringe_vertices(prc_context *ctx, prc_vec2 *verts, uint32_t num_verts, prc_vec2 lattice_origin, double step_u,
+    double step_v, double tol_u, double tol_v)
+{
+    prc_weld_key *keys;
+    uint32_t pass, i, j, moved = 0;
+
+    if (num_verts < 2 || tol_u <= 0.0 || tol_v <= 0.0)
+        return 0;
+    keys = (prc_weld_key *)prc_malloc(ctx, (size_t)num_verts * sizeof(prc_weld_key));
+    if (keys == NULL)
+        return 0;
+    for (pass = 0; pass < 2; pass++)
+    {
+        double off = pass == 0 ? 0.0 : 0.5;
+
+        for (i = 0; i < num_verts; i++)
+        {
+            keys[i].qu = (int64_t)floor(verts[i].x / tol_u + off);
+            keys[i].qv = (int64_t)floor(verts[i].y / tol_v + off);
+            keys[i].index = i;
+        }
+        qsort(keys, num_verts, sizeof(prc_weld_key), prc_weld_key_cmp);
+        for (i = 0; i < num_verts; i = j)
+        {
+            uint32_t rep = keys[i].index;
+            int rep_on_lattice = 0;
+
+            for (j = i; j < num_verts && keys[j].qu == keys[i].qu && keys[j].qv == keys[i].qv; j++)
+            {
+                uint32_t vi = keys[j].index;
+
+                if (!rep_on_lattice && prc_on_lattice(verts[vi].x, lattice_origin.x, step_u) &&
+                    prc_on_lattice(verts[vi].y, lattice_origin.y, step_v))
+                {
+                    rep = vi;
+                    rep_on_lattice = 1;
+                }
+            }
+            if (j - i > 1)
+            {
+                prc_vec2 target = verts[rep];
+                uint32_t m;
+
+                for (m = i; m < j; m++)
+                {
+                    uint32_t vi = keys[m].index;
+
+                    if (verts[vi].x != target.x || verts[vi].y != target.y)
+                    {
+                        verts[vi] = target;
+                        moved++;
+                    }
+                }
+            }
+        }
+    }
+    prc_free(ctx, keys);
+    return moved;
+}
+
 static int
 prc_fringe_append_triangle(prc_context *ctx, prc_vec2 uv0, prc_vec2 uv1, prc_vec2 uv2,
     prc_vec2 **out_verts, uint32_t *out_num_verts, uint32_t *out_verts_cap,
@@ -4402,6 +4497,41 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
 fringe_done:
 
     fringe_num_triangles = prc_drop_zero_uv_area_triangles(fringe_verts, fringe_triangles, fringe_num_triangles);
+    if (use_subdivision_fringe && fringe_num_triangles > 0 && grid.vertex_samples_u > 1 && grid.vertex_samples_v > 1)
+    {
+        /* The cell-lattice step at the deepest split: a point this close to another is a cut next to a corner */
+        double lat_u = (grid.uv[1].x - grid.uv[0].x) / (double)(1u << PRC_TRIM_BOUNDARY_SUBDIVIDE_MAX_DEPTH);
+        double lat_v = (grid.uv[grid.vertex_samples_u].y - grid.uv[0].y) / (double)(1u << PRC_TRIM_BOUNDARY_SUBDIVIDE_MAX_DEPTH);
+
+        if (lat_u > 0.0 && lat_v > 0.0)
+        {
+            prc_weld_fringe_vertices(ctx, fringe_verts, fringe_num_verts, grid.uv[0], lat_u, lat_v,
+                2e-3 * lat_u, 2e-3 * lat_v);
+            fringe_num_triangles = prc_drop_zero_uv_area_triangles(fringe_verts, fringe_triangles, fringe_num_triangles);
+        }
+    }
+
+    /* Even out the subdivision fringe's thin pieces the way the ear-clip fringe's are (a cut that passes close to
+       a corner leaves them), before the vertices are placed on the surface */
+    if (use_subdivision_fringe && fringe_num_triangles > 0)
+    {
+        double sub_scale_u, sub_scale_v;
+        uint32_t sub_swaps = 0;
+
+        prc_surface_uv_scales(ctx, surface_eval_func, surf_params, sampling_info, &sub_scale_u, &sub_scale_v);
+        code = prc_swap_fringe_diagonals_delaunay(ctx, fringe_verts, fringe_triangles,
+            fringe_num_triangles, sub_scale_u, sub_scale_v, &sub_swaps);
+        if (code < 0)
+        {
+            prc_free(ctx, grid.uv);
+            prc_free(ctx, grid.verts);
+            prc_free(ctx, kept_triangles);
+            prc_free(ctx, fringe_verts);
+            prc_free(ctx, fringe_triangles);
+            return code;
+        }
+    }
+
 
     if (has_wrapping_loop && true_outer_loop.uv_samples != NULL)
     {

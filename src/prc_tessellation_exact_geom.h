@@ -244,6 +244,8 @@ int prc_swap_fringe_diagonals_delaunay(prc_context *ctx, const prc_vec2 *uv, uin
 int prc_swap_reversed_fringe_diagonals(prc_context *ctx, const prc_vec2 *uv, const prc_exact_geom_vertex *verts,
     uint32_t *triangles, uint32_t num_triangles, double sign, uint32_t *num_swaps_out);
 /* The point nearest q on the loops that bound a trimmed face in uv (polygon loops only); 0 if none */
+/* Puts fringe vertices that are almost the same point in uv on exactly the same point; returns how many moved */
+uint32_t prc_weld_fringe_vertices(prc_context *ctx, prc_vec2 *verts, uint32_t num_verts, prc_vec2 lattice_origin, double step_u, double step_v, double tol_u, double tol_v);
 int prc_nearest_point_on_trim_loops(uint32_t num_loops, const prc_loop_samples *loop_samples, prc_vec2 q,
     prc_vec2 *nearest);
 /* Appends to the out arrays the part of uv triangle uv0 uv1 uv2 inside the trimmed region, split at

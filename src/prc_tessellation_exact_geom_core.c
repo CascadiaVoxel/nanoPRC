@@ -6528,6 +6528,41 @@ prc_hull_loop_of_degenerate_plane(prc_context *ctx, const prc_surf_plane *plane,
     return (int)h;
 }
 
+/* True when every loop of a face is a path in uv that is walked out and back,
+   such as a closed sphere's seam stored as one meridian and then the same meridian
+   reversed: the loops enclose no area, so there is no region to keep inside them.
+   Adobe Acrobat and ODA draw the whole surface for such a face (spherefull-loop-ref,
+   6 and 4 December 2026), so the face is not trimmed. A point loop does not count:
+   it is a vertex loop, handled elsewhere. A loop that winds round a periodic axis
+   is not retraced either, whatever its area */
+static int
+prc_loops_enclose_no_area(uint32_t num_loops, const prc_loop_samples *loop_samples,
+    const prc_surface_sampling_info *sampling_info)
+{
+    uint32_t k, i;
+    double domain = (sampling_info->end_u - sampling_info->start_u) *
+        (sampling_info->end_v - sampling_info->start_v);
+
+    if (num_loops == 0 || loop_samples == NULL || domain <= 0.0)
+        return 0;
+
+    for (k = 0; k < num_loops; k++)
+    {
+        const prc_loop_samples *lp = &loop_samples[k];
+        double twice_area = 0.0;
+
+        if (lp->num_samples < 3 || lp->uv_samples == NULL || lp->is_point_loop ||
+            lp->wind_u != 0 || lp->wind_v != 0)
+            return 0;
+        for (i = 0; i + 1 < lp->num_samples; i++)
+            twice_area += lp->uv_samples[i].x * lp->uv_samples[i + 1].y -
+                lp->uv_samples[i + 1].x * lp->uv_samples[i].y;
+        if (fabs(twice_area) > 2e-9 * domain)
+            return 0;
+    }
+    return 1;
+}
+
 int
 prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index,
     uint32_t face_index, prc_topo_face *topo_face,
@@ -7116,6 +7151,9 @@ prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index,
        the same grid+clip machinery already used for the non-wrapping
        Cone/Cylinder/Sphere/Torus case */
     if (num_loops > 0 && loop_samples != NULL &&
+        !((surface.surface_type == PRC_TYPE_SURF_Cone || surface.surface_type == PRC_TYPE_SURF_Cylinder ||
+            surface.surface_type == PRC_TYPE_SURF_Sphere || surface.surface_type == PRC_TYPE_SURF_Torus) &&
+            prc_loops_enclose_no_area(num_loops, loop_samples, &sampling_info)) &&
         (surface.surface_type == PRC_TYPE_SURF_Cone || surface.surface_type == PRC_TYPE_SURF_Cylinder ||
             surface.surface_type == PRC_TYPE_SURF_Sphere || surface.surface_type == PRC_TYPE_SURF_Torus ||
             surface.surface_type == PRC_TYPE_SURF_NURBS || surface.surface_type == PRC_TYPE_SURF_Blend03 ||

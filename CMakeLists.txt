@@ -172,6 +172,21 @@ target_compile_definitions(prc_static PUBLIC PRC_DEBUG_MEMORY=$<BOOL:${PRC_ENABL
 target_compile_definitions(prc_static PUBLIC PRC_ENABLE_UNZIPPED_FUZZ=$<BOOL:${PRC_ENABLE_UNZIPPED_FUZZ}>)
 target_compile_definitions(prc_static PUBLIC PRC_ENABLE_DIAG_ENV=$<BOOL:${PRC_ENABLE_DIAG_ENV}>)
 
+# No fused multiply-add. The compressed tessellation (decoder and writer) is specified in double precision with
+# every operation rounded, in an order the specification gives, and a decision in it can turn on the last bit of a
+# result: a compiler that computes a * b + c with one rounding (a fused multiply-add) gives different bits, a
+# different traversal, and then a different mesh or none. x86-64 compilers do not fuse unless told to (for
+# example with -mfma), but ARM64 compilers fuse by default (GCC at -ffp-contract=fast, clang within an
+# expression), so on Apple silicon or ARM Linux the decoder would be wrong without this. Measured on prc-db with
+# MSVC at /arch:AVX2 /fp:contract: 147 of the 166 files with compressed tessellations decode differently.
+# tests/unit/test_fp_contraction.c checks that the library as built does not fuse.
+foreach(prc_fp_target nano_prc prc_static)
+	target_compile_options(${prc_fp_target} PRIVATE
+		$<$<C_COMPILER_FRONTEND_VARIANT:MSVC>:/fp:precise>
+		$<$<AND:$<C_COMPILER_ID:Clang>,$<C_COMPILER_FRONTEND_VARIANT:MSVC>>:/clang:-ffp-contract=off>
+		$<$<AND:$<NOT:$<C_COMPILER_FRONTEND_VARIANT:MSVC>>,$<OR:$<C_COMPILER_ID:GNU>,$<C_COMPILER_ID:Clang>,$<C_COMPILER_ID:AppleClang>>>:-ffp-contract=off>)
+endforeach()
+
 # 1. Check the explicit System Name string set by the NDK/SDK toolchains
 if (CMAKE_SYSTEM_NAME STREQUAL "Android" OR CMAKE_SYSTEM_NAME STREQUAL "iOS" OR ANDROID OR IOS)
     set(PRC_BUILDING_FOR_MOBILE TRUE)

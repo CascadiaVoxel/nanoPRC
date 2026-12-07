@@ -134,6 +134,7 @@ void MeshShader::load()
 
     uIsLine = _shader.getUniformLocation("uIsLine");
     uVertexMaterial = _shader.getUniformLocation("uVertexMaterial");
+    uHighlight = _shader.getUniformLocation("uHighlight");
 
     uLightSpaceMatrix = _shader.getUniformLocation("uLightSpaceMatrix");
     uShadowMap = _shader.getUniformLocation("uShadowMap");
@@ -154,7 +155,7 @@ MeshShader::MeshShader() : uModel(-1), uView(-1), uProjection(-1), uViewport(-1)
                            uMaterial_diffuse(-1), uMaterial_specular(-1), uMaterial_shininess(-1), uMaterial_tint(-1),
                            uMaterial_diffuseMap(-1), uMaterial_hasDiffuseMap(-1), uMaterial_borderU(-1), uMaterial_borderV(-1), uIsLine(-1), uEnableShadows(-1),
                            uWireframe(-1), uFullbright(-1), uAmbientWeight(-1), uDiffuseWeight(-1),
-                           uDebugMode(-1), uVertexMaterial(-1), uMaterial_alpha(-1)
+                           uDebugMode(-1), uVertexMaterial(-1), uHighlight(-1), uMaterial_alpha(-1)
 {
 }
 

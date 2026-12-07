@@ -198,6 +198,7 @@ void Product::render(MeshShader *shader) const
 
         glBindVertexArray(_vao);
         shader->setModel(_local_to_world);
+        shader->setHighlight(_highlighted);
 
         // Check if this is text markup (needs special depth handling)
         bool isTextMarkup = _numMeshes > 0 && _meshes[0].isMarkup && _hasTransparency;
@@ -1392,6 +1393,8 @@ Product::Product() :
     _vao(0), _vbo(0), _ebo(0),
     _meshes(nullptr), _numMeshes(0),
     _material(nullptr), _numMaterials(0),
+    _tessIndex(-1),
+    _highlighted(false),
     _hasTransparency(false),
     _isText(false)
 {

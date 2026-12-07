@@ -571,6 +571,7 @@ void Scene::addRepItems(prc_context *ctx, prc_api_data data, prc_api_part *api_p
 
             /* Attach the model */
             app_child->attach(ctx, data, tess, *getTextRenderPtr());
+            app_child->setTessIndex((int32_t)tess->tess_index);
 
             if (tess_line != NULL && tess_line->type == PRC_API_TESS_3D_Wire_Extra)
             {

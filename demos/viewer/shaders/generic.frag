@@ -77,6 +77,8 @@ vec4 sampleDiffuse()
 }
 uniform bool uIsLine;
 uniform bool uVertexMaterial;
+/* 1 on the part the user has clicked: its colour is pulled toward yellow */
+uniform float uHighlight;
 
 uniform sampler2D uShadowMap;
 uniform bool uEnableShadows;
@@ -424,6 +426,7 @@ void main()
             alpha = texel.a * uMaterial.alpha;
         }
 
+        color = mix(color, vec3(1.0, 0.85, 0.1), 0.45 * uHighlight);
         FragColor = vec4(clamp(color, 0.0, 1.0), clamp(alpha, 0.0, 1.0));
 		//FragColor = vec4(TexCoords, 0.0, 1.0); /* For displaying texture coordinates */
         return;
@@ -473,6 +476,7 @@ void main()
           vec3 color = ambientTerm + diffuseTerm + specularTerm;
         // FragColor = vec4(normal * 0.5 + 0.5, 1.0);  /* Debug of normal vectors */
 
+        color = mix(color, vec3(1.0, 0.85, 0.1), 0.45 * uHighlight);
         FragColor = vec4(clamp(color, 0.0, 1.0),
             clamp(VAlpha * uMaterial.alpha, 0.0, 1.0));
 
@@ -532,6 +536,7 @@ void main()
        what is behind its clear areas */
     if (uMaterial.hasDiffuseMap && alphaDiffuse < 0.5 / 255.0)
         discard;
+    color = mix(color, vec3(1.0, 0.85, 0.1), 0.45 * uHighlight);
     FragColor = vec4(color, clamp(alpha * uMaterial.alpha, 0.0, 1.0));
 
     return;

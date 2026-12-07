@@ -90,6 +90,8 @@ static Scene _scene;
 static int _mouse_up_x, _mouse_up_y; /* Needed to maintain mouse pos for trackball */
 static Camera _camera;
 static Product *_selectedProduct = nullptr;
+/* Set when a click in the scene selects a part: the tree opens down to it and scrolls to it, once */
+static bool _revealSelected = false;
 
 static void run(Config &config, SDL_Window *window, const char *file, bool headless = false, const char *output_file = NULL, bool memoryLeakCheck = false, bool exactGeomOnly = false);
 static void debugMenu(float time, float deltaTime);
@@ -99,6 +101,8 @@ struct PickResult
     bool valid;
     Product *product;
     uint32_t meshIndex;
+    uint32_t faceIndex;
+    prc_api_vertex vertex0; /* the first vertex of the triangle, as the API gave it */
     uint32_t triangleIndexInMesh;
     uint32_t index0;
     uint32_t index1;
@@ -272,6 +276,8 @@ static bool pickTriangleAtScreenPoint(int mouseX, int mouseY, int viewportW,
                 best.valid = true;
                 best.product = prod;
                 best.meshIndex = m;
+                best.faceIndex = mesh.faceIndex;
+                best.vertex0 = verts[ia];
                 best.triangleIndexInMesh = triIndexInMesh;
                 best.index0 = ia;
                 best.index1 = ib;
@@ -323,6 +329,42 @@ static bool pickTriangleAtScreenPoint(int mouseX, int mouseY, int viewportW,
 
     *out = best;
     return best.valid;
+}
+
+/* The path of a product in the model tree, from the root: Model/Camera/Casing Back/node */
+static std::string productPath(const Product *prod)
+{
+    std::string path;
+    for (; prod != nullptr; prod = const_cast<Product *>(prod)->parent())
+    {
+        std::string name = prod->name() != nullptr ? prod->name() : "<unnamed>";
+        path = path.empty() ? name : name + "/" + path;
+    }
+    return path;
+}
+
+/* Where the colour of a clicked triangle came from, in a line, for finding out why a part is the colour it is */
+static void printSelectResult(const PickResult &pick)
+{
+    const Product *prod = pick.product;
+    const prc_api_vertex &v = pick.vertex0;
+    const Material *mats = prod->materials();
+    bool haveMat = mats != nullptr && pick.faceIndex < prod->numMaterials();
+
+    printf("\n[Select] %s\n", productPath(prod).c_str());
+    printf("  tessellation %d  mesh %u  face %u  transparent product %d  enabled %d\n",
+        (int)prod->tessIndex(), pick.meshIndex, pick.faceIndex, (int)prod->hasTransparency(), (int)prod->enabled());
+    printf("  vertex: colour (%.3f, %.3f, %.3f, %.3f)  diffuse (%.3f, %.3f, %.3f)  alpha %.3f  vertex-has-material %d  style %d (file %d)\n",
+        v.color[0], v.color[1], v.color[2], v.color[3], v.diffuse[0], v.diffuse[1], v.diffuse[2], v.alpha,
+        (int)v.tri_has_material, (int)v.style_index, (int)v.style_file_index);
+    if (haveMat)
+        printf("  face material: diffuse (%.3f, %.3f, %.3f)  alpha %.3f  texture %d\n",
+            mats[pick.faceIndex].diffuse.x, mats[pick.faceIndex].diffuse.y, mats[pick.faceIndex].diffuse.z,
+            mats[pick.faceIndex].alpha, mats[pick.faceIndex].diffuseTexture != nullptr ? 1 : 0);
+    printf("  bounding box (%.2f, %.2f, %.2f) to (%.2f, %.2f, %.2f)\n",
+        prod->bboxMin().x, prod->bboxMin().y, prod->bboxMin().z,
+        prod->bboxMax().x, prod->bboxMax().y, prod->bboxMax().z);
+    fflush(stdout); /* so the report reaches a log file as the click happens */
 }
 
 static void printPickResult(const PickResult &pick)
@@ -377,8 +419,19 @@ static void drawTrianglePickOverlay()
             return;
         }
 
-        ImGui::Text("Ctrl+LeftClick in viewport to pick triangle");
+        ImGui::Text("Click a part to select it; Ctrl+click dumps the triangle");
         ImGui::Separator();
+        if (g_lastPick.valid && g_lastPick.product != nullptr)
+        {
+            const prc_api_vertex &v = g_lastPick.vertex0;
+            ImGui::TextWrapped("%s", productPath(g_lastPick.product).c_str());
+            ImGui::Text("Tessellation: %d  Face: %u", (int)g_lastPick.product->tessIndex(), g_lastPick.faceIndex);
+            ImGui::Text("Vertex colour: %.2f %.2f %.2f %.2f", v.color[0], v.color[1], v.color[2], v.color[3]);
+            ImGui::Text("Vertex diffuse: %.2f %.2f %.2f  alpha %.2f", v.diffuse[0], v.diffuse[1], v.diffuse[2], v.alpha);
+            ImGui::Text("Style: %d (file %d)  vertex-has-material: %d", (int)v.style_index, (int)v.style_file_index, (int)v.tri_has_material);
+            ImGui::Text("Transparent product: %d", (int)g_lastPick.product->hasTransparency());
+            ImGui::Separator();
+        }
         ImGui::Text("Product: %s",
             g_lastPick.product != nullptr && g_lastPick.product->name() != nullptr ?
             g_lastPick.product->name() : "(unnamed)");
@@ -977,9 +1030,15 @@ static void run(Config &config, SDL_Window *window, const char *file, bool headl
     bool mouseDown = false;
     bool mouseMoved = false;
     bool pickRequest = false;
+    bool pickIsSelect = false; /* a plain click selects a part; Ctrl+click dumps the triangle */
     int pickX = 0;
     int pickY = 0;
-    int mouseX_buttondown, mouseY_buttondown;
+    int mouseX_buttondown, mouseY_buttondown; /* where the trackball is now (it follows the cursor while the button is down) */
+    /* Where the left button went down, and whether the cursor has since moved far enough for the press to be a drag
+       (a few pixels of hand shake are still a click: they neither turn the model nor stop the click selecting) */
+    int pressX = 0, pressY = 0;
+    bool dragStarted = false;
+    const int kClickSlopPixels = 4;
     Matrix4 curr_mat;
     Matrix4 transToCenter = Matrix4(1.0f);
     Matrix4 transFromCenter = Matrix4(1.0f);
@@ -1088,6 +1147,9 @@ static void run(Config &config, SDL_Window *window, const char *file, bool headl
                 mouseMoved = true;
                 if (mouseDown)
                 {
+                    if (!dragStarted &&
+                        std::abs((int)evt.motion.x - pressX) + std::abs((int)evt.motion.y - pressY) > kClickSlopPixels)
+                        dragStarted = true;
                     mouseX_buttondown = evt.motion.x;
                     mouseY_buttondown = evt.motion.y;
                 }
@@ -1115,17 +1177,18 @@ static void run(Config &config, SDL_Window *window, const char *file, bool headl
                 {
                     curr_mat = _scene.models()[0].model();
                     mouseDown = true;
+                    pressX = (int)evt.button.x;
+                    pressY = (int)evt.button.y;
+                    dragStarted = false;
                 }
                 break;
             case SDL_EVENT_MOUSE_BUTTON_UP:
                 if (evt.button.button == SDL_BUTTON_LEFT)
                 {
-                    int dx = (int)evt.button.x - mouseX_buttondown;
-                    int dy = (int)evt.button.y - mouseY_buttondown;
-                    int dragPixels = std::abs(dx) + std::abs(dy);
                     SDL_Keymod mod = SDL_GetModState();
-                    if (mouseDown && (mod & SDL_KMOD_CTRL) && dragPixels <= 3)
+                    if (mouseDown && !dragStarted)
                     {
+                        pickIsSelect = !(mod & SDL_KMOD_CTRL);
                         if (Product::cpuPickStorageLimited())
                         {
                             printf("\n[TrianglePick] disabled by tessellation size limits (skipped products=%u, kept CPU bytes=%" PRIu64 ")\n",
@@ -1169,7 +1232,7 @@ static void run(Config &config, SDL_Window *window, const char *file, bool headl
 
         /* This is an arcball or trackball implementation for rotating the 3D part
            with the mouse. Math from Ken Shoemake 1992 */
-        if ((mouseDown && mouseMoved) || mouse_wheel_delta != 0)
+        if ((mouseDown && dragStarted && mouseMoved) || mouse_wheel_delta != 0)
         {
             Matrix4 mat;
 
@@ -1236,14 +1299,32 @@ static void run(Config &config, SDL_Window *window, const char *file, bool headl
             if (pickTriangleAtScreenPoint(pickX, pickY, _scene.width(), _scene.height(),
                 &g_lastPick))
             {
-                printPickResult(g_lastPick);
+                if (pickIsSelect)
+                {
+                    _selectedProduct = g_lastPick.product;
+                    _revealSelected = true;
+                    printSelectResult(g_lastPick);
+                }
+                else
+                    printPickResult(g_lastPick);
             }
             else
             {
                 g_lastPick.valid = false;
-                printf("\n[TrianglePick] no triangle hit at (%d,%d)\n", pickX, pickY);
+                if (pickIsSelect)
+                    _selectedProduct = nullptr; /* a click on nothing clears the selection */
+                else
+                    printf("\n[TrianglePick] no triangle hit at (%d,%d)\n", pickX, pickY);
             }
             pickRequest = false;
+        }
+
+        /* The selected part is drawn tinted */
+        {
+            Product *products = _scene.models();
+            uint32_t nprod = _scene.mumProducts();
+            for (uint32_t pi = 0; pi < nprod; pi++)
+                products[pi].setHighlighted(&products[pi] == _selectedProduct);
         }
 
         /* Rotation code */
@@ -1472,6 +1553,19 @@ static void DrawTree(Product &prod)
         }
     }
 
+    /* A click in the scene opens the tree down to the part it chose */
+    if (_revealSelected && _selectedProduct != nullptr && &prod != _selectedProduct)
+    {
+        for (const Product *p = _selectedProduct->parent(); p != nullptr; p = const_cast<Product *>(p)->parent())
+        {
+            if (p == &prod)
+            {
+                ImGui::SetNextItemOpen(true);
+                break;
+            }
+        }
+    }
+
     ImGui::PushID(&prod);
     ImGuiTreeNodeFlags flag = 0; // Removed ImGuiTreeNodeFlags_DefaultOpen to collapse by default
 
@@ -1484,6 +1578,11 @@ static void DrawTree(Product &prod)
     }
     if (ImGui::TreeNodeEx(ProductLabel(prod), flag))
     {
+        if (_revealSelected && &prod == _selectedProduct)
+        {
+            ImGui::SetScrollHereY(0.5f);
+            _revealSelected = false;
+        }
         if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
             _selectedProduct = &prod;
 
@@ -1525,6 +1624,11 @@ static void DrawTree(Product &prod)
     }
     else
     {
+        if (_revealSelected && &prod == _selectedProduct)
+        {
+            ImGui::SetScrollHereY(0.5f);
+            _revealSelected = false;
+        }
         if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
             _selectedProduct = &prod;
 

@@ -367,7 +367,7 @@ int pdf_get_file_id_from_object(prc_context *ctx, uint8_t *ptr_in, uint8_t *file
 
 typedef enum {
     PRC_PDF_PROJ_ORTHO = 0,
-    PRC_PDF_PROJ_PERSEPCTIVE = 1
+    PRC_PDF_PROJ_PERSPECTIVE = 1
 } prc_pdf_projection_t;
 
 typedef enum {
@@ -396,7 +396,7 @@ typedef enum {
     PRC_PDF_RM_TRANSPARENT_WIREFRAME = 3,
     PRC_PDF_RM_BOUNDING_BOX = 4,
     PRC_PDF_RM_TRANSPARENT_BOUNDING_BOX = 5,
-    PRC_PRD_RM_TRANSPARENT_BOUNDING_BOX_OUTLINE = 6,
+    PRC_PDF_RM_TRANSPARENT_BOUNDING_BOX_OUTLINE = 6,
     PRC_PDF_RM_WIREFRAME = 7,
     PRC_PDF_RM_SHADED_WIREFRAME = 8,
     PRC_PDF_RM_HIDDEN_WIREFRAME = 9,
@@ -499,8 +499,8 @@ struct prc_pdf_scanline_decoder_s
 };
 
 typedef enum {
-    TYPE_ENUM,
-    TYPE_DOUBLE
+    PRC_PDF_TYPE_ENUM,
+    PRC_PDF_TYPE_DOUBLE
 } prc_pdf_persepective_scale_t;
 
 struct prc_pdf_projection_s

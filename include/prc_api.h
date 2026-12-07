@@ -17,6 +17,8 @@
 #ifndef PRC_API_H
 #define PRC_API_H
 
+#include <stdint.h>
+#include <stddef.h>
 #include "../include/prc_context.h"
 #include "../src/prc_fwd.h" /* PRC_DEPRECATED; explicit relative path since "src" is
                                 not a registered CMake include directory (see prc_data.h
@@ -112,6 +114,64 @@ typedef enum
     PRC_API_TEXT_FIXED_SIZE_MODE = 2
 } prc_api_text_block_mode_t;
 
+typedef enum {
+    PRC_API_PROJ_ORTHO = 0,
+    PRC_API_PROJ_PERSPECTIVE = 1
+} prc_api_projection_t;
+
+typedef enum {
+    PRC_API_PROJ_CLIP_ANF = 0, /* Automatic near far (default) */
+    PRC_API_PROJ_CLIP_XNF = 1  /* Explicit near far */
+} prc_api_projection_clip_t;
+
+typedef enum {
+    PRC_API_PROJ_SCALE_W = 0, /* Default */
+    PRC_API_PROJ_SCALE_H = 1,
+    PRC_API_PROJ_SCALE_MIN = 2,
+    PRC_API_PROJ_SCALE_MAX = 3,
+    PRC_API_PROJ_SCALE_ABSOLUTE = 4
+} prc_api_proj_scale_name_t;
+
+typedef enum {
+    PRC_API_RM_SOLID = 0,
+    PRC_API_RM_SOLID_WIREFRAME = 1,
+    PRC_API_RM_TRANSPARENT = 2,
+    PRC_API_RM_TRANSPARENT_WIREFRAME = 3,
+    PRC_API_RM_BOUNDING_BOX = 4,
+    PRC_API_RM_TRANSPARENT_BOUNDING_BOX = 5,
+    PRC_API_RM_TRANSPARENT_BOUNDING_BOX_OUTLINE = 6,
+    PRC_API_RM_WIREFRAME = 7,
+    PRC_API_RM_SHADED_WIREFRAME = 8,
+    PRC_API_RM_HIDDEN_WIREFRAME = 9,
+    PRC_API_RM_VERTICES = 10,
+    PRC_API_RM_SHADED_VERTICES = 11,
+    PRC_API_RM_ILLUSTRATION = 12,
+    PRC_API_RM_SOLID_OUTLINE = 13,
+    PRC_API_RM_SHADED_ILLUSTRATION = 14
+} prc_api_render_modes_t;
+
+typedef enum
+{
+    PRC_API_LIGHT_ARTWORK = 0,
+    PRC_API_LIGHT_NONE = 1,
+    PRC_API_LIGHT_WHITE = 2,
+    PRC_API_LIGHT_DAY = 3,
+    PRC_API_LIGHT_NIGHT = 4,
+    PRC_API_LIGHT_HARD = 5,
+    PRC_API_LIGHT_PRIMARY = 6,
+    PRC_API_LIGHT_BLUE = 7,
+    PRC_API_LIGHT_RED = 8,
+    PRC_API_LIGHT_GREEN = 9,
+    PRC_API_LIGHT_CUBE = 10,
+    PRC_API_LIGHT_CAD = 11,
+    PRC_API_LIGHT_HEADLAMP = 12
+} prc_api_lighting_scheme_t;
+
+typedef enum {
+    PRC_API_TYPE_ENUM,
+    PRC_API_TYPE_DOUBLE
+} prc_api_persepective_scale_t;
+
 typedef struct prc_api_material_s
 {
     float emissive[3];
@@ -146,6 +206,97 @@ typedef struct prc_api_vertex_s
     float shininess; /* This will be used for the shininess if there is a style */
     float alpha;
 } prc_api_vertex;
+
+/* These structures contain all the information that a PDF view structure may contain. It
+   is up to the application to allocate and memory manage these views as well
+   as any cross section structure and node array structures that may exist. The
+   application can query the view to get the number of cross sections and the
+   number of node arrays. For strings that are internal to the view (e.g. external_name)
+   and the node array entries, the API will hand back the actual strings. It will
+   be up to the application to replace those with its own allocations as these
+   will be released when the api data is released. */
+typedef struct prc_api_projection_s
+{
+    prc_api_projection_t projection_type; /* Required O for orthographic and P for perspective */
+    prc_api_projection_clip_t clip_style; /* Optional XNF explicit near/far ANF automatic near far (default) */
+    uint8_t has_far_clip_dist; /* Optional only if XNF above. If absent no far clipping occurs */
+    double far_clip_dist; /* Optional only if XNF above. If absent no far clipping occurs */
+    double near_clip_dist; /* If orthographic value must be non-negative and default is 0.  If persective must be positive and is required */
+    uint8_t has_fov; /* Required for perspective */
+    double fov; /* Required for perspective */
+    uint8_t has_ortho_scale; /* Optional only for orthographic. If absent default is 1 */
+    double ortho_scale; /* Default is 1 */
+    uint8_t has_perspec_scale; /* Optional only for perspective. If absent default is 1 */
+    prc_api_persepective_scale_t ps_type;
+    union
+    {
+        double dble_val; /* diameter of the circle at the intersection of the near plane and the FOV cone. Is either a positive number, or a name
+                                 of W (width), H (height), Min (min of W and H), Max (max of W and H) of the annotations 3D view box */
+        prc_api_proj_scale_name_t enum_val;
+    } perspec_scale;
+    uint8_t has_overall_binding; /* Optional. If absent default is no scaling */
+    prc_api_proj_scale_name_t overall_binding; /* W, H, Min, Max, Absolute (default) no scaling in that case */
+
+} prc_api_projection;
+
+typedef struct prc_api_render_mode_s
+{
+    prc_api_render_modes_t subtype;
+    double auxillary_color[3];
+    uint8_t face_color_use_background; /* Default true */
+    double face_color[3]; /* If not using BG */
+    double opacity;  /* Default is 0.5?? */
+    double crease_value;  /* Default 45 degrees ?? */
+} prc_api_render_mode;
+
+typedef struct prc_api_cross_section_s
+{
+    double center_of_rotation[3];
+    double orientation_of_cutting_plane[3];
+    uint8_t orientation_null_mask; /* To identify location of null in cutting plane */
+    double opacity;
+    double plane_color[3];
+    uint8_t visibility;
+    double intersection_color[3];
+} prc_api_cross_section;
+
+typedef struct prc_api_node_array_s
+{
+    char *name;
+    double opacity;
+    uint8_t visible;
+    double transform[12];
+} prc_api_node_array;
+
+typedef struct prc_api_lighting_scheme_s
+{
+    prc_api_lighting_scheme_t subtype;
+    uint8_t has_ambient;
+    double ambient_color[3];
+    uint8_t num_sources;
+    double *source_color;
+    double *source_direction;
+} prc_api_lighting_scheme;
+
+typedef struct prc_api_view_s
+{
+    char *external_name;
+    double camera_to_world_matrix[12];
+    uint8_t has_background_color;
+    double background_color[3];
+    double center_orbit_z;
+    uint8_t has_projection;
+    prc_api_projection projection;
+    uint8_t has_render_mode;
+    prc_api_render_mode render_mode;
+    uint8_t has_lighting;
+    prc_api_lighting_scheme lighting;
+    uint32_t num_cross_sections;
+    prc_api_cross_section *cross_sections;
+    uint32_t node_array_size;
+    prc_api_node_array *node_array;
+    uint8_t node_array_return;
+} prc_api_view;
 
 /** @brief What a texture layer does, as prc_api_texture kind.
 

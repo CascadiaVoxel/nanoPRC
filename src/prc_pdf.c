@@ -857,7 +857,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
             (uint8_t *)PDF_P_NAME, PDF_P_NAME_LEN, NULL, 0, &found);
         if (found)
         {
-            projection->projection_type = PRC_PDF_PROJ_PERSEPCTIVE;
+            projection->projection_type = PRC_PDF_PROJ_PERSPECTIVE;
         }
         else
         {
@@ -912,7 +912,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
             if (found)
             {
                 projection->perspec_scale.enum_val = PRC_PDF_PROJ_SCALE_W;
-                projection->ps_type = TYPE_ENUM;
+                projection->ps_type = PRC_PDF_TYPE_ENUM;
             }
             else
             {
@@ -921,7 +921,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
                 if (found)
                 {
                     projection->perspec_scale.enum_val = PRC_PDF_PROJ_SCALE_H;
-                    projection->ps_type = TYPE_ENUM;
+                    projection->ps_type = PRC_PDF_TYPE_ENUM;
                 }
                 else
                 {
@@ -930,7 +930,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
                     if (found)
                     {
                         projection->perspec_scale.enum_val = PRC_PDF_PROJ_SCALE_MIN;
-                        projection->ps_type = TYPE_ENUM;
+                        projection->ps_type = PRC_PDF_TYPE_ENUM;
                     }
                     else
                     {
@@ -939,7 +939,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
                         if (found)
                         {
                             projection->perspec_scale.enum_val = PRC_PDF_PROJ_SCALE_MAX;
-                            projection->ps_type = TYPE_ENUM;
+                            projection->ps_type = PRC_PDF_TYPE_ENUM;
                         }
                     }
                 }
@@ -948,7 +948,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
         else
         {
             code = sscanf((const char *)ptr, "%lf", &projection->perspec_scale.dble_val);
-            projection->ps_type = TYPE_DOUBLE;
+            projection->ps_type = PRC_PDF_TYPE_DOUBLE;
         }
     }
 
@@ -1226,7 +1226,7 @@ pdf_parse_render_mode_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *
     else if (strcmp(subtype_str, "TransparentBoundingBox") == 0)
         render_mode->subtype = PRC_PDF_RM_TRANSPARENT_BOUNDING_BOX;
     else if (strcmp(subtype_str, "TransparentBoundingBoxOutline") == 0)
-        render_mode->subtype = PRC_PRD_RM_TRANSPARENT_BOUNDING_BOX_OUTLINE;
+        render_mode->subtype = PRC_PDF_RM_TRANSPARENT_BOUNDING_BOX_OUTLINE;
     else if (strcmp(subtype_str, "Wireframe") == 0)
         render_mode->subtype = PRC_PDF_RM_WIREFRAME;
     else if (strcmp(subtype_str, "ShadedWireframe") == 0)

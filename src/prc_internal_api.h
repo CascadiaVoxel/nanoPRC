@@ -137,6 +137,8 @@ typedef struct prc_internal_api_position_normal_lookup_s
     prc_internal_graph_style *face_style_cache;
     uint32_t face_style_cache_count;
     uint8_t face_style_has_more_than_one_ref_style;
+    /* 1 when some face's style was named by an entity reference to the leaf (not by a node's own line style) */
+    uint8_t face_style_from_entity_ref;
     uint8_t face_style_cache_valid;
     /* Distinguishes "this cache struct has been allocated" from "the
        position/normal portion of it has been built" -- both this cache

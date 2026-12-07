@@ -762,6 +762,39 @@ prc_api_set_transform_to_identity(prc_context *ctx, prc_api_transform *transform
     return 0;
 }
 
+PRC_EXPORT int
+prc_api_get_item_placement(prc_context *ctx, prc_api_data data, const prc_api_part *item,
+    prc_api_transform *transform)
+{
+    prc_api_transform part;
+    int code = 0;
+
+    if (transform == NULL || item == NULL)
+    {
+        prc_error(ctx, PRC_API_ERROR_PARAMETER, "NULL argument in prc_api_get_item_placement\n");
+        return PRC_API_ERROR_PARAMETER;
+    }
+    prc_api_set_transform_to_identity(ctx, transform);
+    /* Entity reference first (outermost), then the item's own */
+    if (item->has_entity_ref && item->entity_ref.biased_local_coordinate_index != 0)
+    {
+        if (prc_api_get_local_coordinate_system(ctx, data, item->entity_ref.file_index,
+                item->entity_ref.biased_local_coordinate_index, &part) == 0)
+            prc_api_update_transform(ctx, transform, &part);
+        else
+            code = PRC_API_ERROR_PARAMETER;
+    }
+    if (item->biased_local_coordinate_index != 0)
+    {
+        if (prc_api_get_local_coordinate_system(ctx, data, item->tess_file_index,
+                item->biased_local_coordinate_index, &part) == 0)
+            prc_api_update_transform(ctx, transform, &part);
+        else
+            code = PRC_API_ERROR_PARAMETER;
+    }
+    return code;
+}
+
 static int
 prc_api_allocate_reserve(prc_context *ctx, uint32_t num_parts, uint32_t num_products,
     uint32_t num_markups, prc_api_child_reserve *reserve)
@@ -2656,6 +2689,7 @@ prc_api_helper_add_ri(prc_context *ctx, uint32_t file_index, prc_api_part *api_p
             item.api_part->entity_ref.biased_index_of_line_style = item.prc_ri->item_content.base.graphics_content.entity_ref.biased_index_of_line_style;
             item.api_part->entity_ref.biased_layer_index = item.prc_ri->item_content.base.graphics_content.entity_ref.biased_layer_index;
             item.api_part->entity_ref.file_index = item.prc_ri->item_content.base.graphics_content.entity_ref.file_index;
+            item.api_part->entity_ref.biased_local_coordinate_index = item.prc_ri->item_content.base.graphics_content.entity_ref.biased_local_coordinate_index;
         }
 
         /* We can have this pseudo inheritance... */
@@ -2757,8 +2791,8 @@ prc_api_helper_copy_product_details(prc_context *ctx, prc_api_data data,
        prc_api_helper_get_style_index_from_leaf does, and its line style and
        layer count in the file structure that holds the reference itself.
        A reference whose file structure is not loaded is skipped, and the
-       rest are still taken. A reference's local coordinate system is not
-       applied, but its style is. In 00256 (private) 3,158 products carry
+       rest are still taken. A reference's local coordinate system is
+       kept on the item (prc_api_get_item_placement applies it), as is its style. In 00256 (private) 3,158 products carry
        more than one reference each. In 3D_PDF_iPhone_Replacement.stream-171
        (prc-db) 240 references carry a local coordinate system; the 239 of
        them that place an item all name an identity matrix. */
@@ -2814,6 +2848,8 @@ prc_api_helper_copy_product_details(prc_context *ctx, prc_api_data data,
                             eref->content_entity_ref.base.graphics_content.behavior_bit_field2;
                         ri_item->base.graphics_content.entity_ref.file_index =
                             eref->content_entity_ref.base.base.file_index;
+                        ri_item->base.graphics_content.entity_ref.biased_local_coordinate_index =
+                            eref->content_entity_ref.index_of_local_coordinate;
                         break;
                     }
                 }

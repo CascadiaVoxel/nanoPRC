@@ -381,3 +381,7 @@ add_executable(test_fringe_swap_diagonals tests/unit/test_fringe_swap_diagonals.
 target_link_libraries(test_fringe_swap_diagonals prc_static)
 target_include_directories(test_fringe_swap_diagonals PRIVATE tests)
 add_test(NAME test_fringe_swap_diagonals COMMAND test_fringe_swap_diagonals)
+add_executable(test_item_placement tests/unit/test_item_placement.c)
+target_link_libraries(test_item_placement prc_static)
+target_include_directories(test_item_placement PRIVATE tests)
+add_test(NAME test_item_placement COMMAND test_item_placement)

@@ -1217,6 +1217,9 @@ struct prc_content_entity_graphics_reference_s
     uint8_t behavior_bit_field1;
     uint8_t behavior_bit_field2;
     uint32_t file_index;
+    /* The reference's own local coordinate system: index_of_local_coordinate,
+       biased by 1 (0 = none). Held by the item it names. */
+    prc_unsigned_int biased_local_coordinate_index;
 };
 
 /* Table 34 GraphicsContent */

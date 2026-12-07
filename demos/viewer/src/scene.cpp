@@ -502,10 +502,8 @@ static bool placeByLocalCoordinateSystem(prc_context *ctx, prc_api_data data, co
     prc_api_transform own;
     Matrix4 m;
 
-    if (item->biased_local_coordinate_index == 0 ||
-        prc_api_get_local_coordinate_system(ctx, data, item->tess_file_index,
-            item->biased_local_coordinate_index, &own) != 0 ||
-        own.is_identity)
+    /* the entity reference's system, then the item's own */
+    if (prc_api_get_item_placement(ctx, data, item, &own) != 0 || own.is_identity)
         return false;
     m = toMatrix4(own);
     app_node->setModel(m);

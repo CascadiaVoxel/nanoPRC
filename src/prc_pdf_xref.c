@@ -273,15 +273,17 @@ fail:
 }
 
 uint8_t*
-prc_pdf_get_ptr_to_obj(prc_context *context, uint8_t *pdf_buff_in, uint32_t size_in,
-                       prc_pdf_head_xref *head_xref,
-                       prc_pdf_uncompressed_object_stream_list *stream_list,
+prc_pdf_get_ptr_to_obj(prc_context *context, prc_pdf_state *pdf_state,
                        int32_t object_number, uint32_t *size_out,
                        uint8_t *is_object_stream_item)
 {
     uint8_t *ptr_temp = NULL;
     int j, k;
     int found_object = 0;
+    uint8_t *pdf_buff_in = pdf_state->pdf_buff_in;
+    uint32_t size_in = pdf_state->size_in;
+    prc_pdf_head_xref *head_xref = pdf_state->head_xref;
+    prc_pdf_uncompressed_object_stream_list *stream_list = pdf_state->stream_list;
     uint32_t num_streams = stream_list->number_streams;
 
     /* Search for that object using the xref table */

@@ -424,6 +424,96 @@ pdf_get_stream_data(prc_context *ctx, uint8_t *ptr_in_obj, uint8_t *boundary,
     return 0;
 }
 
+/* Resolves a PDF value starting at ptr_in (after the key name) that is either
+   a direct container ('<' for "<<...>>" or '[' for "[...]") or an indirect
+   reference ("obj_num gen_num R").
+   On success, *val_start points to '<' or '[', and *val_bound is a safe
+   upper bound for parsing it. */
+static int
+pdf_resolve_container_or_ref(prc_context *ctx, prc_pdf_state *pdf_state,
+    uint8_t *ptr_in, uint8_t *boundary, char expected_char,
+    uint8_t **val_start, uint8_t **val_bound)
+{
+    uint8_t *ptr = ptr_in;
+    int code;
+
+    code = pdf_eat_white_space(ctx, &ptr, boundary);
+    if (code < 0)
+    {
+        return code;
+    }
+
+    /* Case 1: Inline container ('<<' or '[') */
+    if (ptr < boundary && *ptr == (uint8_t)expected_char)
+    {
+        if (expected_char == '<' && (ptr + 1 >= boundary || ptr[1] != '<'))
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Expected << in PDF\n");
+            return PRC_ERROR_PARSE;
+        }
+        *val_start = ptr;
+        *val_bound = boundary;
+        return 0;
+    }
+
+    /* Case 2: Indirect object reference (%u %u R) */
+    uint32_t obj_num = 0;
+    uint32_t gen_num = 0;
+    if (sscanf((const char *)ptr, "%u %u", &obj_num, &gen_num) != 2)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "Expected container or object reference in PDF\n");
+        return PRC_ERROR_PARSE;
+    }
+
+    uint32_t size_out = 0;
+    uint8_t is_object_stream_item = 0;
+    uint8_t *obj_ptr = prc_pdf_get_ptr_to_obj(ctx, pdf_state, obj_num,
+        &size_out, &is_object_stream_item);
+
+    if (obj_ptr == NULL)
+    {
+        code = pdf_get_ptr_to_obj(ctx, obj_num, pdf_state->pdf_buff_in,
+            pdf_state->pdf_buff_in + pdf_state->size_in, &obj_ptr);
+        if (code < 0 || obj_ptr == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Did not find referenced object in PDF\n");
+            return PRC_ERROR_PARSE;
+        }
+        is_object_stream_item = 0;
+        size_out = pdf_state->size_in - (uint32_t)(obj_ptr - pdf_state->pdf_buff_in);
+    }
+
+    uint8_t *obj_end = obj_ptr + size_out;
+    if (!is_object_stream_item)
+    {
+        uint8_t found_obj = 0;
+        uint32_t offset = pdf_search_for_tag(ctx, obj_ptr, obj_end,
+            (uint8_t *)PDF_OBJECT_NAME, PDF_OBJECT_NAME_LEN,
+            (uint8_t *)PDF_ENDOBJ_NAME, PDF_ENDOBJ_NAME_LEN, &found_obj);
+        if (found_obj)
+        {
+            obj_ptr += offset + PDF_OBJECT_NAME_LEN;
+        }
+    }
+
+    code = pdf_eat_white_space(ctx, &obj_ptr, obj_end);
+    if (code < 0)
+    {
+        return code;
+    }
+
+    if (obj_ptr >= obj_end || *obj_ptr != (uint8_t)expected_char ||
+        (expected_char == '<' && (obj_ptr + 1 >= obj_end || obj_ptr[1] != '<')))
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "Referenced object has unexpected type\n");
+        return PRC_ERROR_PARSE;
+    }
+
+    *val_start = obj_ptr;
+    *val_bound = obj_end;
+    return 0;
+}
+
 /* Deals with encodings of the internal and external names for the views. Lenght
    is zero if we have a (text) encoding and dont know the length */
 static int
@@ -688,196 +778,907 @@ pdf_free_view_array_partial(prc_context *ctx, prc_pdf_view_array *views,
     prc_free(ctx, views);
 }
 
-/* Parse the view object. Ideally things are not references. If they are, this
-   will fail. TODO */
 static int
-pdf_parse_view_prc(prc_context *ctx, prc_pdf_decrypt_params *decrypt_params,
-                   uint32_t obj_num, uint32_t gen_num, uint8_t *ptr_in,
-                   uint8_t *boundary, prc_pdf_view_array *view)
+pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr_in,
+    uint8_t *boundary, prc_pdf_projection *projection)
 {
-    /* Look for PDF_C2W_NAME, PDF_CO_NAME, PDF_IN_NAME, PDF_XN_NAME before endobj */
+    uint8_t *dict_start = NULL;
+    uint8_t *dict_bound = NULL;
+    uint8_t *dict_end = NULL;
+    uint8_t *body_start = NULL;
+    uint8_t *body_end = NULL;
+    uint8_t *ptr = NULL;
+    uint8_t found = 0;
     int code;
-    uint8_t *ptr_temp = ptr_in;
-    uint8_t *str_start;
-    uint8_t found;
 
-    code = pdf_search_for_tag(ctx, ptr_temp, boundary, (uint8_t*) PDF_C2W_NAME, PDF_C2W_NAME_LEN,
-                             (uint8_t *) PDF_ENDOBJ_NAME, PDF_ENDOBJ_NAME_LEN, &found);
+    /* 1. Resolve /P dictionary (inline <<...>> or N 0 R) */
+    code = pdf_resolve_container_or_ref(ctx, pdf_state, ptr_in, boundary, '<',
+        &dict_start, &dict_bound);
+    if (code < 0)
+    {
+        return code;
+    }
+
+    code = pdf_find_dict_end(dict_start, dict_bound, &dict_end);
+    if (code < 0)
+    {
+        return code;
+    }
+
+    body_start = dict_start + 2;
+    body_end = dict_end - 2;
+
+    /* Look for clipping style */
+    projection->clip_style = PRC_PDF_PROJ_CLIP_ANF;
+    code = pdf_search_for_tag(ctx, body_start, body_end,
+        (uint8_t *)PDF_CS_NAME, PDF_CS_NAME_LEN, NULL, 0, &found);
     if (found)
     {
-        ptr_temp += code;
-        ptr_temp += PDF_C2W_NAME_LEN;
-        /* Get rid of white spaces and read the [ */
-        code = pdf_eat_white_space(ctx, &ptr_temp, boundary);
-        if (code < 0)
+        /* Get the enumerated type */
+        ptr = body_start + code + PDF_CS_NAME_LEN;
+
+        /* Possible values are  PDF_ANF_NAME PDF_XNF_NAME */
+        code = pdf_search_for_tag(ctx, ptr, body_end,
+            (uint8_t *)PDF_ANF_NAME, PDF_ANF_NAME_LEN, NULL, 0, &found);
+        if (found)
         {
-            return code;
+            projection->clip_style = PRC_PDF_PROJ_CLIP_ANF;
         }
-        if (strncmp((const char *)ptr_temp, "[", 1) != 0)
+        else
         {
-            prc_error(ctx, PRC_ERROR_PARSE, "Did not read [ in PDF file\n");
-            return PRC_ERROR_PARSE;
+            code = pdf_search_for_tag(ctx, ptr, body_end,
+                (uint8_t *)PDF_XNF_NAME, PDF_XNF_NAME_LEN, NULL, 0, &found);
+            if (found)
+            {
+                projection->clip_style = PRC_PDF_PROJ_CLIP_XNF;
+            }
         }
-        ptr_temp++;
-        /* Now read the 12 matrix entries */
-        code = sscanf((const char *)ptr_temp, "%lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf",
-            &view->matrix[0], &view->matrix[1], &view->matrix[2], &view->matrix[3],
-            &view->matrix[4], &view->matrix[5], &view->matrix[6], &view->matrix[7],
-            &view->matrix[8], &view->matrix[9], &view->matrix[10], &view->matrix[11]);
-        if (code != 12)
-        {
-            prc_error(ctx, PRC_ERROR_PARSE, "Did not read matrix in PDF file\n");
-            return PRC_ERROR_PARSE;
-        }
+    }
+
+    /* Look for subtype (required) */
+    code = pdf_search_for_tag(ctx, body_start, body_end,
+        (uint8_t *)PDF_SUBTYPE_NAME, PDF_SUBTYPE_NAME_LEN, NULL, 0, &found);
+    if (!found)
+    {
+        return PRC_ERROR_PARSE;
+    }
+
+    /* Value values are O and P */
+    ptr = body_start + code + PDF_SUBTYPE_NAME_LEN;
+    code = pdf_search_for_tag(ctx, ptr, body_end, 
+        (uint8_t *)PDF_O_NAME, PDF_O_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        projection->projection_type = PRC_PDF_PROJ_ORTHO;
     }
     else
     {
-        prc_error(ctx, PRC_ERROR_PARSE, "Did not find C2W in PDF file\n");
-        /* Eat this error -- as it does occur but should not end everything */
+        code = pdf_search_for_tag(ctx, ptr, body_end,
+            (uint8_t *)PDF_P_NAME, PDF_P_NAME_LEN, NULL, 0, &found);
+        if (found)
+        {
+            projection->projection_type = PRC_PDF_PROJ_PERSEPCTIVE;
+        }
+        else
+        {
+            return PRC_ERROR_PARSE;
+        }
+    }
+
+    /* Look for FOV value (number) */
+    code = pdf_search_for_tag(ctx, body_start, body_end,
+        (uint8_t *)PDF_FOV_NAME, PDF_FOV_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        projection->has_fov = 1;
+        ptr = body_start + code + PDF_FOV_NAME_LEN;
+        code = sscanf((const char *)ptr, "%lf", &projection->fov);
+    }
+
+    /* Look for far clip (number) */
+    code = pdf_search_for_tag(ctx, body_start, body_end,
+        (uint8_t *)PDF_F_NAME, PDF_F_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        projection->has_far_clip_dist = 1;
+        ptr = body_start + code + PDF_F_NAME_LEN;
+        code = sscanf((const char *)ptr, "%lf", &projection->far_clip_dist);
+    }
+
+    /* Look for orthographic scale value (number) */
+    code = pdf_search_for_tag(ctx, body_start, body_end,
+        (uint8_t *)PDF_OS_NAME, PDF_OS_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        projection->has_ortho_scale = 1;
+        ptr = body_start + code + PDF_OS_NAME_LEN;
+        code = sscanf((const char *)ptr, "%lf", &projection->ortho_scale);
+    }
+
+    /* Look for perspective scale value (a number or a name) */
+    code = pdf_search_for_tag(ctx, body_start, body_end,
+        (uint8_t *)PDF_PS_NAME, PDF_PS_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        ptr = body_start + code + PDF_PS_NAME_LEN;
+        projection->has_perspec_scale = 1;
+        /* Check if it is a number or a name */
+        if (*ptr == '/')
+        {
+            /* We can have W, H, Min, or Max */
+            projection->perspec_scale.enum_val = PRC_PDF_PROJ_SCALE_W; /* Default */
+            code = pdf_search_for_tag(ctx, ptr, body_end,
+                (uint8_t *)PDF_W_NAME, PDF_W_NAME_LEN, NULL, 0, &found);
+            if (found)
+            {
+                projection->perspec_scale.enum_val = PRC_PDF_PROJ_SCALE_W;
+                projection->ps_type = TYPE_ENUM;
+            }
+            else
+            {
+                code = pdf_search_for_tag(ctx, ptr, body_end,
+                    (uint8_t *)PDF_H_NAME, PDF_H_NAME_LEN, NULL, 0, &found);
+                if (found)
+                {
+                    projection->perspec_scale.enum_val = PRC_PDF_PROJ_SCALE_H;
+                    projection->ps_type = TYPE_ENUM;
+                }
+                else
+                {
+                    code = pdf_search_for_tag(ctx, ptr, body_end,
+                        (uint8_t *)PDF_Min_NAME, PDF_Min_NAME_LEN, NULL, 0, &found);
+                    if (found)
+                    {
+                        projection->perspec_scale.enum_val = PRC_PDF_PROJ_SCALE_MIN;
+                        projection->ps_type = TYPE_ENUM;
+                    }
+                    else
+                    {
+                        code = pdf_search_for_tag(ctx, ptr, body_end,
+                            (uint8_t *)PDF_Max_NAME, PDF_Max_NAME_LEN, NULL, 0, &found);
+                        if (found)
+                        {
+                            projection->perspec_scale.enum_val = PRC_PDF_PROJ_SCALE_MAX;
+                            projection->ps_type = TYPE_ENUM;
+                        }
+                    }
+                }
+            }
+        }
+        else
+        {
+            code = sscanf((const char *)ptr, "%lf", &projection->perspec_scale.dble_val);
+            projection->ps_type = TYPE_DOUBLE;
+        }
+    }
+
+    /* Look for the binding scale method */
+    code = pdf_search_for_tag(ctx, body_start, body_end,
+        (uint8_t *)PDF_OB_NAME, PDF_OB_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        projection->has_overall_binding = 1;
+        /* We can have W, H, Min, Max, or Absolute (default) */
+        projection->overall_binding = PRC_PDF_PROJ_SCALE_ABSOLUTE; /* Default */
+        code = pdf_search_for_tag(ctx, ptr, body_end,
+            (uint8_t *)PDF_W_NAME, PDF_W_NAME_LEN, NULL, 0, &found);
+        if (found)
+        {
+            projection->overall_binding = PRC_PDF_PROJ_SCALE_W;
+        }
+        else
+        {
+            code = pdf_search_for_tag(ctx, ptr, body_end,
+                (uint8_t *)PDF_H_NAME, PDF_H_NAME_LEN, NULL, 0, &found);
+            if (found)
+            {
+                projection->overall_binding = PRC_PDF_PROJ_SCALE_H;
+            }
+            else
+            {
+                code = pdf_search_for_tag(ctx, ptr, body_end,
+                    (uint8_t *)PDF_Min_NAME, PDF_Min_NAME_LEN, NULL, 0, &found);
+                if (found)
+                {
+                    projection->overall_binding = PRC_PDF_PROJ_SCALE_MIN;
+                }
+                else
+                {
+                    code = pdf_search_for_tag(ctx, ptr, body_end,
+                        (uint8_t *)PDF_Max_NAME, PDF_Max_NAME_LEN, NULL, 0, &found);
+                    if (found)
+                    {
+                        projection->overall_binding = PRC_PDF_PROJ_SCALE_MAX;
+                    }
+                }
+            }
+        }
+    }
+
+    return 0;
+}
+
+/* Watch out for null value in array*/
+/* Looks up key inside [dict_body_start, dict_body_end). If found, resolves
+   its value as either "[ a b c ]" or "N 0 R" -> "[ a b c ]" and writes 3 doubles.
+   If null_mask != NULL, sets bit i (1 << i) when element i is "null".
+   Returns 1 if found and parsed, 0 if key not present, < 0 on parse error. */
+static int
+pdf_dict_get_double3_or_ref(prc_context *ctx, prc_pdf_state *pdf_state,
+    uint8_t *dict_body_start, uint8_t *dict_body_end,
+    const char *key, uint32_t key_len, double out[3], uint8_t *null_mask)
+{
+    uint8_t found = 0;
+    int32_t offset = pdf_search_for_tag(ctx, dict_body_start, dict_body_end,
+        (uint8_t *)key, key_len, NULL, 0, &found);
+
+    if (null_mask != NULL)
+    {
+        *null_mask = 0;
+    }
+
+    if (!found)
+    {
         return 0;
     }
-    ptr_temp = ptr_in;
-    code = pdf_search_for_tag(ctx, ptr_temp, boundary, (uint8_t *) PDF_CO_NAME, PDF_CO_NAME_LEN,
-                              (uint8_t *) PDF_ENDOBJ_NAME, PDF_ENDOBJ_NAME_LEN, &found);
-    if (found)
+
+    uint8_t *arr_start = NULL;
+    uint8_t *arr_bound = NULL;
+    int code = pdf_resolve_container_or_ref(ctx, pdf_state,
+        dict_body_start + offset + key_len, dict_body_end, '[',
+        &arr_start, &arr_bound);
+    if (code < 0)
     {
-        /* Read in a single double value */
-        ptr_temp += code;
-        ptr_temp += PDF_CO_NAME_LEN;
-        code = pdf_eat_white_space(ctx, &ptr_temp, boundary);
-        if (code < 0)
-        {
-            return code;
-        }
-        code = sscanf((const char *)ptr_temp, "%lf", &view->center_orbit_z);
-        if (code != 1)
-        {
-            prc_error(ctx, PRC_ERROR_PARSE, "Did not read center orbit in PDF file\n");
-            return PRC_ERROR_PARSE;
-        }
-    }
-    else
-    {
-        prc_error(ctx, PRC_ERROR_PARSE, "Did not find CO in PDF file\n");
         return code;
     }
 
-#if 0
-    ptr_temp = ptr_in;
-    code = pdf_search_for_tag(ctx, ptr_temp, boundary, (uint8_t *) PDF_IN_NAME, PDF_IN_NAME_LEN,
-                              (uint8_t *) PDF_ENDOBJ_NAME, PDF_ENDOBJ_NAME_LEN, &found);
-    if (found)
+    uint8_t *ptr = arr_start + 1;
+    for (int i = 0; i < 3; i++)
     {
-        /* Read in a string that is bracketed by parenthesis ( ) or < > */
-        ptr_temp += code;
-        ptr_temp += PDF_IN_NAME_LEN;
-        code = pdf_eat_white_space(ctx, &ptr_temp, boundary);
-        if (code < 0)
+        code = pdf_eat_white_space(ctx, &ptr, arr_bound);
+        if (code < 0 || *ptr == ']')
         {
-            return code;
-        }
-
-        /* We can have a literal string or a hexadecimal encoded string */
-        if (!(strncmp((const char *)ptr_temp, "(", 1) == 0 || strncmp((const char *)ptr_temp, "<", 1) == 0))
-        {
-            prc_error(ctx, PRC_ERROR_PARSE, "Did not read ( or < in PDF file\n");
+            prc_error(ctx, PRC_ERROR_PARSE, "Expected 3 elements in array for %s\n", key);
             return PRC_ERROR_PARSE;
         }
 
-        if (strncmp((const char *)ptr_temp, "(", 1) == 0)
+        if (ptr + 4 <= arr_bound && strncmp((const char *)ptr, "null", 4) == 0)
         {
-            ptr_temp++;
-            str_start = ptr_temp;
-
-            code = pdf_parse_text_prc(ctx, 0, str_start, boundary, &view->internal_name);
-            if (code < 0)
+            out[i] = 0.0;
+            if (null_mask != NULL)
             {
-                prc_error(ctx, PRC_ERROR_PARSE, "Did not read internal name in PDF file\n");
-                return code;
+                *null_mask |= (uint8_t)(1u << i);
             }
+            ptr += 4;
         }
         else
         {
-            /* String is hex encoded and may be encrypted */
-            ptr_temp++;
-            str_start = ptr_temp;
-
-            code = prc_pdf_get_hexstring(ctx, decrypt_params, obj_num, gen_num,
-                                    str_start, boundary, &view->internal_name);
-            if (code < 0)
+            char *endptr = NULL;
+            out[i] = strtod((const char *)ptr, &endptr);
+            if (endptr == (char *)ptr || (uint8_t *)endptr > arr_bound)
             {
-                prc_error(ctx, PRC_ERROR_PARSE, "Did not read internal name in PDF file\n");
-                return code;
+                prc_error(ctx, PRC_ERROR_PARSE, "Failed to read element %d for %s\n", i, key);
+                return PRC_ERROR_PARSE;
             }
-        }
-    } /* That was optional content. No need to throw an error if it was not found */
-#endif
-    ptr_temp = ptr_in;
-    code = pdf_search_for_tag(ctx, ptr_temp, boundary, (uint8_t *) PDF_XN_NAME, PDF_XN_NAME_LEN,
-                              (uint8_t *) PDF_ENDOBJ_NAME, PDF_ENDOBJ_NAME_LEN, &found);
-    if (found)
-    {
-        ptr_temp += code;
-        ptr_temp += PDF_XN_NAME_LEN;
-        /* Read in a string that is bracketed by parenthesis ( ) */
-        code = pdf_eat_white_space(ctx, &ptr_temp, boundary);
-        if (code < 0)
-        {
-            return code;
-        }
-
-        /* We can have a literal string or a hexadecimal encoded string */
-        if (!(strncmp((const char *)ptr_temp, "(", 1) == 0 ||
-              strncmp((const char *)ptr_temp, "<", 1) == 0))
-        {
-            prc_error(ctx, PRC_ERROR_PARSE, "Did not read ( or < in PDF file\n");
-            return PRC_ERROR_PARSE;
-        }
-
-        if (strncmp((const char *)ptr_temp, "(", 1) == 0)
-        {
-            ptr_temp++;
-            str_start = ptr_temp;
-
-            code = pdf_parse_text_prc(ctx, 0, str_start, boundary, &view->external_name);
-            if (code < 0)
-            {
-                prc_error(ctx, PRC_ERROR_PARSE, "Did not read externaL name in PDF file\n");
-                return code;
-            }
-        }
-        else
-        {
-            /* String is hex encoded */
-            ptr_temp++;
-            str_start = ptr_temp;
-
-            code = prc_pdf_get_hexstring(ctx, decrypt_params, obj_num, gen_num,
-                                         str_start, boundary, &view->external_name);
-            if (code < 0)
-            {
-                prc_error(ctx, PRC_ERROR_PARSE, "Did not read externaL name in PDF file\n");
-                return code;
-            }
+            ptr = (uint8_t *)endptr;
         }
     }
-    else
-    {
-        prc_error(ctx, PRC_ERROR_PARSE, "Did not find XN in PDF file\n");
-        return code;
-    }
-    /* 1, not 0: a view with no C2W returns 0 above, and the caller skips any
-       view that returns 0 or less. Returning 0 here as well made it drop every
-       good view too. */
+
     return 1;
+}
+
+static int
+pdf_parse_cross_section_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr_in,
+    uint8_t *boundary, prc_pdf_cross_section *cross_section)
+{
+    uint8_t *dict_start = NULL;
+    uint8_t *dict_bound = NULL;
+    uint8_t *dict_end = NULL;
+    uint8_t *body_start = NULL;
+    uint8_t *body_end = NULL;
+    uint8_t *ptr = NULL;
+    uint8_t found = 0;
+    int code;
+
+    /* 1. Resolve dictionary (inline <<...>> or N 0 R) */
+    code = pdf_resolve_container_or_ref(ctx, pdf_state, ptr_in, boundary, '<',
+        &dict_start, &dict_bound);
+    if (code < 0)
+    {
+        return code;
+    }
+
+    code = pdf_find_dict_end(dict_start, dict_bound, &dict_end);
+    if (code < 0)
+    {
+        return code;
+    }
+
+    body_start = dict_start + 2;
+    body_end = dict_end - 2;
+
+    /* Set PDF spec defaults (ISO 32000-1 Table 313) */
+    cross_section->center_of_rotation[0] = 0.0;
+    cross_section->center_of_rotation[1] = 0.0;
+    cross_section->center_of_rotation[2] = 0.0;
+
+    cross_section->orientation_of_cutting_plane[0] = 0.0;
+    cross_section->orientation_of_cutting_plane[1] = 0.0;
+    cross_section->orientation_of_cutting_plane[2] = 0.0;
+
+    cross_section->opacity = 0.5;
+
+    cross_section->plane_color[0] = 1.0;
+    cross_section->plane_color[1] = 1.0;
+    cross_section->plane_color[2] = 1.0;
+
+    cross_section->visibility = 0;
+
+    cross_section->intersection_color[0] = 0.0;
+    cross_section->intersection_color[1] = 1.0;
+    cross_section->intersection_color[2] = 0.0;
+
+    cross_section->orientation_null_mask = 0x07; /* All three angles are null */
+
+    /* /C: Center of rotation [x y z] */
+    code = pdf_dict_get_double3_or_ref(ctx, pdf_state, body_start, body_end,
+        PDF_C_NAME, PDF_C_NAME_LEN, cross_section->center_of_rotation, NULL);
+
+    /* /O: Orientation of cutting plane [rotX rotY rotZ] (elements may be null)  */
+    code = pdf_dict_get_double3_or_ref(ctx, pdf_state, body_start, body_end,
+        PDF_O_NAME, PDF_O_NAME_LEN, cross_section->orientation_of_cutting_plane,
+        &cross_section->orientation_null_mask);
+    if (code < 0)
+    {
+        return code;
+    }
+
+    /* /PO: Plane opacity (number) */
+    code = pdf_search_for_tag(ctx, body_start, body_end,
+        (uint8_t *)PDF_PO_NAME, PDF_PO_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        ptr = body_start + code + PDF_PO_NAME_LEN;
+        if (sscanf((const char *)ptr, "%lf", &cross_section->opacity) != 1)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Failed to read /PO in cross section dict\n");
+            return PRC_ERROR_PARSE;
+        }
+    }
+
+    /* /PC: Plane color [r g b] */
+    code = pdf_dict_get_double3_or_ref(ctx, pdf_state, body_start, body_end,
+        PDF_PC_NAME, PDF_PC_NAME_LEN, cross_section->plane_color, NULL);
+
+    /* /IV: Intersection visibility (boolean) */
+    code = prc_pdf_dict_get_boolean(ctx, dict_start, dict_end,
+        PDF_IV_NAME, &cross_section->visibility, 0);
+
+    /* /IC: Intersection color [r g b] */
+    code = pdf_dict_get_double3_or_ref(ctx, pdf_state, body_start, body_end,
+        PDF_IC_NAME, PDF_IC_NAME_LEN, cross_section->intersection_color, NULL);
+
+    return 0;
+}
+
+static int
+pdf_parse_render_mode_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr_in,
+    uint8_t *boundary, prc_pdf_render_mode *render_mode)
+{
+    uint8_t *dict_start = NULL;
+    uint8_t *dict_bound = NULL;
+    uint8_t *dict_end = NULL;
+    uint8_t *body_start;
+    uint8_t *body_end;
+    uint8_t *ptr = NULL;
+    uint8_t found = 0;
+    char subtype_str[PDF_MAX_DICT_VALUE];
+    int code;
+
+    /* 1. Resolve /RM dictionary (inline <<...>> or N 0 R) */
+    code = pdf_resolve_container_or_ref(ctx, pdf_state, ptr_in, boundary, '<',
+        &dict_start, &dict_bound);
+    if (code < 0)
+    {
+        return code;
+    }
+
+    code = pdf_find_dict_end(dict_start, dict_bound, &dict_end);
+    if (code < 0)
+    {
+        return code;
+    }
+
+    body_start = dict_start + 2;
+    body_end = dict_end - 2;
+
+    /* Set PDF spec defaults (ISO 32000-1 Table 307) */
+    render_mode->subtype = PRC_PDF_RM_SOLID;
+    render_mode->auxillary_color[0] = 0.0;
+    render_mode->auxillary_color[1] = 0.0;
+    render_mode->auxillary_color[2] = 0.0;
+    render_mode->face_color_use_background = 1;
+    render_mode->face_color[0] = 0.0;
+    render_mode->face_color[1] = 0.0;
+    render_mode->face_color[2] = 0.0;
+    render_mode->opacity = 0.5;
+    render_mode->crease_value = 45.0;
+
+    /* 2. /Subtype (Required) */
+    code = prc_pdf_dict_get_bytestring(ctx, dict_start, dict_end,
+        PDF_SUBTYPE_NAME, subtype_str, sizeof(subtype_str));
+    if (code < 0)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "Did not find /Subtype in render mode dict\n");
+        return code;
+    }
+
+    if (strcmp(subtype_str, "Solid") == 0)
+        render_mode->subtype = PRC_PDF_RM_SOLID;
+    else if (strcmp(subtype_str, "SolidWireframe") == 0)
+        render_mode->subtype = PRC_PDF_RM_SOLID_WIREFRAME;
+    else if (strcmp(subtype_str, "Transparent") == 0)
+        render_mode->subtype = PRC_PDF_RM_TRANSPARENT;
+    else if (strcmp(subtype_str, "TransparentWireframe") == 0)
+        render_mode->subtype = PRC_PDF_RM_TRANSPARENT_WIREFRAME;
+    else if (strcmp(subtype_str, "BoundingBox") == 0)
+        render_mode->subtype = PRC_PDF_RM_BOUNDING_BOX;
+    else if (strcmp(subtype_str, "TransparentBoundingBox") == 0)
+        render_mode->subtype = PRC_PDF_RM_TRANSPARENT_BOUNDING_BOX;
+    else if (strcmp(subtype_str, "TransparentBoundingBoxOutline") == 0)
+        render_mode->subtype = PRC_PRD_RM_TRANSPARENT_BOUNDING_BOX_OUTLINE;
+    else if (strcmp(subtype_str, "Wireframe") == 0)
+        render_mode->subtype = PRC_PDF_RM_WIREFRAME;
+    else if (strcmp(subtype_str, "ShadedWireframe") == 0)
+        render_mode->subtype = PRC_PDF_RM_SHADED_WIREFRAME;
+    else if (strcmp(subtype_str, "HiddenWireframe") == 0)
+        render_mode->subtype = PRC_PDF_RM_HIDDEN_WIREFRAME;
+    else if (strcmp(subtype_str, "Vertices") == 0)
+        render_mode->subtype = PRC_PDF_RM_VERTICES;
+    else if (strcmp(subtype_str, "ShadedVertices") == 0)
+        render_mode->subtype = PRC_PDF_RM_SHADED_VERTICES;
+    else if (strcmp(subtype_str, "Illustration") == 0)
+        render_mode->subtype = PRC_PDF_RM_ILLUSTRATION;
+    else if (strcmp(subtype_str, "SolidOutline") == 0)
+        render_mode->subtype = PRC_PDF_RM_SOLID_OUTLINE;
+    else if (strcmp(subtype_str, "ShadedIllustration") == 0)
+        render_mode->subtype = PRC_PDF_RM_SHADED_ILLUSTRATION;
+    else
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "Unknown render mode /Subtype: %s\n", subtype_str);
+        return PRC_ERROR_PARSE;
+    }
+
+    /* 3. /AC: Auxiliary color [r g b] (optional) */
+    code = pdf_dict_get_double3_or_ref(ctx, pdf_state, body_start, body_end,
+        PDF_AC_NAME, PDF_AC_NAME_LEN, render_mode->auxillary_color, NULL);
+
+    /* 4. /FC: Face color - either /BG name or [r g b] array/ref (optional) */
+    code = pdf_search_for_tag(ctx, body_start, body_end,
+        (uint8_t *)PDF_FC_NAME, PDF_FC_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        ptr = body_start + code + PDF_FC_NAME_LEN;
+        code = pdf_eat_white_space(ctx, &ptr, body_end);
+        if (code < 0)
+        {
+            return code;
+        }
+
+        if (ptr + PDF_BG_NAME_LEN <= body_end &&
+            strncmp((const char *)ptr, PDF_BG_NAME, PDF_BG_NAME_LEN) == 0)
+        {
+            render_mode->face_color_use_background = 1;
+        }
+        else
+        {
+            render_mode->face_color_use_background = 0;
+            code = pdf_dict_get_double3_or_ref(ctx, pdf_state, body_start, body_end,
+                PDF_FC_NAME, PDF_FC_NAME_LEN, render_mode->face_color, NULL);
+            if (code < 0)
+            {
+                return code;
+            }
+        }
+    }
+
+    /* 5. /O: Opacity (optional number) */
+    code = pdf_search_for_tag(ctx, body_start, body_end,
+        (uint8_t *)PDF_O_NAME, PDF_O_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        ptr = body_start + code + PDF_O_NAME_LEN;
+        if (sscanf((const char *)ptr, "%lf", &render_mode->opacity) != 1)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Failed to read /O in render mode dict\n");
+            return PRC_ERROR_PARSE;
+        }
+    }
+
+    /* 6. /CV: Crease value (optional number, in degrees) */
+    code = pdf_search_for_tag(ctx, body_start, body_end,
+        (uint8_t *)PDF_CV_NAME, PDF_CV_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        ptr = body_start + code + PDF_CV_NAME_LEN;
+        if (sscanf((const char *)ptr, "%lf", &render_mode->crease_value) != 1)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Failed to read /CV in render mode dict\n");
+            return PRC_ERROR_PARSE;
+        }
+    }
+    return 0;
+}
+
+static int
+pdf_parse_lighting_scheme_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr_in,
+    uint8_t *boundary, prc_pdf_lighting_scheme *lighting_scheme)
+{
+    uint8_t *dict_start = NULL;
+    uint8_t *dict_bound = NULL;
+    uint8_t *dict_end = NULL;
+    uint8_t *ptr = NULL;
+    uint8_t *body_start = NULL;
+    uint8_t *body_end = NULL;
+    uint8_t found = 0;
+    int code;
+
+    /* 1. Resolve /LS dictionary (inline <<...>> or N 0 R) */
+    code = pdf_resolve_container_or_ref(ctx, pdf_state, ptr_in, boundary, '<',
+        &dict_start, &dict_bound);
+    if (code < 0)
+    {
+        return code;
+    }
+
+    code = pdf_find_dict_end(dict_start, dict_bound, &dict_end);
+    if (code < 0)
+    {
+        return code;
+    }
+
+    body_start = dict_start + 2;
+    body_end = dict_end - 2;
+
+    /* Look for Subtype in the dictionary*/
+    code = pdf_search_for_tag(ctx, body_start, body_end,
+        (uint8_t *)PDF_SUBTYPE_NAME, PDF_SUBTYPE_NAME_LEN, NULL, 0, &found);
+    if (!found)
+    {
+        return PRC_ERROR_PARSE;
+    }
+
+    /* Get the enumerated type */
+    ptr = dict_start + 2 + code + PDF_SUBTYPE_NAME_LEN;
+
+    /* Possible values are  PDF_Artwork_Name PDF_None_Name PDF_White_Name 
+    PDF_Day_Name PDF_Night_Name PDF_Hard_Name PDF_Primary_Name
+    PDF_Blue_Name PDF_Green_Name PDF_Red_Name PDF_Cube_Name PDF_CAD_Name PDF_Headlamp_Name */
+    code = pdf_search_for_tag(ctx, ptr, body_end,
+        (uint8_t *)PDF_Artwork_NAME, PDF_Artwork_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        lighting_scheme->subtype = PRC_PDF_LIGHT_ARTWORK;
+        return 0;
+    }
+
+    code = pdf_search_for_tag(ctx, ptr, body_end,
+        (uint8_t *)PDF_None_NAME, PDF_None_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        lighting_scheme->subtype = PRC_PDF_LIGHT_NONE;
+        return 0;
+    }
+
+    code = pdf_search_for_tag(ctx, ptr, body_end,
+        (uint8_t *)PDF_White_NAME, PDF_White_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        lighting_scheme->subtype = PRC_PDF_LIGHT_WHITE;
+        return 0;
+    }
+
+    code = pdf_search_for_tag(ctx, ptr, body_end,
+        (uint8_t *)PDF_Day_NAME, PDF_Day_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        lighting_scheme->subtype = PRC_PDF_LIGHT_DAY;
+        return 0;
+    }
+
+    code = pdf_search_for_tag(ctx, ptr, body_end,
+        (uint8_t *)PDF_Night_NAME, PDF_Night_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        lighting_scheme->subtype = PRC_PDF_LIGHT_NIGHT;
+        return 0;
+    }
+
+    code = pdf_search_for_tag(ctx, ptr, body_end,
+        (uint8_t *)PDF_Hard_NAME, PDF_Hard_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        lighting_scheme->subtype = PRC_PDF_LIGHT_HARD;
+        return 0;
+    }
+
+    code = pdf_search_for_tag(ctx, ptr, body_end,
+        (uint8_t *)PDF_Primary_NAME, PDF_Primary_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        lighting_scheme->subtype = PRC_PDF_LIGHT_PRIMARY;
+        return 0;
+    }
+
+    code = pdf_search_for_tag(ctx, ptr, body_end,
+        (uint8_t *)PDF_Blue_NAME, PDF_Blue_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        lighting_scheme->subtype = PRC_PDF_LIGHT_BLUE;
+        return 0;
+    }
+
+    code = pdf_search_for_tag(ctx, ptr, body_end,
+        (uint8_t *)PDF_Red_NAME, PDF_Red_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        lighting_scheme->subtype = PRC_PDF_LIGHT_RED;
+        return 0;
+    }
+
+    code = pdf_search_for_tag(ctx, ptr, body_end,
+        (uint8_t *)PDF_Cube_NAME, PDF_Cube_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        lighting_scheme->subtype = PRC_PDF_LIGHT_CUBE;
+        return 0;
+    }
+
+    code = pdf_search_for_tag(ctx, ptr, body_end,
+        (uint8_t *)PDF_CAD_NAME, PDF_CAD_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        lighting_scheme->subtype = PRC_PDF_LIGHT_CAD;
+        return 0;
+    }
+
+    code = pdf_search_for_tag(ctx, ptr, body_end,
+        (uint8_t *)PDF_Headlamp_NAME, PDF_Headlamp_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        lighting_scheme->subtype = PRC_PDF_LIGHT_HEADLAMP;
+        return 0;
+    }
+
+    code = pdf_search_for_tag(ctx, ptr, body_end,
+        (uint8_t *)PDF_Green_NAME, PDF_Green_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        lighting_scheme->subtype = PRC_PDF_LIGHT_GREEN;
+        return 0;
+    }
+
+    return 0;
+}
+
+static int
+pdf_parse_background_color_dict(prc_context *ctx, prc_pdf_state *pdf_state,
+    uint8_t *ptr_in, uint8_t *boundary, double *background_color)
+{
+    uint8_t *dict_start = NULL;
+    uint8_t *dict_bound = NULL;
+    uint8_t *dict_end = NULL;
+    uint8_t *arr_start = NULL;
+    uint8_t *arr_bound = NULL;
+    uint8_t *ptr;
+    uint8_t found = 0;
+    int code;
+    uint8_t *body_start = NULL;
+    uint8_t *body_end = NULL;
+
+    /* 1. Resolve /BG dictionary (inline <<...>> or N 0 R) */
+    code = pdf_resolve_container_or_ref(ctx, pdf_state, ptr_in, boundary, '<',
+        &dict_start, &dict_bound);
+    if (code < 0)
+    {
+        return code;
+    }
+
+    code = pdf_find_dict_end(dict_start, dict_bound, &dict_end);
+    if (code < 0)
+    {
+        return code;
+    }
+
+    body_start = dict_start + 2;
+    body_end = dict_end - 2;
+
+    /* 2. Locate /C  */
+    code = pdf_search_for_tag(ctx, body_start, body_end,
+        (uint8_t *)PDF_C_NAME, PDF_C_NAME_LEN, NULL, 0, &found);
+    if (!found)
+    {
+        background_color[0] = 0.0;
+        background_color[1] = 0.0;
+        background_color[2] = 0.0;
+        return 0;
+    }
+
+    ptr = dict_start + 2 + code + PDF_C_NAME_LEN;
+
+    /* 3. Resolve /C array (inline [...] or N 0 R) */
+    code = pdf_resolve_container_or_ref(ctx, pdf_state, ptr, body_end, '[',
+        &arr_start, &arr_bound);
+    if (code < 0)
+    {
+        return code;
+    }
+
+    /* 4. Parse the 3 RGB doubles from "[ r g b ]" */
+    ptr = arr_start + 1;
+    if (sscanf((const char *)ptr, "%lf %lf %lf",
+        &background_color[0], &background_color[1], &background_color[2]) != 3)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "Failed to read 3 RGB values in /BG /C\n");
+        return PRC_ERROR_PARSE;
+    }
+
+    return 0;
+}
+
+static int
+pdf_parse_single_node_dict(prc_context *ctx, prc_pdf_state *pdf_state,
+    uint32_t obj_num, uint32_t gen_num, uint8_t *ptr_in, uint8_t *boundary,
+    prc_pdf_node_array *node)
+{
+    uint8_t *dict_start = NULL;
+    uint8_t *dict_bound = NULL;
+    uint8_t *dict_end = NULL;
+    uint8_t *body_start = NULL;
+    uint8_t *body_end = NULL;
+    uint8_t *ptr = NULL;
+    uint8_t found = 0;
+    int code;
+
+    /* 1. Resolve dictionary (inline <<...>> or N 0 R) */
+    code = pdf_resolve_container_or_ref(ctx, pdf_state, ptr_in, boundary, '<',
+        &dict_start, &dict_bound);
+    if (code < 0)
+    {
+        return code;
+    }
+
+    code = pdf_find_dict_end(dict_start, dict_bound, &dict_end);
+    if (code < 0)
+    {
+        return code;
+    }
+
+    body_start = dict_start + 2;
+    body_end = dict_end - 2;
+
+    /* Set defaults */
+    node->opacity = 1.0;
+    node->visible = 1;
+    /* Identity 3x4 matrix [ 1 0 0  0 1 0  0 0 1  0 0 0 ] */
+    node->transform[0] = 1.0;
+    node->transform[4] = 1.0;
+    node->transform[8] = 1.0;
+
+    /* 1. /N: Node name (Required text string: literal (...) or hex <...>) */
+    code = pdf_search_for_tag(ctx, body_start, body_end,
+        (uint8_t *)PDF_NAME_NAME, PDF_NAME_NAME_LEN, NULL, 0, &found);
+    if (!found)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "Did not find /N in 3D node dictionary\n");
+        return PRC_ERROR_PARSE;
+    }
+
+    ptr = body_start + code + PDF_NAME_NAME_LEN;
+    code = pdf_eat_white_space(ctx, &ptr, body_end);
+    if (code < 0)
+    {
+        return code;
+    }
+
+    if (*ptr == '(')
+    {
+        code = pdf_parse_text_prc(ctx, 0, ptr + 1, body_end, &node->name);
+        if (code < 0)
+        {
+            return code;
+        }
+    }
+    else if (*ptr == '<')
+    {
+        code = prc_pdf_get_hexstring(ctx, pdf_state->decrypt_params, obj_num, gen_num,
+            ptr + 1, body_end, &node->name);
+        if (code < 0)
+        {
+            return code;
+        }
+    }
+    else
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "Expected ( or < for /N in 3D node dict\n");
+        return PRC_ERROR_PARSE;
+    }
+
+    /* 2. /O: Opacity (optional number) */
+    code = pdf_search_for_tag(ctx, body_start, body_end,
+        (uint8_t *)PDF_O_NAME, PDF_O_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        ptr = body_start + code + PDF_O_NAME_LEN;
+        if (sscanf((const char *)ptr, "%lf", &node->opacity) != 1)
+        {
+            prc_free(ctx, node->name);
+            node->name = NULL;
+            prc_error(ctx, PRC_ERROR_PARSE, "Failed to read /O in 3D node dict\n");
+            return PRC_ERROR_PARSE;
+        }
+    }
+
+    /* 3. /V: Visibility (optional boolean) */
+    code = prc_pdf_dict_get_boolean(ctx, dict_start, dict_end,
+        PDF_V_NAME, &node->visible, 1);
+    if (code < 0)
+    {
+        prc_free(ctx, node->name);
+        node->name = NULL;
+        return code;
+    }
+
+    /* 4. /M: 12-element transformation matrix (optional array or ref) */
+    code = pdf_search_for_tag(ctx, body_start, body_end,
+        (uint8_t *)PDF_M_NAME, PDF_M_NAME_LEN, NULL, 0, &found);
+    if (found)
+    {
+        uint8_t *mat_start = NULL;
+        uint8_t *mat_bound = NULL;
+        ptr = body_start + code + PDF_M_NAME_LEN;
+
+        code = pdf_resolve_container_or_ref(ctx, pdf_state, ptr, body_end, '[',
+            &mat_start, &mat_bound);
+        if (code < 0)
+        {
+            prc_free(ctx, node->name);
+            node->name = NULL;
+            return code;
+        }
+
+        ptr = mat_start + 1;
+        for (int i = 0; i < 12; i++)
+        {
+            code = pdf_eat_white_space(ctx, &ptr, mat_bound);
+            if (code < 0 || *ptr == ']')
+            {
+                prc_free(ctx, node->name);
+                node->name = NULL;
+                prc_error(ctx, PRC_ERROR_PARSE, "Expected 12 matrix entries in /M\n");
+                return PRC_ERROR_PARSE;
+            }
+            char *endptr = NULL;
+            node->transform[i] = strtod((const char *)ptr, &endptr);
+            if (endptr == (char *)ptr || (uint8_t *)endptr > mat_bound)
+            {
+                prc_free(ctx, node->name);
+                node->name = NULL;
+                prc_error(ctx, PRC_ERROR_PARSE, "Failed to parse matrix entry in /M\n");
+                return PRC_ERROR_PARSE;
+            }
+            ptr = (uint8_t *)endptr;
+        }
+    }
+    return 0;
 }
 
 /* Parse the values %d %d R that are contained with the brackets [ to  ]
    When we call this we should already be sitting on a [ as the next character */
 static int
 pdf_parse_array_prc(prc_context *ctx, uint8_t *boundary,
-                    uint8_t *ptr_in, uint32_t *num_entries, uint32_t **list_obj,
-                    uint32_t **list_gen)
+    uint8_t *ptr_in, uint32_t *num_entries, uint32_t **list_obj,
+    uint32_t **list_gen)
 {
     int code;
     uint8_t *ptr = ptr_in;
@@ -981,6 +1782,389 @@ fail:
     return (code < 0) ? code : PRC_ERROR_PARSE;
 }
 
+/* Parse the view object. */
+static int
+pdf_parse_view_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint32_t obj_num,
+    uint32_t gen_num, uint8_t *ptr_in, uint8_t *boundary, prc_pdf_view_array *view)
+{
+    /* Look for PDF_C2W_NAME, PDF_CO_NAME, PDF_IN_NAME, PDF_XN_NAME before endobj */
+    int code;
+    uint8_t *ptr_temp = ptr_in;
+    uint8_t *str_start;
+    uint8_t found;
+
+    code = pdf_search_for_tag(ctx, ptr_temp, boundary, (uint8_t*) PDF_C2W_NAME, PDF_C2W_NAME_LEN,
+                             (uint8_t *) PDF_ENDOBJ_NAME, PDF_ENDOBJ_NAME_LEN, &found);
+    if (found)
+    {
+        ptr_temp += code;
+        ptr_temp += PDF_C2W_NAME_LEN;
+        /* Get rid of white spaces and read the [ */
+        code = pdf_eat_white_space(ctx, &ptr_temp, boundary);
+        if (code < 0)
+        {
+            return code;
+        }
+        if (strncmp((const char *)ptr_temp, "[", 1) != 0)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Did not read [ in PDF file\n");
+            return PRC_ERROR_PARSE;
+        }
+        ptr_temp++;
+        /* Now read the 12 matrix entries */
+        code = sscanf((const char *)ptr_temp, "%lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf",
+            &view->camera_to_world_matrix[0], &view->camera_to_world_matrix[1],
+            &view->camera_to_world_matrix[2], &view->camera_to_world_matrix[3],
+            &view->camera_to_world_matrix[4], &view->camera_to_world_matrix[5],
+            &view->camera_to_world_matrix[6], &view->camera_to_world_matrix[7],
+            &view->camera_to_world_matrix[8], &view->camera_to_world_matrix[9],
+            &view->camera_to_world_matrix[10], &view->camera_to_world_matrix[11]);
+        if (code != 12)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Did not read matrix in PDF file\n");
+            return PRC_ERROR_PARSE;
+        }
+    }
+    else
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "Did not find C2W in PDF file\n");
+        /* Eat this error -- as it does occur but should not end everything */
+        return 0;
+    }
+    ptr_temp = ptr_in;
+    code = pdf_search_for_tag(ctx, ptr_temp, boundary, (uint8_t *) PDF_CO_NAME, PDF_CO_NAME_LEN,
+                              (uint8_t *) PDF_ENDOBJ_NAME, PDF_ENDOBJ_NAME_LEN, &found);
+    if (found)
+    {
+        /* Read in a single double value */
+        ptr_temp += code;
+        ptr_temp += PDF_CO_NAME_LEN;
+        code = pdf_eat_white_space(ctx, &ptr_temp, boundary);
+        if (code < 0)
+        {
+            return code;
+        }
+        code = sscanf((const char *)ptr_temp, "%lf", &view->center_orbit_z);
+        if (code != 1)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Did not read center orbit in PDF file\n");
+            return PRC_ERROR_PARSE;
+        }
+    }
+    else
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "Did not find CO in PDF file\n");
+        return code;
+    }
+
+    ptr_temp = ptr_in;
+    code = pdf_search_for_tag(ctx, ptr_temp, boundary, (uint8_t *) PDF_XN_NAME, PDF_XN_NAME_LEN,
+                              (uint8_t *) PDF_ENDOBJ_NAME, PDF_ENDOBJ_NAME_LEN, &found);
+    if (found)
+    {
+        ptr_temp += code;
+        ptr_temp += PDF_XN_NAME_LEN;
+        /* Read in a string that is bracketed by parenthesis ( ) */
+        code = pdf_eat_white_space(ctx, &ptr_temp, boundary);
+        if (code < 0)
+        {
+            return code;
+        }
+
+        /* We can have a literal string or a hexadecimal encoded string */
+        if (!(strncmp((const char *)ptr_temp, "(", 1) == 0 ||
+              strncmp((const char *)ptr_temp, "<", 1) == 0))
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Did not read ( or < in PDF file\n");
+            return PRC_ERROR_PARSE;
+        }
+
+        if (strncmp((const char *)ptr_temp, "(", 1) == 0)
+        {
+            ptr_temp++;
+            str_start = ptr_temp;
+
+            code = pdf_parse_text_prc(ctx, 0, str_start, boundary, &view->external_name);
+            if (code < 0)
+            {
+                prc_error(ctx, PRC_ERROR_PARSE, "Did not read externaL name in PDF file\n");
+                return code;
+            }
+        }
+        else
+        {
+            /* String is hex encoded */
+            ptr_temp++;
+            str_start = ptr_temp;
+
+            code = prc_pdf_get_hexstring(ctx, pdf_state->decrypt_params, obj_num, gen_num,
+                                         str_start, boundary, &view->external_name);
+            if (code < 0)
+            {
+                prc_error(ctx, PRC_ERROR_PARSE, "Did not read externaL name in PDF file\n");
+                return code;
+            }
+        }
+    }
+    else
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "Did not find XN in PDF file\n");
+        return code;
+    }
+
+    /* Lets look for some optional content.  First the Background */
+    ptr_temp = ptr_in;
+    code = pdf_search_for_tag(ctx, ptr_temp, boundary, (uint8_t *)PDF_BG_NAME, PDF_BG_NAME_LEN,
+        (uint8_t *)PDF_ENDOBJ_NAME, PDF_ENDOBJ_NAME_LEN, &found);
+    if (found)
+    {
+        ptr_temp += code + PDF_BG_NAME_LEN;
+        code = pdf_parse_background_color_dict(ctx, pdf_state, ptr_temp, boundary,
+                                               view->background_color);
+        if (code < 0)
+        {
+            view->has_background_color = 0;
+        }
+        else
+        {
+            view->has_background_color = 1;
+        }
+    }
+    else
+    {
+        view->has_background_color = 0;
+    }
+
+    /* Now the lighting scheme */
+    ptr_temp = ptr_in;
+    code = pdf_search_for_tag(ctx, ptr_temp, boundary, (uint8_t *)PDF_LS_NAME, PDF_LS_NAME_LEN,
+        (uint8_t *)PDF_ENDOBJ_NAME, PDF_ENDOBJ_NAME_LEN, &found);
+    if (found)
+    {
+        ptr_temp += code + PDF_LS_NAME_LEN;
+        code = pdf_parse_lighting_scheme_dict(ctx, pdf_state, ptr_temp, boundary,
+            &view->lighting);
+        if (code < 0)
+        {
+            view->has_lighting = 0;
+        }
+        else
+        {
+            view->has_lighting = 1;
+        }
+    }
+    else
+    {
+        view->has_lighting = 0;
+    }
+
+    /* Now any Projection */
+    ptr_temp = ptr_in;
+    code = pdf_search_for_tag(ctx, ptr_temp, boundary, (uint8_t *)PDF_P_NAME, PDF_P_NAME_LEN,
+        (uint8_t *)PDF_ENDOBJ_NAME, PDF_ENDOBJ_NAME_LEN, &found);
+    if (found)
+    {
+        ptr_temp += code + PDF_P_NAME_LEN;
+        code = pdf_parse_projection_dict(ctx, pdf_state, ptr_temp, boundary,
+            &view->projection);
+        if (code < 0)
+        {
+            view->has_projection = 0;
+        }
+        else
+        {
+            view->has_projection = 1;
+        }
+    }
+    else
+    {
+        view->has_projection = 0;
+    }
+
+    /* Any rendering mode */
+    ptr_temp = ptr_in;
+    code = pdf_search_for_tag(ctx, ptr_temp, boundary, (uint8_t *)PDF_RM_NAME, PDF_RM_NAME_LEN,
+        (uint8_t *)PDF_ENDOBJ_NAME, PDF_ENDOBJ_NAME_LEN, &found);
+    if (found)
+    {
+        ptr_temp += code + PDF_RM_NAME_LEN;
+        code = pdf_parse_render_mode_dict(ctx, pdf_state, ptr_temp, boundary,
+            &view->render_mode);
+        if (code < 0)
+        {
+            view->has_render_mode = 0;
+        }
+        else
+        {
+            view->has_render_mode = 1;
+        }
+    }
+    else
+    {
+        view->has_render_mode = 0;
+    }
+
+    /* Cross sections */
+    view->num_cross_sections = 0;
+    ptr_temp = ptr_in;
+    code = pdf_search_for_tag(ctx, ptr_temp, boundary, (uint8_t *)PDF_SA_NAME, PDF_SA_NAME_LEN,
+        (uint8_t *)PDF_ENDOBJ_NAME, PDF_ENDOBJ_NAME_LEN, &found);
+    if (found)
+    {
+        uint32_t *cross_obj_num = NULL;
+        uint32_t *cross_gen_num = NULL;
+        uint32_t num_cross_sections = 0;
+        uint32_t size_out = 0;
+        uint8_t is_object_stream_item = 0;
+
+        ptr_temp += code + PDF_SA_NAME_LEN;
+
+        code = pdf_parse_array_prc(ctx, boundary, ptr_temp, &num_cross_sections,
+            &cross_obj_num, &cross_gen_num);
+        view->num_cross_sections = num_cross_sections;
+        if (code == 0 && num_cross_sections > 0)
+        {
+            view->cross_sections = (prc_pdf_cross_section *)prc_calloc(ctx, num_cross_sections,
+                sizeof(prc_pdf_cross_section));
+            if (view->cross_sections == NULL)
+            {
+                prc_error(ctx, PRC_ERROR_MEMORY, "Did not allocate cross sections\n");
+                prc_free(ctx, cross_obj_num);
+                prc_free(ctx, cross_gen_num);
+                return PRC_ERROR_MEMORY;
+            }
+            for (uint32_t i = 0; i < num_cross_sections; i++)
+            {
+                /* Search for that object using the xref table */
+                ptr_temp = prc_pdf_get_ptr_to_obj(ctx, pdf_state,
+                    cross_obj_num[i], &size_out, &is_object_stream_item);
+                if (ptr_temp == NULL)
+                {
+                    /* Fallback for direct objects missing from xref index state. */
+                    code = pdf_get_ptr_to_obj(ctx, cross_obj_num[i], pdf_state->pdf_buff_in,
+                        pdf_state->pdf_buff_in + pdf_state->size_in, &ptr_temp);
+                    if (code < 0 || ptr_temp == NULL)
+                    {
+                        prc_error(ctx, PRC_ERROR_PARSE, "Did not find object in PDF file\n");
+                        prc_free(ctx, cross_obj_num);
+                        prc_free(ctx, cross_gen_num);
+                        prc_free(ctx, view->cross_sections);
+                        return PRC_ERROR_PARSE;
+                    }
+                    is_object_stream_item = 0;
+                    size_out = pdf_state->size_in - (uint32_t)(ptr_temp - pdf_state->pdf_buff_in);
+                }
+
+                /* And now parse the cross section information */
+                code = pdf_parse_cross_section_dict(ctx, pdf_state, ptr_temp,
+                    ptr_temp + size_out, &view->cross_sections[i]);
+                if (code < 0)
+                {
+                    prc_error(ctx, PRC_ERROR_PARSE, "Did not parse cross section in PDF file\n");
+                    prc_free(ctx, cross_obj_num);
+                    prc_free(ctx, cross_gen_num);
+                    prc_free(ctx, view->cross_sections);
+                    return PRC_ERROR_PARSE;
+                }
+            }
+            prc_free(ctx, cross_obj_num);
+            prc_free(ctx, cross_gen_num);
+        }
+    }
+
+    view->node_array_return = 0;
+    /* This is a boolean we need to look for */
+    ptr_temp = ptr_in;
+    code = pdf_search_for_tag(ctx, ptr_temp, boundary, (uint8_t *)PDF_NR_NAME, PDF_NR_NAME_LEN,
+        (uint8_t *)PDF_ENDOBJ_NAME, PDF_ENDOBJ_NAME_LEN, &found);
+    if (found)
+    {
+        ptr_temp += code + PDF_NR_NAME_LEN;
+        code = pdf_eat_white_space(ctx, &ptr_temp, boundary);
+        if (code < 0)
+        {
+            return code;
+        }
+        if (strncmp((const char *)ptr_temp, "true", 4) == 0)
+        {
+            view->node_array_return = 1;
+        }
+    }
+
+    /* Node array */
+    view->node_array_size = 0;
+    ptr_temp = ptr_in;
+    code = pdf_search_for_tag(ctx, ptr_temp, boundary, (uint8_t *)PDF_NA_NAME, PDF_NA_NAME_LEN,
+        (uint8_t *)PDF_ENDOBJ_NAME, PDF_ENDOBJ_NAME_LEN, &found);
+    if (found)
+    {
+        uint32_t *na_obj_num = NULL;
+        uint32_t *na_gen_num = NULL;
+        uint32_t num_na_entries = 0;
+        uint32_t size_out = 0;
+        uint8_t is_object_stream_item = 0;
+
+        ptr_temp += code + PDF_SA_NAME_LEN;
+
+        code = pdf_parse_array_prc(ctx, boundary, ptr_temp, &num_na_entries,
+            &na_obj_num, &na_gen_num);
+        view->node_array_size = num_na_entries;
+        if (code == 0 && num_na_entries > 0)
+        {
+            view->node_array = (prc_pdf_node_array *)prc_calloc(ctx, num_na_entries,
+                sizeof(prc_pdf_node_array));
+            if (view->node_array == NULL)
+            {
+                prc_error(ctx, PRC_ERROR_MEMORY, "Did not allocate node array\n");
+                prc_free(ctx, na_obj_num);
+                prc_free(ctx, na_gen_num);
+                return PRC_ERROR_MEMORY;
+            }
+            for (uint32_t i = 0; i < num_na_entries; i++)
+            {
+                /* Search for that object using the xref table */
+                ptr_temp = prc_pdf_get_ptr_to_obj(ctx, pdf_state,
+                    na_obj_num[i], &size_out, &is_object_stream_item);
+                if (ptr_temp == NULL)
+                {
+                    /* Fallback for direct objects missing from xref index state. */
+                    code = pdf_get_ptr_to_obj(ctx, na_obj_num[i], pdf_state->pdf_buff_in,
+                        pdf_state->pdf_buff_in + pdf_state->size_in, &ptr_temp);
+                    if (code < 0 || ptr_temp == NULL)
+                    {
+                        prc_error(ctx, PRC_ERROR_PARSE, "Did not find object in PDF file\n");
+                        prc_free(ctx, na_obj_num);
+                        prc_free(ctx, na_gen_num);
+                        prc_free(ctx, view->node_array);
+                        return PRC_ERROR_PARSE;
+                    }
+                    is_object_stream_item = 0;
+                    size_out = pdf_state->size_in - (uint32_t)(ptr_temp - pdf_state->pdf_buff_in);
+                }
+
+                /* And now parse the node array information */
+                code = pdf_parse_single_node_dict(ctx, pdf_state, na_obj_num[i],
+                    na_gen_num[i], ptr_temp, ptr_temp + size_out, &view->node_array[i]);
+                if (code < 0)
+                {
+                    prc_error(ctx, PRC_ERROR_PARSE, "Did not parse node array in PDF file\n");
+                    prc_free(ctx, na_obj_num);
+                    prc_free(ctx, na_gen_num);
+                    prc_free(ctx, view->node_array);
+                    return PRC_ERROR_PARSE;
+                }
+            }
+            prc_free(ctx, na_obj_num);
+            prc_free(ctx, na_gen_num);
+        }
+    }
+
+    /* 1, not 0: a view with no C2W returns 0 above, and the caller skips any
+       view that returns 0 or less. Returning 0 here as well made it drop every
+       good view too. */
+    return 1;
+}
+
 /* Working from the object where the 3D stream is defined get the dictionary
    that has the views. Those entries could be all there or we could be
    referencing another object that has the entries. Use the xref object to
@@ -992,10 +2176,8 @@ fail:
    the compressed PRC bytes of files whose dictionary has none, and refused
    the file when what followed was not an object reference. */
 static int
-pdf_get_view_array_prc(prc_context *ctx, prc_pdf_decrypt_params *decrypt_params,
-    prc_pdf_head_xref *head_xref, prc_pdf_uncompressed_object_stream_list *stream_list,
-    uint8_t *pdf_buff_in, uint32_t size_in, uint8_t *ptr, const uint8_t *dict_end,
-    uint32_t *num_views, prc_pdf_view_array **views)
+pdf_get_view_array_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr,
+    const uint8_t *dict_end, uint32_t *num_views, prc_pdf_view_array **views)
 {
     int code;
     uint32_t object_ref_num = 0;
@@ -1011,6 +2193,11 @@ pdf_get_view_array_prc(prc_context *ctx, prc_pdf_decrypt_params *decrypt_params,
     uint32_t size_out;
     uint32_t offset;
     uint8_t is_object_stream_item = 0;
+    prc_pdf_decrypt_params *decrypt_params = pdf_state->decrypt_params;
+    prc_pdf_head_xref *head_xref = pdf_state->head_xref;
+    prc_pdf_uncompressed_object_stream_list *stream_list = pdf_state->stream_list;
+    uint8_t *pdf_buff_in = pdf_state->pdf_buff_in;
+    uint32_t size_in = pdf_state->size_in;
     uint8_t *array_boundary = pdf_buff_in + size_in;
 
     *num_views = 0;
@@ -1045,23 +2232,6 @@ pdf_get_view_array_prc(prc_context *ctx, prc_pdf_decrypt_params *decrypt_params,
                     return PRC_ERROR_PARSE;
                 }
                 found_ref = 1;
-                /* Go to that location */
-#if 0
-                uint8_t *ptr_temp;
-                code = pdf_get_ptr_to_obj(ctx, object_ref_num, pdf_buff_in,
-                    pdf_buff_in + size_in, &ptr_temp);
-                if (code < 0)
-                {
-                    prc_error(ctx, PRC_ERROR_PARSE, "Did not read object in PDF file\n");
-                    return code;
-                }
-                ptr = ptr_temp;
-                if (*ptr == '[')
-                {
-                    /* We have a dictionary */
-                    found_dict = 1;
-                }
-#endif
             }
             break;
         }
@@ -1079,8 +2249,7 @@ pdf_get_view_array_prc(prc_context *ctx, prc_pdf_decrypt_params *decrypt_params,
             return PRC_ERROR_PARSE;
         }
         /* Search through the xref table for the object reference */
-        ptr_temp = prc_pdf_get_ptr_to_obj(ctx, pdf_buff_in, size_in,
-            head_xref, stream_list, object_ref_num, &size_out,
+        ptr_temp = prc_pdf_get_ptr_to_obj(ctx, pdf_state, object_ref_num, &size_out,
             &is_object_stream_item);
 
         if (ptr_temp == NULL)
@@ -1162,9 +2331,8 @@ pdf_get_view_array_prc(prc_context *ctx, prc_pdf_decrypt_params *decrypt_params,
                 memset(&cam_views[k], 0, sizeof(cam_views[k]));
 
                 /* Search for that object using the xref table */
-                ptr_temp = prc_pdf_get_ptr_to_obj(ctx, pdf_buff_in, size_in,
-                    head_xref, stream_list, dict_obj_num[k], &size_out,
-                    &is_object_stream_item);
+                ptr_temp = prc_pdf_get_ptr_to_obj(ctx, pdf_state,
+                    dict_obj_num[k], &size_out, &is_object_stream_item);
                 if (ptr_temp == NULL)
                 {
                     /* Fallback for direct objects missing from xref index state. */
@@ -1182,9 +2350,11 @@ pdf_get_view_array_prc(prc_context *ctx, prc_pdf_decrypt_params *decrypt_params,
                     size_out = size_in - (uint32_t)(ptr_temp - pdf_buff_in);
                 }
 
-                /* And now parse the camera view object */
-                code = pdf_parse_view_prc(ctx, decrypt_params, dict_obj_num[k],
-                                          dict_gen_num[k], ptr_temp,
+                /* And now parse the camera view object, including information
+                   that will let us find references in the file for the various
+                   parameters */
+                code = pdf_parse_view_prc(ctx, pdf_state,
+                                          dict_obj_num[k], dict_gen_num[k], ptr_temp,
                                           ptr_temp + size_out, &cam_views[k]);
                 if (code < 0 || code == 0)
                 {
@@ -1321,6 +2491,8 @@ pdf_try_extract_from_embedded_pdfs(prc_context *ctx, uint8_t *pdf_buff_in,
         uint32_t embedded_obj_num = 0;
         uint32_t embedded_gen_num = 0;
         uint8_t is_object_stream_item = 0;
+        prc_pdf_state pdf_state;
+
         int code;
 
         if (tried_candidates >= max_candidates)
@@ -1342,8 +2514,13 @@ pdf_try_extract_from_embedded_pdfs(prc_context *ctx, uint8_t *pdf_buff_in,
             continue;
         }
 
-        filespec_ptr = prc_pdf_get_ptr_to_obj(ctx, pdf_buff_in, size_in, head_xref,
-            stream_list, head_xref->xref_objects[j].object_number,
+        pdf_state.decrypt_params = decrypt_params;
+        pdf_state.head_xref = head_xref;
+        pdf_state.stream_list = stream_list;
+        pdf_state.pdf_buff_in = pdf_buff_in;
+        pdf_state.size_in = size_in;
+        filespec_ptr = prc_pdf_get_ptr_to_obj(ctx, &pdf_state,
+            head_xref->xref_objects[j].object_number,
             &filespec_size, &is_object_stream_item);
         if (filespec_ptr == NULL)
         {
@@ -1378,10 +2555,15 @@ pdf_try_extract_from_embedded_pdfs(prc_context *ctx, uint8_t *pdf_buff_in,
             uint32_t stream_gen_num;
             uint8_t *decoded_stream = NULL;
             uint32_t decoded_size = 0;
+            prc_pdf_state pdf_state;
 
-            embedded_ptr = prc_pdf_get_ptr_to_obj(ctx, pdf_buff_in, size_in,
-                head_xref, stream_list, embedded_obj_num, &embedded_size,
-                &embedded_is_stream_item);
+            pdf_state.decrypt_params = decrypt_params;
+            pdf_state.head_xref = head_xref;
+            pdf_state.stream_list = stream_list;
+            pdf_state.pdf_buff_in = pdf_buff_in;
+            pdf_state.size_in = size_in;
+            embedded_ptr = prc_pdf_get_ptr_to_obj(ctx, &pdf_state, embedded_obj_num,
+                &embedded_size, &embedded_is_stream_item);
             if (embedded_ptr == NULL)
             {
                 continue;
@@ -1661,6 +2843,8 @@ prc_pdf_name_tree_find_prc(prc_context *ctx, uint8_t *ptr_in, uint8_t *ptr_end,
             uint32_t filespec_size = 0;
             uint8_t is_object_stream_item = 0;
             int has_prc_extension;
+            prc_pdf_state pdf_state;
+
             /* Find the end of the string */
             while (str_end < ptr_end && *str_end != ')')
             {
@@ -1684,9 +2868,13 @@ prc_pdf_name_tree_find_prc(prc_context *ctx, uint8_t *ptr_in, uint8_t *ptr_end,
                     first_gen_num = filespec_gen_num;
                 }
 
-                ptr_filespec = prc_pdf_get_ptr_to_obj(ctx, file_start, file_size,
-                    head_xref, stream_list, filespec_obj_num, &filespec_size,
-                    &is_object_stream_item);
+                pdf_state.decrypt_params = NULL;
+                pdf_state.head_xref = head_xref;
+                pdf_state.stream_list = stream_list;
+                pdf_state.pdf_buff_in = file_start;
+                pdf_state.size_in = file_size;
+                ptr_filespec = prc_pdf_get_ptr_to_obj(ctx, &pdf_state,
+                    filespec_obj_num, &filespec_size, &is_object_stream_item);
                 if (ptr_filespec != NULL)
                 {
                     code = prc_pdf_dict_get_type(ctx, ptr_filespec,
@@ -1764,6 +2952,7 @@ pdf_object_is_rich_media(prc_context *ctx, prc_pdf_decrypt_params *decrypt_param
     uint32_t prc_file_spec_gen_num;
     uint32_t prc_file_obj_num;
     uint32_t prc_file_gen_num;
+    prc_pdf_state pdf_state;
 
     *prc_offset = 0;
     *rich_media_view_obj_num = 0;
@@ -1859,8 +3048,13 @@ pdf_object_is_rich_media(prc_context *ctx, prc_pdf_decrypt_params *decrypt_param
 
     /* Get the dictionary at the rich media content. That should have a list
        of embedded file names, one of which could be a prc file */
-    ptr_rich_media_assets = prc_pdf_get_ptr_to_obj(ctx, file_start, file_size,
-        head_xref, stream_list, object_num_media, &size_out, &is_object_stream_item);
+    pdf_state.decrypt_params = decrypt_params;
+    pdf_state.head_xref = head_xref;
+    pdf_state.stream_list = stream_list;
+    pdf_state.pdf_buff_in = pdf_buff_in;
+    pdf_state.size_in = size_in;
+    ptr_rich_media_assets = prc_pdf_get_ptr_to_obj(ctx, &pdf_state, object_num_media,
+                                            &size_out, &is_object_stream_item);
     if (ptr_rich_media_assets == NULL)
     {
         prc_error(ctx, PRC_ERROR_PARSE, "Did not find rich media assets object in PDF file\n");
@@ -1891,8 +3085,7 @@ pdf_object_is_rich_media(prc_context *ctx, prc_pdf_decrypt_params *decrypt_param
     }
 
     /* Get us the pointer to prc_file_spec_obj_num */
-    ptr = prc_pdf_get_ptr_to_obj(ctx, file_start, file_size,
-        head_xref, stream_list, prc_file_spec_obj_num, &size_out,
+    ptr = prc_pdf_get_ptr_to_obj(ctx, &pdf_state, prc_file_spec_obj_num, &size_out,
         &is_object_stream_item);
     if (ptr == NULL)
     {
@@ -1918,8 +3111,7 @@ pdf_object_is_rich_media(prc_context *ctx, prc_pdf_decrypt_params *decrypt_param
     }
 
     /* Finally we are at the actually PRC stream data. */
-    ptr = prc_pdf_get_ptr_to_obj(ctx, file_start, file_size,
-        head_xref, stream_list, prc_file_obj_num, &size_out,
+    ptr = prc_pdf_get_ptr_to_obj(ctx, &pdf_state, prc_file_obj_num, &size_out,
         &is_object_stream_item);
     if (ptr == NULL)
     {
@@ -1931,8 +3123,7 @@ pdf_object_is_rich_media(prc_context *ctx, prc_pdf_decrypt_params *decrypt_param
 
     if (has_settings)
     {
-        ptr_rich_media_settings = prc_pdf_get_ptr_to_obj(ctx, file_start, file_size,
-            head_xref, stream_list, object_num_media_settings, &size_out, &is_object_stream_item);
+        ptr_rich_media_settings = prc_pdf_get_ptr_to_obj(ctx, &pdf_state, object_num_media_settings, &size_out, &is_object_stream_item);
         if (ptr_rich_media_settings == NULL)
         {
             prc_error(ctx, PRC_ERROR_PARSE, "Did not find rich media settings object in PDF file\n");
@@ -2145,58 +3336,6 @@ pdf_get_tag_value_int(prc_context *ctx, uint8_t *ptr, uint8_t *boundary,
         }
         ptr++;
     }
-    return 0;
-}
-
-static int
-pdf_get_view(prc_context *ctx, prc_pdf_3dview *view, uint32_t view_ref_num,
-    uint32_t view_gen_num, uint8_t *pdf_buff_in, prc_pdf_xref *xref_table,
-    uint32_t num_xref_objects, uint8_t *boundary)
-{
-    uint32_t k;
-    uint32_t byte_offset;
-    uint8_t found;
-    uint32_t code;
-
-    if (xref_table == NULL)
-    {
-        /* Brute force search */
-
-    }
-    else
-    {
-        /* Search through the xref table for the ref and gen number */
-        byte_offset = 0;
-        for (k = 0; k < num_xref_objects; k++)
-        {
-            if (xref_table[k].object_number == view_ref_num &&
-                xref_table[k].generation_number == view_gen_num)
-            {
-                byte_offset = xref_table[k].byte_offset;
-                break;
-            }
-        }
-
-        if (byte_offset == 0)
-        {
-            prc_error(ctx, PRC_ERROR_PARSE, "Did not find view in PDF file\n");
-            return PRC_ERROR_PARSE;
-        }
-
-        /* Make sure the Type is a 3DView */
-        code = pdf_search_for_tag(ctx, pdf_buff_in + byte_offset, boundary,
-            (uint8_t *) PDF_3DVIEW_NAME, PDF_3DVIEW_NAME_LEN, (uint8_t *) PDF_ENDOBJ_NAME,
-            PDF_ENDOBJ_NAME_LEN, &found);
-        if (!found)
-        {
-            prc_error(ctx, PRC_ERROR_PARSE, "Did not find 3DView in PDF file\n");
-            return PRC_ERROR_PARSE;
-        }
-
-        /* Now get the view data TODO CONTINUE HERE WITH PDF PARSING */
-
-    }
-
     return 0;
 }
 
@@ -2755,6 +3894,7 @@ pdf_extract_prc_internal(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_i
     uint32_t *xref_offsets = NULL;
     uint32_t xref_stm_offset = 0;
     uint8_t xref_stm_already_listed = 0;
+    prc_pdf_state pdf_state = { 0 };
 
     /* Get to the startxref line */
     ptr = pdf_buff_in + size_in - 1;
@@ -3100,11 +4240,16 @@ pdf_extract_prc_internal(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_i
         }
     }
 
+    pdf_state.decrypt_params = &decrypt_params;
+    pdf_state.head_xref = &head_xref;
+    pdf_state.stream_list = &stream_list;
+    pdf_state.pdf_buff_in = pdf_buff_in;
+    pdf_state.size_in = size_in;
+
     if (is_richmedia && rich_media_view_obj_num != 0)
     {
         /* First set ptr to rich_media_view_obj_num */
-        ptr = prc_pdf_get_ptr_to_obj(ctx, pdf_buff_in, size_in,
-            &head_xref, &stream_list, rich_media_view_obj_num,
+        ptr = prc_pdf_get_ptr_to_obj(ctx, &pdf_state, rich_media_view_obj_num,
             &stream_length, &is_object_stream_item);
 
         if (ptr != NULL)
@@ -3120,7 +4265,7 @@ pdf_extract_prc_internal(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_i
             }
 
             /* And now parse the camera view object */
-            code = pdf_parse_view_prc(ctx, &decrypt_params, rich_media_view_obj_num,
+            code = pdf_parse_view_prc(ctx, &pdf_state, rich_media_view_obj_num,
                 rich_media_view_gen_num, ptr, pdf_buff_in + size_in, &cam_views[0]);
             if (code < 0)
             {
@@ -3135,9 +4280,8 @@ pdf_extract_prc_internal(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_i
         /* This ptr is at the main 3D data or the View data of the Richmedia.
            Lets see if we can get any of the view information. The stream's
            data begins at ptr_stream, which ends its dictionary. */
-        code = pdf_get_view_array_prc(ctx, &decrypt_params, &head_xref,
-                                      &stream_list, pdf_buff_in, size_in, ptr,
-                                      ptr_stream, number_views, &cam_views);
+        code = pdf_get_view_array_prc(ctx, &pdf_state, ptr, ptr_stream,
+                                      number_views, &cam_views);
         if (code < 0)
         {
             prc_error(ctx, code, "Did not get view array\n");

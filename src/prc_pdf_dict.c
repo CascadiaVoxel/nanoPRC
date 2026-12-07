@@ -84,6 +84,29 @@ prc_pdf_dict_skip_dict(prc_context *ctx, uint8_t **ptr,
     return 0;
 }
 
+
+/* Given dict_start pointing at "<<", finds the byte immediately after the
+   matching ">>". */
+int
+pdf_find_dict_end(uint8_t *dict_start, uint8_t *bound, uint8_t **dict_end)
+{
+    uint8_t *p = dict_start + 2;
+    int depth = 1;
+
+    while (p + 1 < bound && depth > 0)
+    {
+        if (p[0] == '<' && p[1] == '<') { depth++; p += 2; }
+        else if (p[0] == '>' && p[1] == '>') { depth--; p += 2; }
+        else { p++; }
+    }
+    if (depth != 0)
+    {
+        return PRC_ERROR_PARSE;
+    }
+    *dict_end = p;
+    return 0;
+}
+
 int
 prc_pdf_dict_get_boolean(prc_context *ctx, uint8_t *input_buffer, uint8_t *buffer_end,
                         const char *key, uint8_t *value, uint8_t default_value)

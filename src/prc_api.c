@@ -1237,7 +1237,7 @@ prc_api_get_view(prc_context *ctx, prc_api_data data, uint32_t view_index, char 
         return PRC_API_INDEX;
     }
     *name = data_in->views[view_index].external_name;
-    *matrix = data_in->views[view_index].matrix;
+    *matrix = data_in->views[view_index].camera_to_world_matrix;
     *center_orbit_z = data_in->views[view_index].center_orbit_z;
     return 0;
 }

@@ -401,3 +401,8 @@ add_executable(test_fringe_weld tests/unit/test_fringe_weld.c)
 target_link_libraries(test_fringe_weld prc_static)
 target_include_directories(test_fringe_weld PRIVATE tests)
 add_test(NAME test_fringe_weld COMMAND test_fringe_weld)
+
+add_executable(test_periodic_seam_sag tests/unit/test_periodic_seam_sag.c)
+target_link_libraries(test_periodic_seam_sag prc_static)
+target_include_directories(test_periodic_seam_sag PRIVATE tests)
+add_test(NAME test_periodic_seam_sag COMMAND test_periodic_seam_sag)

@@ -127,6 +127,8 @@ public:
         _shader.setBool(uVertexMaterial, hasMaterial);
     }
 
+    inline void setHighlight(bool highlighted) { _shader.setFloat(uHighlight, highlighted ? 1.0f : 0.0f); }
+
     inline void setLightSpaceMatrix(const Matrix4 &lightSpaceMatrix) { _shader.setMatrix4(uLightSpaceMatrix, lightSpaceMatrix); }
     inline void setShadowMap(GLuint shadowMap) { _shader.setInt(uShadowMap, shadowMap); }
     inline void setEnableShadows(bool enableShadows) { _shader.setBool(uEnableShadows, enableShadows); }
@@ -180,6 +182,7 @@ private:
 
     int uIsLine;
     int uVertexMaterial;
+    int uHighlight;
 
     int uLightSpaceMatrix;
     int uShadowMap;

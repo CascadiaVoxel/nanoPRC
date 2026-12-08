@@ -117,6 +117,14 @@ public:
     const char *attributesTitle() const { return _attributesTitle.empty() ? nullptr : _attributesTitle.c_str(); }
     bool hasAttributes() const { return !_attributes.empty(); }
 
+    /* The tessellation this product draws (the PRC file's own index), or -1 */
+    constexpr void setTessIndex(int32_t tess_index) { _tessIndex = tess_index; }
+    constexpr int32_t tessIndex() const { return _tessIndex; }
+    /* Drawn tinted, as the part the user has clicked */
+    constexpr void setHighlighted(bool highlighted) { _highlighted = highlighted; }
+    constexpr bool highlighted() const { return _highlighted; }
+    constexpr bool hasTransparency() const { return _hasTransparency; }
+
     constexpr void setModel(const Matrix4 &m)
     {
         _model = m;
@@ -184,6 +192,8 @@ private:
     std::vector<AttributeBase> _attributeBases;
     std::vector<AttributeRow> _attributes;
 
+    int32_t _tessIndex;
+    bool _highlighted;
     bool _hasTransparency;  // Flag indicating if this product has transparent geometry
     bool _isText;           // Markup text: drawn last, in front of everything, by renderText
 

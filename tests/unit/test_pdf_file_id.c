@@ -163,15 +163,16 @@ test_example_view_returned(prc_context *ctx)
     char *name = NULL;
     double *m = NULL;
     double z = 0.0;
+    prc_api_view view;
 
     printf("  sub-case: the 3D view in examples/cube.pdf is returned\n");
     data = prc_api_open_contents(ctx, PRC_TEST_EXAMPLES_DIR "/cube.pdf");
     PRC_ASSERT_NOT_NULL(data);
     PRC_ASSERT_EQ(prc_api_get_number_of_view(ctx, data), 1);
-    PRC_ASSERT_EQ(prc_api_get_view(ctx, data, 0, &name, &m, &z), 0);
-    PRC_ASSERT_NOT_NULL(name);
-    PRC_ASSERT(strcmp(name, "Default") == 0);
-    PRC_ASSERT_NOT_NULL(m);
+    PRC_ASSERT_EQ(prc_api_get_view(ctx, data, 0, &view), 0);
+    PRC_ASSERT_NOT_NULL(view.external_name);
+    PRC_ASSERT(strcmp(view.external_name, "Default") == 0);
+    PRC_ASSERT_NOT_NULL(view.camera_to_world_matrix);
     prc_api_release_data(ctx, data, NULL, 0, NULL, 0, NULL, 0, NULL);
 }
 
@@ -191,6 +192,7 @@ test_utf16_view_name(prc_context *ctx)
     prc_api_write_node leaf, root, *kids[1];
     prc_pdf_view_spec view;
     prc_pdf_write_options opts;
+    prc_api_view api_view;
     uint8_t *buf = NULL;
     size_t size = 0;
     prc_api_data data;
@@ -237,10 +239,10 @@ test_utf16_view_name(prc_context *ctx)
     data = prc_api_open_contents(ctx, "test_view_name.pdf");
     PRC_ASSERT_NOT_NULL(data);
     PRC_ASSERT(prc_api_get_number_of_view(ctx, data) >= 1);
-    PRC_ASSERT_EQ(prc_api_get_view(ctx, data, 0, &name, &m, &z), 0);
-    PRC_ASSERT_NOT_NULL(name);
-    PRC_ASSERT_EQ(strlen(name), 3);
-    PRC_ASSERT(name[0] == 0x1F && name[1] == 0x30 && name[2] == 0x42);
+    PRC_ASSERT_EQ(prc_api_get_view(ctx, data, 0, &api_view), 0);
+    PRC_ASSERT_NOT_NULL(api_view.external_name);
+    PRC_ASSERT_EQ(strlen(api_view.external_name), 3);
+    PRC_ASSERT(api_view.external_name[0] == 0x1F && api_view.external_name[1] == 0x30 && api_view.external_name[2] == 0x42);
     prc_api_release_data(ctx, data, NULL, 0, NULL, 0, NULL, 0, NULL);
     remove("test_view_name.pdf");
 }

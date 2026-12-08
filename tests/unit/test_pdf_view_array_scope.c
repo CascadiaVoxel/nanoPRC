@@ -133,6 +133,7 @@ static void
 run_case(prc_context *ctx, const uint8_t *prc, size_t prc_size, int with_view)
 {
     prc_api_data data;
+    prc_api_view view;
 
     printf("  sub-case: %s\n", with_view ? "/VA in the dictionary and in the stream"
                                          : "/VA in the stream only");
@@ -148,9 +149,9 @@ run_case(prc_context *ctx, const uint8_t *prc, size_t prc_size, int with_view)
         double co = 0.0;
 
         PRC_ASSERT_EQ(prc_api_get_number_of_view(ctx, data), 1);
-        PRC_ASSERT_EQ(prc_api_get_view(ctx, data, 0, &name, &m, &co), 0);
-        PRC_ASSERT_NOT_NULL(name);
-        PRC_ASSERT(strcmp(name, "Front") == 0);
+        PRC_ASSERT_EQ(prc_api_get_view(ctx, data, 0, &view), 0);
+        PRC_ASSERT_NOT_NULL(view.external_name);
+        PRC_ASSERT(strcmp(view.external_name, "Front") == 0);
     }
     else
     {

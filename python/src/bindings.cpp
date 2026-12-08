@@ -876,28 +876,25 @@ public:
     }
 
     View get_view(uint32_t view_index) const {
-        char* name = nullptr;
-        double* matrix = nullptr;
-        double camera_z = 0.0;
-        int result = prc_api_get_view(owner_->raw(), data_, view_index, &name, &matrix, &camera_z);
+        prc_api_view view_data{};
+        int result = prc_api_get_view(owner_->raw(), data_, view_index, &view_data);
         if (result != 0) {
             throw std::runtime_error("prc_api_get_view failed");
         }
 
         // The library returns the 3DView /C2W: 12 doubles, four columns of
         // three. Lay them out as a column-major 4x4 with (0, 0, 0, 1) as the
-        // bottom row, as the viewer does. Copying 16 read past the matrix.
+        // bottom row, as the viewer does.
         std::array<double, 16> matrix_array{};
-        if (matrix) {
-            for (int c = 0; c < 4; ++c) {
-                for (int r = 0; r < 3; ++r) {
-                    matrix_array[c * 4 + r] = matrix[c * 3 + r];
-                }
+        for (int c = 0; c < 4; ++c) {
+            for (int r = 0; r < 3; ++r) {
+                matrix_array[c * 4 + r] = view_data.camera_to_world_matrix[c * 3 + r];
             }
-            matrix_array[15] = 1.0;
         }
+        matrix_array[15] = 1.0;
 
-        return View(name ? std::string(name) : std::string(), matrix_array, camera_z);
+        return View(view_data.external_name ? std::string(view_data.external_name) : std::string(),
+                    matrix_array, view_data.center_orbit_z);
     }
 
     py::tuple prepare_model_tree() {

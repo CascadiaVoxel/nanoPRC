@@ -472,6 +472,10 @@ typedef struct prc_api_entity_ref_s
     uint8_t behavior_bit_field1;
     uint8_t behavior_bit_field2;
     uint32_t file_index;
+    /** The entity reference's local coordinate system, an index into the
+        coordinate systems of file structure file_index, biased by 1; 0 for
+        none. prc_api_get_item_placement applies it. */
+    uint32_t biased_local_coordinate_index;
 } prc_api_entity_ref;
 
 typedef struct prc_api_attribute_entry_s prc_api_attribute_entry;
@@ -836,6 +840,29 @@ PRC_EXPORT void prc_api_update_transform(prc_context *ctx, prc_api_transform *co
  */
 PRC_EXPORT int prc_api_get_local_coordinate_system(prc_context *ctx, prc_api_data data, uint32_t file_index,
     uint32_t biased_index, prc_api_transform *transform);
+
+/**
+ * @brief The whole placement of a part or representation item within its parent's frame.
+ *
+ * The item's geometry is given in the frame of its own local coordinate
+ * system (biased_local_coordinate_index), which is placed within the frame
+ * of the entity reference that refers to the item, when that reference has
+ * a local coordinate system of its own (entity_ref.biased_local_coordinate_index).
+ * The matrix is the two composed: a point in the item's frame is taken by
+ * the item's own system first, then by the entity reference's. Either may
+ * be absent; with neither, the transform is the identity. The product's
+ * world transform applies after it. The vertices nanoPRC returns are not
+ * transformed by it.
+ *
+ * @param ctx Active API context.
+ * @param data Data handle.
+ * @param item The part or representation item.
+ * @param transform Receives the matrix, column-major as prc_api_product::location.
+ * @return 0 on success; PRC_API_ERROR_PARAMETER when a coordinate system the
+ *         item names does not exist (the transform is then the identity).
+ */
+PRC_EXPORT int prc_api_get_item_placement(prc_context *ctx, prc_api_data data, const prc_api_part *item,
+    prc_api_transform *transform);
 
 /**
  * @brief Apply a (column-major, affine) transform to a 3D point.

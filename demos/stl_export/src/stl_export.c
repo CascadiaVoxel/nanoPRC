@@ -441,12 +441,11 @@ static void export_node_recursive(prc_context *ctx, prc_api_data data, FILE *stl
 
             if (item->behavior_bit_field2 & PRC_REMOVED_BYTE2)
                 v.removed = 1;
-            if (item->biased_local_coordinate_index != 0)
             {
                 prc_api_transform own;
 
-                if (prc_api_get_local_coordinate_system(ctx, data, item->tess_file_index,
-                        item->biased_local_coordinate_index, &own) == 0)
+                /* the entity reference's system, then the item's own */
+                if (prc_api_get_item_placement(ctx, data, item, &own) == 0)
                     prc_api_update_transform(ctx, &v.xform, &own);
             }
             /* part_detail_index, not biased_tess_index - 1: the tessellations

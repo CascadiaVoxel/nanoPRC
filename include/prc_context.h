@@ -113,6 +113,12 @@ struct prc_context_s
     uint8_t trace_reversed;
     uint8_t trace_normals;
     uint8_t trace_gate;
+    /* How finely exact geometry is tessellated: a prc_api_quality value (see
+       prc_api_set_exact_geom_quality). Set before the tessellations are counted,
+       because that call does the approximation; exact_geom_approximated becomes 1
+       once it has run, and the setting can no longer be changed. */
+    uint8_t exact_geom_quality;
+    uint8_t exact_geom_approximated;
     uint64_t stream_state_tag;
  #if PRC_DEBUG_MEMORY
     prc_debug_memory *debug_memory;

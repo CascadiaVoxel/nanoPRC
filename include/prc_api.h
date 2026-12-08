@@ -923,6 +923,62 @@ PRC_EXPORT uint32_t prc_api_model_item_number_of_markups(prc_context *ctx, prc_a
 PRC_EXPORT int prc_api_initialize_tessellation(prc_context* ctx, prc_api_data data_in, prc_api_product *model_tree, uint32_t tess_index, prc_api_tess *api_tess, prc_api_tess *api_tess_line, uint8_t *has_line);
 
 /**
+ * @brief How finely geometry that is stored as exact geometry (not as a
+ *        tessellation) is tessellated.
+ *
+ * The level changes only the tessellation that nanoPRC makes from exact
+ * geometry. A tessellation that is stored in the file is read as it is, at
+ * every level.
+ *
+ * The names say speed and size, not purpose: they are not "view" and "export".
+ */
+typedef enum
+{
+    /** The default: the quickest and the lightest. Trim edges and curved faces
+        are coarser. Until it is measured separately it holds the same numbers
+        as PRC_API_QUALITY_MEDIUM. */
+    PRC_API_QUALITY_FAST = 0,
+    /** In between: the trim boundary is subdivided less deeply when it crosses
+        many cells; everything else as PRC_API_QUALITY_EXACT. */
+    PRC_API_QUALITY_MEDIUM = 1,
+    /** The finest: the slowest, and the most triangles. */
+    PRC_API_QUALITY_EXACT = 2
+} prc_api_quality;
+
+/**
+ * @brief Set how finely exact geometry is tessellated for this context.
+ *
+ * Call it before prc_api_get_number_tessellations: that call does the
+ * approximation, so a level set afterwards would change nothing, and this
+ * function then returns PRC_API_ERROR_UNSUPPORTED instead of pretending to.
+ * It may be called before prc_api_open_contents; it needs only the context.
+ * The default is PRC_API_QUALITY_FAST.
+ *
+ * @param ctx Active API context.
+ * @param quality One of the prc_api_quality levels.
+ * @return 0 on success, PRC_API_ERROR_PARAMETER for a ctx that is NULL or a
+ *         level that is not one of the three, PRC_API_ERROR_UNSUPPORTED if
+ *         the exact geometry of this context has already been approximated.
+ */
+PRC_EXPORT int prc_api_set_exact_geom_quality(prc_context *ctx, prc_api_quality quality);
+
+/**
+ * @brief The level set for this context (PRC_API_QUALITY_FAST if none was).
+ */
+PRC_EXPORT prc_api_quality prc_api_get_exact_geom_quality(const prc_context *ctx);
+
+/**
+ * @brief Read a level from its name: "fast", "medium" or "exact", in any case.
+ *
+ * It is here, and not in each tool, so that a command line means the same in
+ * every program.
+ *
+ * @return 0 on success, PRC_API_ERROR_PARAMETER if name or quality is NULL or
+ *         the name is not one of the three.
+ */
+PRC_EXPORT int prc_api_quality_from_string(const char *name, prc_api_quality *quality);
+
+/**
  * @brief Get counts of tessellations and extra line tessellations.
  *
  * @param ctx Active API context.

@@ -4030,6 +4030,66 @@ prc_api_helper(prc_context *ctx, prc_data *data_in, uint32_t file_index,
    and every RI's tessellation is instead (re)built from its exact geometry,
    for debugging the exact geometry tessellation path in isolation */
 PRC_EXPORT int
+prc_api_set_exact_geom_quality(prc_context *ctx, prc_api_quality quality)
+{
+    if (ctx == NULL || (int)quality < (int)PRC_API_QUALITY_FAST || (int)quality > (int)PRC_API_QUALITY_EXACT)
+        return PRC_API_ERROR_PARAMETER;
+
+    /* The approximation of exact geometry happens in prc_api_get_number_tessellations,
+       so a level chosen after it would change nothing; say so, rather than
+       accept it and leave the caller to wonder why the output did not change */
+    if (ctx->exact_geom_approximated)
+    {
+        prc_error(ctx, PRC_API_ERROR_UNSUPPORTED,
+            "The exact geometry quality cannot be changed after the tessellations have been counted\n");
+        return PRC_API_ERROR_UNSUPPORTED;
+    }
+
+    ctx->exact_geom_quality = (uint8_t)quality;
+    return 0;
+}
+
+PRC_EXPORT prc_api_quality
+prc_api_get_exact_geom_quality(const prc_context *ctx)
+{
+    if (ctx == NULL || ctx->exact_geom_quality > (uint8_t)PRC_API_QUALITY_EXACT)
+        return PRC_API_QUALITY_FAST;
+    return (prc_api_quality)ctx->exact_geom_quality;
+}
+
+/* strcmp without regard to case, for plain ASCII names: strcasecmp is not C99 */
+static int
+prc_api_name_matches(const char *name, const char *lower_case_word)
+{
+    for (; *name != '\0' && *lower_case_word != '\0'; name++, lower_case_word++)
+    {
+        char c = *name;
+
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c - 'A' + 'a');
+        if (c != *lower_case_word)
+            return 0;
+    }
+    return *name == '\0' && *lower_case_word == '\0';
+}
+
+PRC_EXPORT int
+prc_api_quality_from_string(const char *name, prc_api_quality *quality)
+{
+    if (name == NULL || quality == NULL)
+        return PRC_API_ERROR_PARAMETER;
+    if (prc_api_name_matches(name, "fast"))
+        *quality = PRC_API_QUALITY_FAST;
+    else if (prc_api_name_matches(name, "medium"))
+        *quality = PRC_API_QUALITY_MEDIUM;
+    else if (prc_api_name_matches(name, "exact"))
+        *quality = PRC_API_QUALITY_EXACT;
+    else
+        return PRC_API_ERROR_PARAMETER;
+    return 0;
+}
+
+PRC_EXPORT int
 prc_api_get_number_tessellations(prc_context *ctx, prc_api_data data_in,
                                  prc_api_product *model_tree, uint32_t *num_tess,
                                  uint32_t *num_line_tess, uint32_t *num_exact_geom_tess,

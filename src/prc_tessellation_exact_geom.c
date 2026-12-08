@@ -21,6 +21,51 @@
 #include <math.h>
 #include <string.h>
 
+/* The numbers of one quality level. These are the numbers that were fixed #defines before the quality
+   setting (prc_api_set_exact_geom_quality) existed; PRC_API_QUALITY_EXACT keeps them, so its output is
+   what it was. FAST and MEDIUM hold the same numbers for now and are given their own below as they are
+   measured: a level that has not been looked at is not given different numbers on a guess. */
+#define PRC_EXACT_GEOM_TODAYS_PARAMS \
+    { \
+        32, 1e-1, /* curve_samples, curve_precision */ \
+        32, 1e-4, 1024, /* surface_samples, surface_precision, surface_max_samples */ \
+        1e-2, 128, /* cylinder */ \
+        1e-2, 128, /* cone */ \
+        1e-2, 128, /* sphere */ \
+        1e-2, 128, /* torus */ \
+        1e-2, 128, /* cylindrical */ \
+        1e-1, 128, /* extrusion */ \
+        1e-1, 128, /* ruled */ \
+        1e-1, 128, /* revolution */ \
+        1e-2, 4, /* plane */ \
+        1e-4, 1024, /* nurbs */ \
+        7, /* trim_boundary_max_depth */ \
+        3, /* curved_loop_max_depth */ \
+        12 /* curved_edge_split_max_depth */ \
+    }
+
+/* Indexed by prc_api_quality: FAST, MEDIUM, EXACT */
+static const prc_exact_geom_params prc_exact_geom_params_table[3] =
+{
+    PRC_EXACT_GEOM_TODAYS_PARAMS, /* FAST: as MEDIUM, until it is measured */
+    PRC_EXACT_GEOM_TODAYS_PARAMS, /* MEDIUM */
+    PRC_EXACT_GEOM_TODAYS_PARAMS  /* EXACT */
+};
+
+const prc_exact_geom_params *
+prc_exact_geom_params_of_level(int quality_level)
+{
+    if (quality_level < 0 || quality_level > 2)
+        quality_level = 0;
+    return &prc_exact_geom_params_table[quality_level];
+}
+
+const prc_exact_geom_params *
+prc_exact_geom_params_for(const prc_context *ctx)
+{
+    return prc_exact_geom_params_of_level(ctx != NULL ? (int)ctx->exact_geom_quality : 0);
+}
+
 int
 prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
                      prc_surface_sampling_info *sampling_info)
@@ -31,6 +76,7 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
     prc_trans_3d *prc_trans = NULL;
     prc_exact_geom_transform *exact_geom_trans = NULL;
     int code;
+    const prc_exact_geom_params *qp = prc_exact_geom_params_for(ctx);
 
     /* Initialize parameters to quiet compiler */
     memset(&params, 0, sizeof(prc_uv_parameterization));
@@ -45,7 +91,7 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             prc_trans = &cone->transform;
             exact_geom_trans = &cone->exact_geom_transform;
 
-            sampling_info->num_samples_u = SURFACE_SAMPLES;
+            sampling_info->num_samples_u = qp->surface_samples;
             sampling_info->num_samples_v = 2;
 
             sampling_info->u_periodic = params.swap_uv ? 0 : 1;
@@ -54,20 +100,20 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             sampling_info->v_linear = params.swap_uv ? 0 : 1;
             sampling_info->u_period = params.swap_uv ? 0.0 : 2.0 * PRC_PI;
             sampling_info->v_period = params.swap_uv ? 2.0 * PRC_PI : 0.0;
-            sampling_info->precision_u = CONE_SURFACE_PRECISION;
-            sampling_info->precision_v = SURFACE_PRECISION;
-            sampling_info->max_samples_u = CONE_MAX_SAMPLES;
+            sampling_info->precision_u = qp->cone_precision;
+            sampling_info->precision_v = qp->surface_precision;
+            sampling_info->max_samples_u = qp->cone_max_samples;
             sampling_info->max_samples_v = 2;
             if (params.swap_uv)
             {
                 sampling_info->u_linear = 1;
                 sampling_info->v_linear = 0;
                 sampling_info->num_samples_u = 2;
-                sampling_info->num_samples_v = SURFACE_SAMPLES;
-                sampling_info->precision_u = SURFACE_PRECISION;
-                sampling_info->precision_v = CONE_SURFACE_PRECISION;
+                sampling_info->num_samples_v = qp->surface_samples;
+                sampling_info->precision_u = qp->surface_precision;
+                sampling_info->precision_v = qp->cone_precision;
                 sampling_info->max_samples_u = 2;
-                sampling_info->max_samples_v = CONE_MAX_SAMPLES;
+                sampling_info->max_samples_v = qp->cone_max_samples;
             }
             break;
         }
@@ -79,7 +125,7 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             prc_trans = &cylinder->transform;
             exact_geom_trans = &cylinder->exact_geom_transform;
 
-            sampling_info->num_samples_u = SURFACE_SAMPLES;
+            sampling_info->num_samples_u = qp->surface_samples;
             sampling_info->num_samples_v = 2;
             sampling_info->u_periodic = params.swap_uv ? 0 : 1;
             sampling_info->v_periodic = params.swap_uv ? 1 : 0;
@@ -87,20 +133,20 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             sampling_info->v_linear = params.swap_uv ? 0 : 1;
             sampling_info->u_period = params.swap_uv ? 0.0 : 2.0 * PRC_PI;
             sampling_info->v_period = params.swap_uv ? 2.0 * PRC_PI : 0.0;
-            sampling_info->precision_u = CYLINDER_SURFACE_PRECISION;
-            sampling_info->precision_v = SURFACE_PRECISION;
-            sampling_info->max_samples_u = CYLINDER_MAX_SAMPLES;
+            sampling_info->precision_u = qp->cylinder_precision;
+            sampling_info->precision_v = qp->surface_precision;
+            sampling_info->max_samples_u = qp->cylinder_max_samples;
             sampling_info->max_samples_v = 2;
             if (params.swap_uv)
             {
                 sampling_info->u_linear = 1;
                 sampling_info->v_linear = 0;
                 sampling_info->num_samples_u = 2;
-                sampling_info->num_samples_v = SURFACE_SAMPLES;
-                sampling_info->precision_u = SURFACE_PRECISION;
-                sampling_info->precision_v = CYLINDER_SURFACE_PRECISION;
+                sampling_info->num_samples_v = qp->surface_samples;
+                sampling_info->precision_u = qp->surface_precision;
+                sampling_info->precision_v = qp->cylinder_precision;
                 sampling_info->max_samples_u = 2;
-                sampling_info->max_samples_v = CYLINDER_MAX_SAMPLES;
+                sampling_info->max_samples_v = qp->cylinder_max_samples;
             }
             break;
         }
@@ -129,18 +175,18 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             domain.min_uv.y = center_min_u;
             domain.max_uv.y = center_max_u;
 
-            sampling_info->num_samples_u = SURFACE_SAMPLES;
-            sampling_info->num_samples_v = SURFACE_SAMPLES;
+            sampling_info->num_samples_u = qp->surface_samples;
+            sampling_info->num_samples_v = qp->surface_samples;
             sampling_info->u_periodic = 1;
             sampling_info->v_periodic = 0;
             sampling_info->u_linear = 0;
             sampling_info->v_linear = 0;
             sampling_info->u_period = 2.0 * PRC_PI;
             sampling_info->v_period = 0;
-            sampling_info->precision_u = SURFACE_PRECISION;
-            sampling_info->precision_v = SURFACE_PRECISION;
-            sampling_info->max_samples_u = SURFACE_MAX_SAMPLES;
-            sampling_info->max_samples_v = SURFACE_MAX_SAMPLES;
+            sampling_info->precision_u = qp->surface_precision;
+            sampling_info->precision_v = qp->surface_precision;
+            sampling_info->max_samples_u = qp->surface_max_samples;
+            sampling_info->max_samples_v = qp->surface_max_samples;
             break;
         }
         case PRC_TYPE_SURF_Blend02:
@@ -168,18 +214,18 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             domain.min_uv.y = 0.0;
             domain.max_uv.y = (blend->parameterization_type == 0) ? 1.0 : 2.0 * PRC_PI;
 
-            sampling_info->num_samples_u = SURFACE_SAMPLES;
-            sampling_info->num_samples_v = SURFACE_SAMPLES;
+            sampling_info->num_samples_u = qp->surface_samples;
+            sampling_info->num_samples_v = qp->surface_samples;
             sampling_info->u_periodic = 0;
             sampling_info->v_periodic = 0;
             sampling_info->u_linear = 0;
             sampling_info->v_linear = 0;
             sampling_info->u_period = 0;
             sampling_info->v_period = 0;
-            sampling_info->precision_u = SURFACE_PRECISION;
-            sampling_info->precision_v = SURFACE_PRECISION;
-            sampling_info->max_samples_u = SURFACE_MAX_SAMPLES;
-            sampling_info->max_samples_v = SURFACE_MAX_SAMPLES;
+            sampling_info->precision_u = qp->surface_precision;
+            sampling_info->precision_v = qp->surface_precision;
+            sampling_info->max_samples_u = qp->surface_max_samples;
+            sampling_info->max_samples_v = qp->surface_max_samples;
             break;
         }
         case PRC_TYPE_SURF_Blend03:
@@ -201,18 +247,18 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
                 domain.max_uv.y = 1;
             }
 
-            sampling_info->num_samples_u = SURFACE_SAMPLES;
-            sampling_info->num_samples_v = SURFACE_SAMPLES;
+            sampling_info->num_samples_u = qp->surface_samples;
+            sampling_info->num_samples_v = qp->surface_samples;
             sampling_info->u_periodic = 0;
             sampling_info->v_periodic = 0;
             sampling_info->u_linear = 0;
             sampling_info->v_linear = 0;
             sampling_info->u_period = 0;
             sampling_info->v_period = 0;
-            sampling_info->precision_u = SURFACE_PRECISION;
-            sampling_info->precision_v = SURFACE_PRECISION;
-            sampling_info->max_samples_u = SURFACE_MAX_SAMPLES;
-            sampling_info->max_samples_v = SURFACE_MAX_SAMPLES;
+            sampling_info->precision_u = qp->surface_precision;
+            sampling_info->precision_v = qp->surface_precision;
+            sampling_info->max_samples_u = qp->surface_max_samples;
+            sampling_info->max_samples_v = qp->surface_max_samples;
 
             break;
         }
@@ -226,8 +272,8 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             domain.min_uv.y = nurbs->knot_vector_v[nurbs->dv];
             domain.max_uv.y = nurbs->knot_vector_v[nurbs->highest_index_of_knots_v - nurbs->dv];
 
-            sampling_info->num_samples_u = SURFACE_SAMPLES;
-            sampling_info->num_samples_v = SURFACE_SAMPLES;
+            sampling_info->num_samples_u = qp->surface_samples;
+            sampling_info->num_samples_v = qp->surface_samples;
             sampling_info->u_periodic = 0;
             sampling_info->v_periodic = 0;
             sampling_info->u_linear = (nurbs->du <= 1) ? 1 : 0;
@@ -245,10 +291,10 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
                 sampling_info->v_periodic = 1;
                 sampling_info->v_period = domain.max_uv.y - domain.min_uv.y;
             }
-            sampling_info->precision_u = NURBS_SURFACE_PRECISION;
-            sampling_info->precision_v = NURBS_SURFACE_PRECISION;
-            sampling_info->max_samples_u = NURBS_MAX_SAMPLES;
-            sampling_info->max_samples_v = NURBS_MAX_SAMPLES;
+            sampling_info->precision_u = qp->nurbs_precision;
+            sampling_info->precision_v = qp->nurbs_precision;
+            sampling_info->max_samples_u = qp->nurbs_max_samples;
+            sampling_info->max_samples_v = qp->nurbs_max_samples;
             break;
         }
 
@@ -292,16 +338,16 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             prc_trans = &cylindrical->transform;
             exact_geom_trans = &cylindrical->exact_geom_transform;
 
-            sampling_info->num_samples_u = CYLINDRICAL_MAX_SAMPLES;
-            sampling_info->num_samples_v = CYLINDRICAL_MAX_SAMPLES;
+            sampling_info->num_samples_u = qp->cylindrical_max_samples;
+            sampling_info->num_samples_v = qp->cylindrical_max_samples;
             sampling_info->u_periodic = 0;
             sampling_info->v_periodic = 0;
             sampling_info->u_linear = 1;
             sampling_info->v_linear = 1;
             sampling_info->u_period = 0;
             sampling_info->v_period = 0;
-            sampling_info->precision_u = CYLINDRICAL_SURFACE_PRECISION;
-            sampling_info->precision_v = CYLINDRICAL_SURFACE_PRECISION;
+            sampling_info->precision_u = qp->cylindrical_precision;
+            sampling_info->precision_v = qp->cylindrical_precision;
             break;
         }
         case PRC_TYPE_SURF_Offset:
@@ -353,16 +399,16 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             has_transform = 1; /* Always has a transform */
             prc_trans = &plane->transform;
             exact_geom_trans = &plane->exact_geom_transform;
-            sampling_info->num_samples_u = PLANE_MAX_SAMPLES;
-            sampling_info->num_samples_v = PLANE_MAX_SAMPLES;
+            sampling_info->num_samples_u = qp->plane_max_samples;
+            sampling_info->num_samples_v = qp->plane_max_samples;
             sampling_info->u_periodic = 0;
             sampling_info->v_periodic = 0;
             sampling_info->u_linear = 1;
             sampling_info->v_linear = 1;
             sampling_info->u_period = 0;
             sampling_info->v_period = 0;
-            sampling_info->precision_u = PLANE_SURFACE_PRECISION;
-            sampling_info->precision_v = PLANE_SURFACE_PRECISION;
+            sampling_info->precision_u = qp->plane_precision;
+            sampling_info->precision_v = qp->plane_precision;
             break;
         }
         case PRC_TYPE_SURF_Ruled:
@@ -395,16 +441,16 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
                 /* u runs along the ruling, a straight line between the two
                    curves; v runs along the curves. Without these the sample
                    counts stayed zero and the grid asked for a 0 x 0 allocation. */
-                sampling_info->num_samples_u = RULED_MAX_SAMPLES;
-                sampling_info->num_samples_v = RULED_MAX_SAMPLES;
+                sampling_info->num_samples_u = qp->ruled_max_samples;
+                sampling_info->num_samples_v = qp->ruled_max_samples;
                 sampling_info->u_periodic = params.swap_uv ? curve_periodic : 0;
                 sampling_info->v_periodic = params.swap_uv ? 0 : curve_periodic;
                 sampling_info->u_linear = params.swap_uv ? 0 : 1;
                 sampling_info->v_linear = params.swap_uv ? 1 : 0;
                 sampling_info->u_period = params.swap_uv ? curve_period : 0.0;
                 sampling_info->v_period = params.swap_uv ? 0.0 : curve_period;
-                sampling_info->precision_u = RULED_SURFACE_PRECISION;
-                sampling_info->precision_v = RULED_SURFACE_PRECISION;
+                sampling_info->precision_u = qp->ruled_precision;
+                sampling_info->precision_v = qp->ruled_precision;
             }
             break;
         }
@@ -416,16 +462,16 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             has_transform = sphere->has_transform;
             prc_trans = &sphere->transform;
             exact_geom_trans = &sphere->exact_geom_transform;
-            sampling_info->num_samples_u = SPHERE_MAX_SAMPLES;
-            sampling_info->num_samples_v = SPHERE_MAX_SAMPLES;
+            sampling_info->num_samples_u = qp->sphere_max_samples;
+            sampling_info->num_samples_v = qp->sphere_max_samples;
             sampling_info->u_periodic = 1;
             sampling_info->v_periodic = 1;
             sampling_info->u_linear = 0;
             sampling_info->v_linear = 0;
             sampling_info->u_period = 2.0 * PRC_PI;
             sampling_info->v_period = 2.0 * PRC_PI;
-            sampling_info->precision_u = SPHERE_SURFACE_PRECISION;
-            sampling_info->precision_v = SPHERE_SURFACE_PRECISION;
+            sampling_info->precision_u = qp->sphere_precision;
+            sampling_info->precision_v = qp->sphere_precision;
             break;
         }
         case PRC_TYPE_SURF_Revolution:
@@ -458,8 +504,8 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             domain.max_uv.y = curve_sampling_info.end;
 
             /* TODO Finish the period here */
-            sampling_info->num_samples_u = REVOLUTION_MAX_SAMPLES;
-            sampling_info->num_samples_v = REVOLUTION_MAX_SAMPLES;
+            sampling_info->num_samples_u = qp->revolution_max_samples;
+            sampling_info->num_samples_v = qp->revolution_max_samples;
 
             /* This is a tricky one in terms of the period */
             sampling_info->u_periodic = params.swap_uv ? curve_periodic : 1;
@@ -468,8 +514,8 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             sampling_info->v_linear = params.swap_uv ? 1 : 0;
             sampling_info->u_period = params.swap_uv ? 2.0 * PRC_PI : curve_period;
             sampling_info->v_period = params.swap_uv ? curve_period : 2.0 * PRC_PI;
-            sampling_info->precision_u = REVOLUTION_SURFACE_PRECISION;
-            sampling_info->precision_v = REVOLUTION_SURFACE_PRECISION;
+            sampling_info->precision_u = qp->revolution_precision;
+            sampling_info->precision_v = qp->revolution_precision;
             break;
         }
         case PRC_TYPE_SURF_Extrusion:
@@ -499,8 +545,8 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             domain.min_uv.y = extrusion->parameterization.surface_domain.min_uv.y;
             domain.max_uv.y = extrusion->parameterization.surface_domain.max_uv.y;
 
-            sampling_info->num_samples_u = EXTRUSION_MAX_SAMPLES;
-            sampling_info->num_samples_v = EXTRUSION_MAX_SAMPLES;
+            sampling_info->num_samples_u = qp->extrusion_max_samples;
+            sampling_info->num_samples_v = qp->extrusion_max_samples;
 
             sampling_info->u_periodic = params.swap_uv ? 0 : curve_periodic;
             sampling_info->v_periodic = params.swap_uv ? curve_periodic : 0;
@@ -509,8 +555,8 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             sampling_info->u_period = params.swap_uv ? 0.0 : curve_period;
             sampling_info->v_period = params.swap_uv ? curve_period : 0.0;
 
-            sampling_info->precision_u = EXTRUSION_SURFACE_PRECISION;
-            sampling_info->precision_v = EXTRUSION_SURFACE_PRECISION;
+            sampling_info->precision_u = qp->extrusion_precision;
+            sampling_info->precision_v = qp->extrusion_precision;
             break;
         }
         case PRC_TYPE_SURF_FromCurves:
@@ -539,18 +585,18 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             domain.min_uv.y = curve2_sampling_info.start;
             domain.max_uv.y = curve2_sampling_info.end;
 
-            sampling_info->num_samples_u = SURFACE_SAMPLES;
-            sampling_info->num_samples_v = SURFACE_SAMPLES;
+            sampling_info->num_samples_u = qp->surface_samples;
+            sampling_info->num_samples_v = qp->surface_samples;
             sampling_info->u_periodic = params.swap_uv ? curve2_periodic : curve1_periodic;
             sampling_info->v_periodic = params.swap_uv ? curve1_periodic : curve2_periodic;
             sampling_info->u_linear = 0;
             sampling_info->v_linear = 0;
             sampling_info->u_period = params.swap_uv ? curve2_period : curve1_period;
             sampling_info->v_period = params.swap_uv ? curve1_period : curve2_period;
-            sampling_info->precision_u = SURFACE_PRECISION;
-            sampling_info->precision_v = SURFACE_PRECISION;
-            sampling_info->max_samples_u = SURFACE_MAX_SAMPLES;
-            sampling_info->max_samples_v = SURFACE_MAX_SAMPLES;
+            sampling_info->precision_u = qp->surface_precision;
+            sampling_info->precision_v = qp->surface_precision;
+            sampling_info->max_samples_u = qp->surface_max_samples;
+            sampling_info->max_samples_v = qp->surface_max_samples;
             break;
         }
         case PRC_TYPE_SURF_Torus:
@@ -561,18 +607,18 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             prc_trans = &torus->transform;
             exact_geom_trans = &torus->exact_geom_transform;
 
-            sampling_info->num_samples_u = TORUS_MAX_SAMPLES;
-            sampling_info->num_samples_v = TORUS_MAX_SAMPLES;
+            sampling_info->num_samples_u = qp->torus_max_samples;
+            sampling_info->num_samples_v = qp->torus_max_samples;
             sampling_info->u_periodic = 1;
             sampling_info->v_periodic = 1;
             sampling_info->u_linear = 0;
             sampling_info->v_linear = 0;
             sampling_info->u_period = 2.0 * PRC_PI;
             sampling_info->v_period = 2.0 * PRC_PI;
-            sampling_info->precision_u = TORUS_SURFACE_PRECISION;
-            sampling_info->precision_v = TORUS_SURFACE_PRECISION;
-            sampling_info->max_samples_u = TORUS_MAX_SAMPLES;
-            sampling_info->max_samples_v = TORUS_MAX_SAMPLES;
+            sampling_info->precision_u = qp->torus_precision;
+            sampling_info->precision_v = qp->torus_precision;
+            sampling_info->max_samples_u = qp->torus_max_samples;
+            sampling_info->max_samples_v = qp->torus_max_samples;
             break;
         }
         case PRC_TYPE_SURF_Blend04:
@@ -993,6 +1039,9 @@ prc_approximate_objects_exact_geom(prc_context *ctx, prc_api_data data_in, uint3
     double scale;
     uint32_t i, j, k;
     int code;
+
+    /* From here the quality level is in use: prc_api_set_exact_geom_quality refuses to change it */
+    ctx->exact_geom_approximated = 1;
 
     code = prc_approximate_objects_exact_geom_in_context(ctx, data_in, num_tessellations);
     if (code < 0)

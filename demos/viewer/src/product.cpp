@@ -1118,13 +1118,18 @@ void Product::attach(prc_context *ctx, prc_api_data data, const prc_api_tess *te
            the style's transparency, as a material face takes its diffuse
            alpha above. Vertices with their own styles hold colour 0 and
            draw from their own alpha instead. */
-        if (!is_material && !verticesHaveMaterial && face_vertex_count > 0 &&
+        if (!verticesHaveMaterial && face_vertex_count > 0 &&
             (tess->type == PRC_API_TESS_3D || tess->type == PRC_API_TESS_3D_Compressed))
         {
-            float face_alpha = 1.0f;
+            float face_alpha = is_material ? _material[i].alpha : 1.0f;
 
             for (size_t v = 0; v < face_vertex_count; v++)
             {
+                /* A face with a material (the default one, for a face no style names) can have vertex
+                   colours that are less than opaque, as the cover of the lens in Camera_Features does.
+                   A colour of alpha 0 there is one that was never given. */
+                if (is_material && face_vertices[v].color[3] <= 0.0f)
+                    continue;
                 if (face_vertices[v].color[3] < face_alpha)
                     face_alpha = face_vertices[v].color[3];
             }

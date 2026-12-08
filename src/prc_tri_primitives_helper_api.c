@@ -278,14 +278,16 @@ prc_api_helper_set_vertex_style_from_face_ref(prc_context *ctx,
 
             //memset(vertex_out->vertices[vertex_out_pos].emissive, 0, 3 * sizeof(float));
             vertex_out->vertices[vertex_out_pos].shininess = 0.2f;
-            vertex_out->vertices[vertex_out_pos].alpha = 1.0f;
+            /* The colour style's transparency (its alpha is in the fourth
+               value of the tint; 0 there is a colour the style did not give) */
+            vertex_out->vertices[vertex_out_pos].alpha = style->tint[3] > 0.0f ? style->tint[3] : 1.0f;
             vertex_out->vertices[vertex_out_pos].style_index = face_out_reserved->style[face_index].face_style_index;
             vertex_out->vertices[vertex_out_pos].style_file_index = face_out_reserved->style[face_index].face_style_file_index;
 
             vertex_out->vertices[vertex_out_pos].color[0] = 1;
             vertex_out->vertices[vertex_out_pos].color[1] = 1;
             vertex_out->vertices[vertex_out_pos].color[2] = 1;
-            vertex_out->vertices[vertex_out_pos].color[3] = 1;
+            vertex_out->vertices[vertex_out_pos].color[3] = vertex_out->vertices[vertex_out_pos].alpha;
         }
         else
         {

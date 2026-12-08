@@ -2433,7 +2433,8 @@ prc_api_helper_get_face_style(prc_context *ctx, prc_api_data data_in,
 static int
 prc_api_helper_get_style_index_from_leaf(prc_context *ctx, prc_data *data,
     uint32_t face_index, prc_api_object_style *style_in,
-    int32_t *style_unbiased_index, uint32_t *file_index, uint8_t *colour_forced)
+    int32_t *style_unbiased_index, uint32_t *file_index, uint8_t *colour_forced,
+    uint8_t *from_entity_reference)
 {
     uint32_t done = 0;
     uint8_t child_herit_found = 0;
@@ -2444,6 +2445,9 @@ prc_api_helper_get_style_index_from_leaf(prc_context *ctx, prc_data *data,
        for itself, or came from an entity reference */
     if (colour_forced != NULL)
         *colour_forced = 0;
+    /* 1 when the style found is the one an entity reference to the leaf names */
+    if (from_entity_reference != NULL)
+        *from_entity_reference = 0;
     prc_misc_entity_reference *entity_reference = NULL;
     uint32_t biased_file_index = 0;
     int32_t entity_ref_file_index = -1;
@@ -2553,6 +2557,14 @@ prc_api_helper_get_style_index_from_leaf(prc_context *ctx, prc_data *data,
                         /* We have a match. Update the location and style information */
                         *file_index = entity_reference->content_entity_ref.base.base.file_index;
                         *style_unbiased_index = entity_reference->content_entity_ref.base.graphics_content.biased_index_of_line_style - 1;
+                        /* The reference gives its colour to what it refers to only when its own
+                           behaviour bits say so, as a node does above: the reference to the
+                           back of the case has ChildHeritColor and one that names no colour has
+                           none (in 3D_PDF_PROSTEP-Camera_Features-1) */
+                        if (from_entity_reference != NULL)
+                            *from_entity_reference = (*style_unbiased_index >= 0 &&
+                                (entity_reference->content_entity_ref.base.graphics_content.behavior_bit_field1 &
+                                    (PRC_GRAPHICS_ParentHeritColor | PRC_GRAPHICS_ChildHeritColor))) ? 1 : 0;
 
                         /* A reference's local coordinate system is not
                            applied, but its style is: failing here lost the
@@ -3182,7 +3194,7 @@ prc_api_get_exact_geometry_tessellation_vertices(prc_context *ctx, prc_api_data 
             dealing with inheritance etc along the way */
         code = prc_api_helper_get_style_index_from_leaf(ctx, data, face_index,
             (prc_api_object_style *)data->exact_geom_tess_part[exact_object_index].style_leaf,
-            &leaf_style_unbiased_index, &leaf_style_file_index, NULL);
+            &leaf_style_unbiased_index, &leaf_style_file_index, NULL, NULL);
         if (code < 0)
         {
             prc_error(ctx, code,
@@ -3651,6 +3663,7 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
     uint32_t leaf_style_file_index = 0;
     prc_internal_graph_style graph_style;
     uint8_t has_more_than_one_ref_style = false;
+    uint8_t style_from_entity_ref = false;
     uint8_t has_ref_style_defined = false;
     uint8_t external_style_defined = true;
     uint8_t is_uncompressed_with_no_texture_entities = false;
@@ -3733,7 +3746,7 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
                dealing with inheritance etc along the way */
             code = prc_api_helper_get_style_index_from_leaf(ctx, data, face_index,
                 (prc_api_object_style *)api_tess->style_leaf,
-                &leaf_style_unbiased_index, &leaf_style_file_index, NULL);
+                &leaf_style_unbiased_index, &leaf_style_file_index, NULL, NULL);
             if (code < 0)
             {
                 PRC_API_FAIL(code,
@@ -3842,9 +3855,14 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
                        this compressed case, as we deal with all the faces now when
                        working with compressed data */
                     /* Face index is k here */
-                    code = prc_api_helper_get_style_index_from_leaf(ctx, data, k,
-                        (prc_api_object_style *)api_tess->style_leaf,
-                        &leaf_style_unbiased_index, &leaf_style_file_index, NULL);
+                    {
+                        uint8_t face_from_ref = 0;
+                        code = prc_api_helper_get_style_index_from_leaf(ctx, data, k,
+                            (prc_api_object_style *)api_tess->style_leaf,
+                            &leaf_style_unbiased_index, &leaf_style_file_index, NULL, &face_from_ref);
+                        if (face_from_ref)
+                            style_from_entity_ref = true;
+                    }
                     if (code < 0)
                     {
                         PRC_API_FAIL(code,
@@ -3876,6 +3894,7 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
                     }
                 }
                 style_cache->face_style_has_more_than_one_ref_style = has_more_than_one_ref_style;
+                style_cache->face_style_from_entity_ref = style_from_entity_ref;
                 style_cache->face_style_cache_valid = 1;
             }
             else
@@ -3883,6 +3902,7 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
                 uint32_t last_k = style_cache->face_style_cache_count - 1;
 
                 has_more_than_one_ref_style = style_cache->face_style_has_more_than_one_ref_style;
+                style_from_entity_ref = style_cache->face_style_from_entity_ref;
 
                 /* The loop above leaves face_out/api_tess mutated from its
                    LAST iteration (face_style_cache_count - 1), regardless
@@ -3895,7 +3915,7 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
                    still costs O(1), not O(0), per call. */
                 code = prc_api_helper_get_style_index_from_leaf(ctx, data, last_k,
                     (prc_api_object_style *)api_tess->style_leaf,
-                    &leaf_style_unbiased_index, &leaf_style_file_index, NULL);
+                    &leaf_style_unbiased_index, &leaf_style_file_index, NULL, NULL);
                 if (code < 0)
                 {
                     PRC_API_FAIL(code,
@@ -4036,7 +4056,7 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
             {
                 code = prc_api_helper_get_style_index_from_leaf(ctx, data, face_index,
                     (prc_api_object_style *)api_tess->style_leaf, &forced_style_index,
-                    &forced_file_index, &reference_style_forced);
+                    &forced_file_index, &reference_style_forced, NULL);
                 if (code < 0)
                 {
                     prc_error(ctx, code,
@@ -5134,8 +5154,14 @@ uncompressed_done:
             face_out_reserved->capacity = num_prc_indices;
         }
 
-        /* Set a the color state and style state */
-        if (has_vertex_colors)
+        /* Set a the color state and style state. A style that an entity
+           reference names for the part is the colour Adobe Acrobat draws it
+           in, whatever colours or styles the tessellation gives its triangles
+           and vertices: the back of the case in
+           3D_PDF_PROSTEP-Camera_Features-1 has pink vertex colours and a
+           dark grey reference style, and Acrobat draws it dark grey. The
+           vertex colours are then not read; a vertex takes the style below */
+        if (has_vertex_colors && !style_from_entity_ref)
         {
             initial_color_state = PRC_INTERNAL_API_COLOR_NOT_SET;
         }
@@ -5155,7 +5181,7 @@ uncompressed_done:
         /* Styles from the reference data override the tessellation's, as
            below; a vertex's style then comes from the reference data alone,
            and the per-triangle styles are not used */
-        if (has_more_than_one_ref_style)
+        if (has_more_than_one_ref_style || style_from_entity_ref)
             has_more_than_one_tri_style = false;
 
         /* Style is coming directly from the tessellation data */
@@ -6719,9 +6745,14 @@ failure:
     return code;
 }
 
-/* 1 if any of the vertices is less than opaque */
+/* 1 if any of the vertices is less than opaque. A vertex that has a material
+   of its own draws by its alpha, and its colour is not looked at (it is 0 for a
+   material, and white for a colour style); any other vertex draws by the alpha
+   of its colour. On a face with a material, a colour of alpha 0 is a colour the
+   vertex was not given (a vertex that takes its material from a style holds
+   colour 0), so it is not read as transparent */
 static uint8_t
-prc_api_vertices_have_partial_alpha(const prc_api_tess_vertex_buffer *buffer)
+prc_api_vertices_have_partial_alpha(const prc_api_tess_vertex_buffer *buffer, uint8_t face_is_material)
 {
     size_t k;
 
@@ -6729,7 +6760,14 @@ prc_api_vertices_have_partial_alpha(const prc_api_tess_vertex_buffer *buffer)
         return 0;
     for (k = 0; k < buffer->num_vertices; k++)
     {
-        if (buffer->vertices[k].color[3] < 1.0f)
+        const prc_api_vertex *v = &buffer->vertices[k];
+
+        if (v->tri_has_material)
+        {
+            if (v->alpha < 1.0f)
+                return 1;
+        }
+        else if (v->color[3] < 1.0f && !(face_is_material && v->color[3] <= 0.0f))
             return 1;
     }
     return 0;
@@ -6760,7 +6798,11 @@ prc_api_get_tessellation_vertices(prc_context *ctx, prc_api_data data_in,
     {
         if (face_out->is_material)
             face_is_transparent = face_out->material.diffuse_alpha < 1.0f;
-        else if (!face_out->vertices_have_style)
+        /* A face with a material (the default one included, for a face no style
+           names) can still have vertex colours that are less than opaque: the
+           cover of the lens in 3D_PDF_PROSTEP-Camera_Features-1 has no style
+           from the tree and colour alpha 0.4 in its own data */
+        if (!face_is_transparent)
         {
             /* A compressed tessellation never fills face_out->face_vertices:
                its faces share the tessellation's vertex buffer. So that field
@@ -6771,10 +6813,10 @@ prc_api_get_tessellation_vertices(prc_context *ctx, prc_api_data data_in,
             if (api_tess->type == PRC_API_TESS_3D_Compressed)
             {
                 if (face_index == 0)
-                    face_is_transparent = prc_api_vertices_have_partial_alpha(&api_tess->tess_vertices);
+                    face_is_transparent = prc_api_vertices_have_partial_alpha(&api_tess->tess_vertices, face_out->is_material);
             }
-            else if (face_out->face_vertices.num_vertices > 0)
-                face_is_transparent = prc_api_vertices_have_partial_alpha(&face_out->face_vertices);
+            else if (!face_out->vertices_have_style && face_out->face_vertices.num_vertices > 0)
+                face_is_transparent = prc_api_vertices_have_partial_alpha(&face_out->face_vertices, face_out->is_material);
         }
         if (face_is_transparent)
             face_out->has_transparency = 1;

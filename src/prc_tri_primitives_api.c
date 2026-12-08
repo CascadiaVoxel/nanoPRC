@@ -2533,7 +2533,16 @@ prc_api_helper_get_style_index_from_leaf(prc_context *ctx, prc_data *data,
                     }
                     else
                     {
-                        entity_ref_file_index = *file_index;
+                        /* The file structure that holds this reference, which
+                           is the node's own (the same as the one
+                           prc_api_helper_copy_product_details searches).
+                           *file_index is the walk's result so far, 0 until a
+                           style is found, so it named the first file
+                           structure and no other: in
+                           ZooKeys-263-001-g003.stream-33 (prc-db) 15 of the
+                           16 file structures, each with its own reference to
+                           its own part, took no style from it. */
+                        entity_ref_file_index = (int32_t)style->file_index;
                     }
 
                     ref_index = nontopo_ref->unique_id;

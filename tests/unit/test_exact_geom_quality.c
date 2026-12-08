@@ -65,6 +65,7 @@ check_exact_numbers(const prc_exact_geom_params *p)
     PRC_ASSERT(p->nurbs_precision == 1e-4);
     PRC_ASSERT_EQ(p->nurbs_max_samples, 1024);
     PRC_ASSERT_EQ(p->trim_boundary_max_depth, 7);
+    PRC_ASSERT_EQ(p->trim_boundary_exact_clip, 0);
     PRC_ASSERT_EQ(p->curved_loop_max_depth, 3);
     PRC_ASSERT_EQ(p->curved_edge_split_max_depth, 12);
 }
@@ -165,6 +166,11 @@ main(void)
     PRC_ASSERT_EQ(prc_api_quality_from_string(NULL, &level), PRC_API_ERROR_PARAMETER);
     PRC_ASSERT_EQ(level, 99);
     PRC_ASSERT_EQ(prc_api_quality_from_string("fast", NULL), PRC_API_ERROR_PARAMETER);
+
+    /* The exact trim clip: on for FAST, off for the others (their output is what it was) */
+    PRC_ASSERT_EQ(prc_exact_geom_params_of_level(PRC_API_QUALITY_FAST)->trim_boundary_exact_clip, 1);
+    PRC_ASSERT_EQ(prc_exact_geom_params_of_level(PRC_API_QUALITY_MEDIUM)->trim_boundary_exact_clip, 0);
+    PRC_ASSERT_EQ(prc_exact_geom_params_of_level(PRC_API_QUALITY_EXACT)->trim_boundary_exact_clip, 0);
 
     /* EXACT holds the numbers that were fixed before the setting existed */
     check_exact_numbers(prc_exact_geom_params_of_level(PRC_API_QUALITY_EXACT));

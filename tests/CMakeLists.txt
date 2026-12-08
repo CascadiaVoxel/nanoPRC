@@ -401,3 +401,8 @@ add_executable(test_exact_geom_quality tests/unit/test_exact_geom_quality.c)
 target_link_libraries(test_exact_geom_quality prc_static)
 target_include_directories(test_exact_geom_quality PRIVATE tests)
 add_test(NAME test_exact_geom_quality COMMAND test_exact_geom_quality)
+
+add_executable(test_trim_fringe_exact_clip tests/unit/test_trim_fringe_exact_clip.c)
+target_link_libraries(test_trim_fringe_exact_clip prc_static)
+target_include_directories(test_trim_fringe_exact_clip PRIVATE tests)
+add_test(NAME test_trim_fringe_exact_clip COMMAND test_trim_fringe_exact_clip)

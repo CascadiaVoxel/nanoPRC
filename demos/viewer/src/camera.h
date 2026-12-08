@@ -36,6 +36,7 @@ struct View_s
     float pitch, yaw, roll;
     Quaternion orientation;
     Vector3 orbitCenter;
+    prc_api_view view_details;
 };
 
 class Camera

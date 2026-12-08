@@ -1214,19 +1214,20 @@ int main(int argc, char *argv[])
             char *view_name = NULL;
             double *c2w = NULL;
             double center_orbit_z = 0.0;
+            prc_api_view view;
 
-            if (prc_api_get_view(ctx, data, v, &view_name, &c2w, &center_orbit_z) != 0)
+            if (prc_api_get_view(ctx, data, v, &view) != 0)
                 continue;
             json_writer_begin_object(&writer);
-            json_writer_kv_string(&writer, "name", view_name != NULL ? view_name : "");
-            if (c2w != NULL)
+            json_writer_kv_string(&writer, "name", view.external_name != NULL ? view.external_name : "");
+            if (view.camera_to_world_matrix != NULL)
             {
                 json_writer_begin_array_compact_key(&writer, "c2w");
                 for (i = 0; i < 12; i++)
-                    json_writer_double(&writer, c2w[i]);
+                    json_writer_double(&writer, view.camera_to_world_matrix[i]);
                 json_writer_end_array(&writer);
             }
-            json_writer_kv_double(&writer, "center_orbit_z", center_orbit_z);
+            json_writer_kv_double(&writer, "center_orbit_z", view.center_orbit_z);
             json_writer_end_object(&writer);
         }
         json_writer_end_array(&writer);

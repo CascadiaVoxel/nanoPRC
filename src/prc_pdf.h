@@ -450,19 +450,14 @@ struct prc_pdf_decode_params_s
     int early_change;
 };
 
-struct prc_pdf_lighting_details_s
+struct prc_pdf_lighting_scheme_s
 {
+    prc_pdf_lighting_scheme_t subtype;
     uint8_t has_ambient;
     double ambient_color[3];
     uint8_t num_sources;
     double *source_color;
     double *source_direction;
-};
-
-struct prc_pdf_lighting_scheme_s
-{
-    prc_pdf_lighting_scheme_t subtype;
-    prc_pdf_lighting_details *details;
 };
 
 struct prc_pdf_span_s

@@ -283,6 +283,7 @@ test_end_to_end(prc_context *ctx)
     prc_api_write_node leaf, root, *kids[1];
     prc_pdf_view_spec view;
     prc_pdf_write_options opts;
+    prc_api_view api_view;
     double lo[3], hi[3];
     uint8_t has = 0;
     uint8_t *buf = NULL;
@@ -320,10 +321,10 @@ test_end_to_end(prc_context *ctx)
     data = prc_api_open_contents(ctx, "test_pdf_default_view.pdf");
     PRC_ASSERT_NOT_NULL(data);
     PRC_ASSERT_EQ(prc_api_get_number_of_view(ctx, data), 1);
-    PRC_ASSERT_EQ(prc_api_get_view(ctx, data, 0, &name, &m, &co), 0);
-    PRC_ASSERT_NOT_NULL(name);
-    PRC_ASSERT(strcmp(name, "Default") == 0);
-    PRC_ASSERT_NOT_NULL(m);
+    PRC_ASSERT_EQ(prc_api_get_view(ctx, data, 0, &api_view), 0);
+    PRC_ASSERT_NOT_NULL(api_view.external_name);
+    PRC_ASSERT(strcmp(api_view.external_name, "Default") == 0);
+    PRC_ASSERT_NOT_NULL(api_view.camera_to_world_matrix);
     /* /C2W holds the axes and then the camera position, written to 6
        decimals; the third axis points from the camera to what it looks at,
        /CO away. */

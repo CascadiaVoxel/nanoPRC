@@ -1260,7 +1260,7 @@ prc_api_get_number_of_view(prc_context *ctx, prc_api_data data)
 }
 
 PRC_EXPORT int
-prc_api_get_view(prc_context *ctx, prc_api_data data, uint32_t view_index, char **name, double **matrix, double *center_orbit_z)
+prc_api_get_view(prc_context *ctx, prc_api_data data, uint32_t view_index, prc_api_view *view_data)
 {
     prc_data *data_in = (prc_data *)data;
 
@@ -1269,9 +1269,22 @@ prc_api_get_view(prc_context *ctx, prc_api_data data, uint32_t view_index, char 
         prc_error(ctx, PRC_API_INDEX, "view_index is out of range in prc_api_get_view\n");
         return PRC_API_INDEX;
     }
-    *name = data_in->views[view_index].external_name;
-    *matrix = data_in->views[view_index].camera_to_world_matrix;
-    *center_orbit_z = data_in->views[view_index].center_orbit_z;
+
+    view_data->external_name = data_in->views[view_index].external_name;
+    memcpy(view_data->camera_to_world_matrix, data_in->views[view_index].camera_to_world_matrix, 12 * sizeof(double));
+    view_data->center_orbit_z = data_in->views[view_index].center_orbit_z;
+    view_data->has_background_color = data_in->views[view_index].has_background_color;
+    view_data->has_lighting = data_in->views[view_index].has_lighting;
+    view_data->has_projection = data_in->views[view_index].has_projection;
+    view_data->has_render_mode = data_in->views[view_index].has_render_mode;
+    view_data->node_array_return = data_in->views[view_index].node_array_return;
+    view_data->node_array_size = data_in->views[view_index].node_array_size;
+    view_data->num_cross_sections = data_in->views[view_index].num_cross_sections;
+
+    if (view_data->has_background_color)
+    {
+        memcpy(view_data->background_color, data_in->views[view_index].background_color, 3 * sizeof(double));
+    }
     return 0;
 }
 

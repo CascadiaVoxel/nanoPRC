@@ -3039,6 +3039,14 @@ prc_release_data(prc_context *ctx, prc_data *data)
             {
                 prc_free(ctx, data->views[k].node_array);
             }
+            if (data->views[k].has_lighting)
+            {
+                if (data->views[k].lighting.num_sources > 0)
+                {
+                    prc_free(ctx, data->views[k].lighting.source_color);
+                    prc_free(ctx, data->views[k].lighting.source_direction);
+                }
+            }
         }
         prc_free(ctx, data->views);
     }

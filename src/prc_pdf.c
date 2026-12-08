@@ -1311,6 +1311,515 @@ pdf_parse_render_mode_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *
 }
 
 static int
+pdf_create_lighting_scheme(prc_context *ctx, prc_pdf_lighting_scheme *lighting_scheme)
+{
+    int code;
+
+    switch (lighting_scheme->subtype)
+    {
+    case PRC_PDF_LIGHT_ARTWORK:
+    case PRC_PDF_LIGHT_NONE:
+        lighting_scheme->num_sources = 0;
+        lighting_scheme->has_ambient = 0;
+        lighting_scheme->source_color = NULL;
+        return 0;
+
+    case PRC_PDF_LIGHT_WHITE:
+    {
+        /* Three blue-grey infinite lights, no ambient term */
+        lighting_scheme->num_sources = 3;
+        lighting_scheme->has_ambient = 0;
+
+        lighting_scheme->source_color = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_color == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source colors\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_color[0] = 0.38;
+        lighting_scheme->source_color[1] = 0.38;
+        lighting_scheme->source_color[2] = 0.45;
+        lighting_scheme->source_color[3] = 0.6;
+        lighting_scheme->source_color[4] = 0.6;
+        lighting_scheme->source_color[5] = 0.67;
+        lighting_scheme->source_color[6] = 0.5;
+        lighting_scheme->source_color[7] = 0.5;
+        lighting_scheme->source_color[8] = 0.57;
+
+        lighting_scheme->source_direction = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_direction == NULL)
+        {
+            prc_free(ctx, lighting_scheme->source_color);
+            lighting_scheme->source_color = NULL;
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source directions\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_direction[0] = -2.0;
+        lighting_scheme->source_direction[1] = -1.5;
+        lighting_scheme->source_direction[2] = -0.5;
+        lighting_scheme->source_direction[3] = 2.0;
+        lighting_scheme->source_direction[4] = 1.1;
+        lighting_scheme->source_direction[5] = -2.5;
+        lighting_scheme->source_direction[6] = -0.5;
+        lighting_scheme->source_direction[7] = 0.0;
+        lighting_scheme->source_direction[8] = 2.0;
+
+        return 0;
+    }
+
+    case PRC_PDF_LIGHT_DAY:
+    {
+        /* Three light-grey infinite lights, no ambient term */
+        lighting_scheme->num_sources = 3;
+        lighting_scheme->has_ambient = 0;
+
+        lighting_scheme->source_color = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_color == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source colors\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_color[0] = 0.5;
+        lighting_scheme->source_color[1] = 0.5;
+        lighting_scheme->source_color[2] = 0.5;
+        lighting_scheme->source_color[3] = 0.8;
+        lighting_scheme->source_color[4] = 0.8;
+        lighting_scheme->source_color[5] = 0.9;
+        lighting_scheme->source_color[6] = 0.9;
+        lighting_scheme->source_color[7] = 0.9;
+        lighting_scheme->source_color[8] = 0.9;
+
+        lighting_scheme->source_direction = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_direction == NULL)
+        {
+            prc_free(ctx, lighting_scheme->source_color);
+            lighting_scheme->source_color = NULL;
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source directions\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_direction[0] = -2.0;
+        lighting_scheme->source_direction[1] = -1.5;
+        lighting_scheme->source_direction[2] = -0.5;
+        lighting_scheme->source_direction[3] = 2.0;
+        lighting_scheme->source_direction[4] = 1.1;
+        lighting_scheme->source_direction[5] = -2.5;
+        lighting_scheme->source_direction[6] = 0.02;
+        lighting_scheme->source_direction[7] = 0.01;
+        lighting_scheme->source_direction[8] = 2.0;
+
+        return 0;
+    }
+
+    case PRC_PDF_LIGHT_NIGHT:
+    {
+        /* One yellow, one aqua, and one blue infinite light, no ambient term */
+        lighting_scheme->num_sources = 3;
+        lighting_scheme->has_ambient = 0;
+
+        lighting_scheme->source_color = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_color == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source colors\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_color[0] = 1.0;
+        lighting_scheme->source_color[1] = 0.75;
+        lighting_scheme->source_color[2] = 0.39;
+        lighting_scheme->source_color[3] = 0.31;
+        lighting_scheme->source_color[4] = 0.47;
+        lighting_scheme->source_color[5] = 0.55;
+        lighting_scheme->source_color[6] = 0.5;
+        lighting_scheme->source_color[7] = 0.5;
+        lighting_scheme->source_color[8] = 1.0;
+
+        lighting_scheme->source_direction = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_direction == NULL)
+        {
+            prc_free(ctx, lighting_scheme->source_color);
+            lighting_scheme->source_color = NULL;
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source directions\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_direction[0] = -2.0;
+        lighting_scheme->source_direction[1] = -1.5;
+        lighting_scheme->source_direction[2] = -0.5;
+        lighting_scheme->source_direction[3] = 2.0;
+        lighting_scheme->source_direction[4] = 1.1;
+        lighting_scheme->source_direction[5] = -2.5;
+        lighting_scheme->source_direction[6] = 0;
+        lighting_scheme->source_direction[7] = 0;
+        lighting_scheme->source_direction[8] = 2.0;
+
+        return 0;
+    }
+
+    case PRC_PDF_LIGHT_HARD:
+    {
+        /* Three grey infinite lights, moderate ambient term */
+        lighting_scheme->num_sources = 3;
+        lighting_scheme->has_ambient = 1;
+
+        lighting_scheme->source_color = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_color == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source colors\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_color[0] = 0.5;
+        lighting_scheme->source_color[1] = 0.5;
+        lighting_scheme->source_color[2] = 0.5;
+        lighting_scheme->source_color[3] = 0.8;
+        lighting_scheme->source_color[4] = 0.8;
+        lighting_scheme->source_color[5] = 0.9;
+        lighting_scheme->source_color[6] = 0.9;
+        lighting_scheme->source_color[7] = 0.9;
+        lighting_scheme->source_color[8] = 0.9;
+
+        lighting_scheme->source_direction = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_direction == NULL)
+        {
+            prc_free(ctx, lighting_scheme->source_color);
+            lighting_scheme->source_color = NULL;
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source directions\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_direction[0] = -1.5;
+        lighting_scheme->source_direction[1] = -1.5;
+        lighting_scheme->source_direction[2] = -1.5;
+        lighting_scheme->source_direction[3] = 1.5;
+        lighting_scheme->source_direction[4] = 1.5;
+        lighting_scheme->source_direction[5] = -1.5;
+        lighting_scheme->source_direction[6] = -0.5;
+        lighting_scheme->source_direction[7] = 0;
+        lighting_scheme->source_direction[8] = 2.0;
+
+        lighting_scheme->ambient_color[0] = 0.5;
+        lighting_scheme->ambient_color[1] = 0.5;
+        lighting_scheme->ambient_color[2] = 0.5;
+        return 0;
+    }
+
+    case PRC_PDF_LIGHT_PRIMARY:
+    {
+        /* One red, one green, and one blue infinite light, no ambient term */
+        lighting_scheme->num_sources = 3;
+        lighting_scheme->has_ambient = 0;
+
+        lighting_scheme->source_color = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_color == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source colors\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_color[0] = 1.0;
+        lighting_scheme->source_color[1] = 0.2;
+        lighting_scheme->source_color[2] = 0.5;
+        lighting_scheme->source_color[3] = 0.2;
+        lighting_scheme->source_color[4] = 1.0;
+        lighting_scheme->source_color[5] = 0.5;
+        lighting_scheme->source_color[6] = 0;
+        lighting_scheme->source_color[7] = 0;
+        lighting_scheme->source_color[8] = 1.0;
+
+        lighting_scheme->source_direction = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_direction == NULL)
+        {
+            prc_free(ctx, lighting_scheme->source_color);
+            lighting_scheme->source_color = NULL;
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source directions\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_direction[0] = -2.0;
+        lighting_scheme->source_direction[1] = -1.5;
+        lighting_scheme->source_direction[2] = -0.5;
+        lighting_scheme->source_direction[3] = 2.0;
+        lighting_scheme->source_direction[4] = 1.1;
+        lighting_scheme->source_direction[5] = -2.5;
+        lighting_scheme->source_direction[6] = 0;
+        lighting_scheme->source_direction[7] = 0;
+        lighting_scheme->source_direction[8] = 2.0;
+
+        return 0;
+    }
+
+    case PRC_PDF_LIGHT_BLUE:
+    {
+        /* Three blue infinite lights, no ambient term */
+        lighting_scheme->num_sources = 3;
+        lighting_scheme->has_ambient = 0;
+
+        lighting_scheme->source_color = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_color == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source colors\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_color[0] = 0.4;
+        lighting_scheme->source_color[1] = 0.4;
+        lighting_scheme->source_color[2] = 0.7;
+        lighting_scheme->source_color[3] = 0.75;
+        lighting_scheme->source_color[4] = 0.75;
+        lighting_scheme->source_color[5] = 0.95;
+        lighting_scheme->source_color[6] = 0.7;
+        lighting_scheme->source_color[7] = 0.7;
+        lighting_scheme->source_color[8] = 0.95;
+
+        lighting_scheme->source_direction = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_direction == NULL)
+        {
+            prc_free(ctx, lighting_scheme->source_color);
+            lighting_scheme->source_color = NULL;
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source directions\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_direction[0] = -2.0;
+        lighting_scheme->source_direction[1] = -1.5;
+        lighting_scheme->source_direction[2] = -0.5;
+        lighting_scheme->source_direction[3] = 2.0;
+        lighting_scheme->source_direction[4] = 1.1;
+        lighting_scheme->source_direction[5] = -2.5;
+        lighting_scheme->source_direction[6] = 0;
+        lighting_scheme->source_direction[7] = 0;
+        lighting_scheme->source_direction[8] = 2.0;
+
+        return 0;
+    }
+
+    case PRC_PDF_LIGHT_RED:
+    {
+        /* Three red infinite lights, no ambient term */
+        lighting_scheme->num_sources = 3;
+        lighting_scheme->has_ambient = 0;
+
+        lighting_scheme->source_color = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_color == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source colors\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_color[0] = 0.8;
+        lighting_scheme->source_color[1] = 0.3;
+        lighting_scheme->source_color[2] = 0.4;
+        lighting_scheme->source_color[3] = 0.95;
+        lighting_scheme->source_color[4] = 0.5;
+        lighting_scheme->source_color[5] = 0.7;
+        lighting_scheme->source_color[6] = 0.95;
+        lighting_scheme->source_color[7] = 0.4;
+        lighting_scheme->source_color[8] = 0.5;
+
+        lighting_scheme->source_direction = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_direction == NULL)
+        {
+            prc_free(ctx, lighting_scheme->source_color);
+            lighting_scheme->source_color = NULL;
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source directions\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_direction[0] = -2.0;
+        lighting_scheme->source_direction[1] = -1.5;
+        lighting_scheme->source_direction[2] = -0.5;
+        lighting_scheme->source_direction[3] = 2.0;
+        lighting_scheme->source_direction[4] = 1.1;
+        lighting_scheme->source_direction[5] = -2.5;
+        lighting_scheme->source_direction[6] = 0;
+        lighting_scheme->source_direction[7] = 0;
+        lighting_scheme->source_direction[8] = 2.0;
+
+        return 0;
+    }
+
+    case PRC_PDF_LIGHT_GREEN:
+    {
+        /* Three green infinite lights, no ambient term */
+        lighting_scheme->num_sources = 3;
+        lighting_scheme->has_ambient = 0;
+
+        lighting_scheme->source_color = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_color == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source colors\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_color[0] = 0.49;
+        lighting_scheme->source_color[1] = 0.85;
+        lighting_scheme->source_color[2] = 0.25;
+        lighting_scheme->source_color[3] = 0.85;
+        lighting_scheme->source_color[4] = 0.9;
+        lighting_scheme->source_color[5] = 0.45;
+        lighting_scheme->source_color[6] = 0.2;
+        lighting_scheme->source_color[7] = 0.55;
+        lighting_scheme->source_color[8] = 0.45;
+
+        lighting_scheme->source_direction = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_direction == NULL)
+        {
+            prc_free(ctx, lighting_scheme->source_color);
+            lighting_scheme->source_color = NULL;
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source directions\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_direction[0] = -2.0;
+        lighting_scheme->source_direction[1] = -1.5;
+        lighting_scheme->source_direction[2] = -0.5;
+        lighting_scheme->source_direction[3] = 2.0;
+        lighting_scheme->source_direction[4] = 1.1;
+        lighting_scheme->source_direction[5] = -2.5;
+        lighting_scheme->source_direction[6] = 0;
+        lighting_scheme->source_direction[7] = 0;
+        lighting_scheme->source_direction[8] = 2.0;
+
+        return 0;
+    }
+
+    case PRC_PDF_LIGHT_CUBE:
+    {
+        /* Six grey infinite lights aligned with the major axes, no ambient term */
+        lighting_scheme->num_sources = 6;
+        lighting_scheme->has_ambient = 0;
+
+
+        lighting_scheme->source_color = (double *)prc_calloc(ctx, 6 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_color == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source colors\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_color[0] = 0.4;
+        lighting_scheme->source_color[1] = 0.4;
+        lighting_scheme->source_color[2] = 0.4;
+        lighting_scheme->source_color[3] = 0.4;
+        lighting_scheme->source_color[4] = 0.4;
+        lighting_scheme->source_color[5] = 0.4;
+        lighting_scheme->source_color[6] = 0.4;
+        lighting_scheme->source_color[7] = 0.4;
+        lighting_scheme->source_color[8] = 0.4;
+        lighting_scheme->source_color[9] = 0.4;
+        lighting_scheme->source_color[10] = 0.4;
+        lighting_scheme->source_color[11] = 0.4;
+        lighting_scheme->source_color[12] = 0.4;
+        lighting_scheme->source_color[13] = 0.4;
+        lighting_scheme->source_color[14] = 0.4;
+        lighting_scheme->source_color[15] = 0.4;
+        lighting_scheme->source_color[16] = 0.4;
+        lighting_scheme->source_color[17] = 0.4;
+
+        lighting_scheme->source_direction = (double *)prc_calloc(ctx, 6 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_direction == NULL)
+        {
+            prc_free(ctx, lighting_scheme->source_color);
+            lighting_scheme->source_color = NULL;
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source directions\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_direction[0] = 1.0;
+        lighting_scheme->source_direction[1] = 0.01;
+        lighting_scheme->source_direction[2] = 0.01;
+        lighting_scheme->source_direction[3] = 0.01;
+        lighting_scheme->source_direction[4] = 1.0;
+        lighting_scheme->source_direction[5] = 0.01;
+        lighting_scheme->source_direction[6] = 0.01;
+        lighting_scheme->source_direction[7] = 0.01;
+        lighting_scheme->source_direction[8] = 1.0;
+        lighting_scheme->source_direction[9] = -1.0;
+        lighting_scheme->source_direction[10] = 0.01;
+        lighting_scheme->source_direction[11] = 0.01;
+        lighting_scheme->source_direction[12] = 0.01;
+        lighting_scheme->source_direction[13] = -1.0;
+        lighting_scheme->source_direction[14] = 0.01;
+        lighting_scheme->source_direction[15] = 0.01;
+        lighting_scheme->source_direction[16] = 0.01;
+        lighting_scheme->source_direction[17] = -1.0;
+
+        return 0;
+    }
+
+    case PRC_PDF_LIGHT_CAD:
+    {
+        /* Three grey infinite lights and one light attached to the camera, no ambient term */
+        lighting_scheme->num_sources = 4;
+        lighting_scheme->has_ambient = 0;
+
+        lighting_scheme->source_color = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_color == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source colors\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_color[0] = 0.72;
+        lighting_scheme->source_color[1] = 0.72;
+        lighting_scheme->source_color[2] = 0.81;
+        lighting_scheme->source_color[3] = 0.2;
+        lighting_scheme->source_color[4] = 0.2;
+        lighting_scheme->source_color[5] = 0.2;
+        lighting_scheme->source_color[6] = 0.32;
+        lighting_scheme->source_color[7] = 0.32;
+        lighting_scheme->source_color[8] = 0.32;
+        lighting_scheme->source_color[9] = 0.36;
+        lighting_scheme->source_color[10] = 0.36;
+        lighting_scheme->source_color[11] = 0.36;
+
+        lighting_scheme->source_direction = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_direction == NULL)
+        {
+            prc_free(ctx, lighting_scheme->source_color);
+            lighting_scheme->source_color = NULL;
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source directions\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_direction[0] = 0;
+        lighting_scheme->source_direction[1] = 0;
+        lighting_scheme->source_direction[2] = 0;
+        lighting_scheme->source_direction[3] = -2.0;
+        lighting_scheme->source_direction[4] = -1.5;
+        lighting_scheme->source_direction[5] = -0.5;
+        lighting_scheme->source_direction[6] = 2.0;
+        lighting_scheme->source_direction[7] = 1.1;
+        lighting_scheme->source_direction[8] = -2.5;
+        lighting_scheme->source_direction[6] = 0;
+        lighting_scheme->source_direction[7] = 0;
+        lighting_scheme->source_direction[8] = 2.0;
+
+        return 0;
+    }
+
+    case PRC_PDF_LIGHT_HEADLAMP:
+    {
+        /* Single infinite light attached to the camera, low ambient term */
+        lighting_scheme->num_sources = 1;
+        lighting_scheme->has_ambient = 1;
+
+        lighting_scheme->source_color = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_color == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source colors\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_color[0] = 0.8;
+        lighting_scheme->source_color[1] = 0.8;
+        lighting_scheme->source_color[2] = 0.9;
+
+        lighting_scheme->source_direction = (double *)prc_calloc(ctx, 3 * lighting_scheme->num_sources, sizeof(double));
+        if (lighting_scheme->source_direction == NULL)
+        {
+            prc_free(ctx, lighting_scheme->source_color);
+            lighting_scheme->source_color = NULL;
+            prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate lighting source directions\n");
+            return PRC_ERROR_MEMORY;
+        }
+        lighting_scheme->source_direction[0] = 0;
+        lighting_scheme->source_direction[1] = 0;
+        lighting_scheme->source_direction[2] = 0;
+
+        lighting_scheme->ambient_color[0] = 0.1;
+        lighting_scheme->ambient_color[1] = 0.1;
+        lighting_scheme->ambient_color[2] = 0.1;
+        return 0;
+    }
+    }
+    return 0;
+}
+
+static int
 pdf_parse_lighting_scheme_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr_in,
     uint8_t *boundary, prc_pdf_lighting_scheme *lighting_scheme)
 {
@@ -1951,6 +2460,12 @@ pdf_parse_view_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint32_t obj_num,
         else
         {
             view->has_lighting = 1;
+            code = pdf_create_lighting_scheme(ctx, &view->lighting);
+            if (code < 0)
+            {
+                prc_error(ctx, PRC_ERROR_PARSE, "Error creating lighting scheme\n");
+                return code;
+            }
         }
     }
     else

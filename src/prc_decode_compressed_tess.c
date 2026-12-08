@@ -1411,6 +1411,28 @@ prc_decode_normal(prc_context *ctx, prc_tess_3d_compressed *data,
     return 0;
 }
 
+double
+prc_normal_angle_scale(uint32_t angle_bits)
+{
+    return (PRC_PI / 2.0) / ((double)pow(2, angle_bits) - 1);
+}
+
+int
+prc_arithmetic_is_unfused(void)
+{
+    /* (1 + e) * (1 - e) = 1 - e*e, with e = 2^-27: exactly 1 - 2^-54, which is halfway between two doubles and
+       rounds to 1 on its own, so adding -1 gives 0 when the product is rounded first and -2^-54 when it is not
+       (a fused multiply-add). The values are read through volatile so that no compiler folds them away. */
+    volatile double e = 7.450580596923828125e-9; /* 2^-27 */
+    volatile double one = 1.0;
+    volatile double minus_one = -1.0;
+    double a = one + e;
+    double b = one - e;
+    double r = a * b + minus_one;
+
+    return r == 0.0;
+}
+
 /* Decode the angles if we are not calculating the normals */
 static int
 prc_decode_angles(prc_context *ctx, prc_tess_3d_compressed *data,
@@ -1422,10 +1444,11 @@ prc_decode_angles(prc_context *ctx, prc_tess_3d_compressed *data,
     uint32_t normal_bin_data_index = 0;
     int k;
 
+    double scale = prc_normal_angle_scale(normal_angle_number_of_bits);
+
     for (k = 0; k < normal_angle_array_size; k++)
     {
-        decoded_angles[k] = data->normal_angle_array[k] *
-            (PRC_PI / 2.0) / ((double)pow(2, normal_angle_number_of_bits) - 1);
+        decoded_angles[k] = data->normal_angle_array[k] * scale;
     }
 
     return 0;

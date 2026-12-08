@@ -3031,6 +3031,14 @@ prc_release_data(prc_context *ctx, prc_data *data)
             {
                 prc_free(ctx, data->views[k].internal_name);
             }
+            if (data->views[k].num_cross_sections > 0 && data->views[k].cross_sections != NULL)
+            {
+                prc_free(ctx, data->views[k].cross_sections);
+            }
+            if (data->views[k].node_array_size > 0 && data->views[k].node_array != NULL)
+            {
+                prc_free(ctx, data->views[k].node_array);
+            }
         }
         prc_free(ctx, data->views);
     }

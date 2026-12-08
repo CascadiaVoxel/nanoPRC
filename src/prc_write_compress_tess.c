@@ -3721,9 +3721,9 @@ static void
 prc_encode_simulate_decoded_normal(prc_vec3 X, prc_vec3 Y, prc_vec3 Z,
     const prc_encode_normal_tuple *t, prc_vec3 *out)
 {
-    double denom = (double)pow(2, PRC_ENCODE_NORMAL_ANGLE_BITS) - 1;
-    double theta = t->theta_q * (PRC_PI / 2.0) / denom;
-    double phi = t->phi_q * (PRC_PI / 2.0) / denom;
+    double scale = prc_normal_angle_scale(PRC_ENCODE_NORMAL_ANGLE_BITS);
+    double theta = t->theta_q * scale;
+    double phi = t->phi_q * scale;
     double cos_phi = prc_taylor_cos(phi);
     double f1 = prc_taylor_cos(theta) * cos_phi;
     double f2 = prc_taylor_sin(theta) * cos_phi;

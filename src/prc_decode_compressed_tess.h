@@ -224,6 +224,16 @@ int prc_compute_edges_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *
    the last bit. */
 double prc_taylor_cos(double x);
 double prc_taylor_sin(double x);
+/* The factor by which a stored normal angle is multiplied to give radians: (pi/2) / (2^angle_bits - 1), the
+   "bit_scale" of the pseudo-code of the compressed tessellation. The decoder and the writer's simulation of it
+   both multiply the stored value by this one number, so that they agree to the last bit: the writer predicts the
+   decoder's reversal decisions, which are signs taken from the decoded normal. Taking the stored value times
+   pi/2 first and dividing after differs in the last bit. */
+double prc_normal_angle_scale(uint32_t angle_bits);
+/* 1 if this build computes a * b + c as a multiplication rounded to double and then an addition, 0 if it fuses
+   them into one rounding. The compressed tessellation needs the first (see CMakeLists.txt); the unit test
+   test_fp_contraction asserts it. */
+int prc_arithmetic_is_unfused(void);
 
 typedef struct norms_and_edge_indices_s norms_and_edge_indices;
 struct norms_and_edge_indices_s

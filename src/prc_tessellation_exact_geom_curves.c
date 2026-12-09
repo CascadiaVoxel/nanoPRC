@@ -634,17 +634,17 @@ prc_evaluate_hermite_compressed(prc_context *ctx, void *params, double input)
 
     prc_vec_sub(p3, p0, &segment_delta);
     segment_length = prc_vec_length_sqrt(segment_delta);
-    if (segment_length <= CURVE_PRECISION)
+    if (segment_length <= PRC_CURVE_NO_LENGTH)
     {
         prc_free(ctx, key_points);
         return p0;
     }
 
-    if (prc_vec_length_sqrt(t0) > CURVE_PRECISION)
+    if (prc_vec_length_sqrt(t0) > PRC_CURVE_NO_LENGTH)
     {
         prc_vec_scale(segment_length / 3.0 / prc_vec_length_sqrt(t0), &t0);
     }
-    if (prc_vec_length_sqrt(t1) > CURVE_PRECISION)
+    if (prc_vec_length_sqrt(t1) > PRC_CURVE_NO_LENGTH)
     {
         prc_vec_scale(segment_length / 3.0 / prc_vec_length_sqrt(t1), &t1);
     }
@@ -1332,7 +1332,7 @@ prc_get_compressed_curve_sample_info(prc_context *ctx, prc_compressed_curve *cur
         sample_info->curve_eval_func = prc_evaluate_circle_compressed;
         sample_info->start = 0;
         sample_info->end = 1;
-        sample_info->num_samples = CURVE_SAMPLES;
+        sample_info->num_samples = prc_exact_geom_params_for(ctx)->curve_samples;
         break;
     }
 
@@ -1343,7 +1343,7 @@ prc_get_compressed_curve_sample_info(prc_context *ctx, prc_compressed_curve *cur
         sample_info->curve_eval_func = prc_evaluate_hermite_compressed;
         sample_info->start = 0;
         sample_info->end = 1;
-        sample_info->num_samples = CURVE_SAMPLES;
+        sample_info->num_samples = prc_exact_geom_params_for(ctx)->curve_samples;
         break;
     }
 
@@ -1374,7 +1374,7 @@ prc_get_compressed_curve_sample_info(prc_context *ctx, prc_compressed_curve *cur
         sample_info->curve_eval_func = prc_evaluate_crv_nurbs;
         sample_info->start = curve->hcg_surface_boundary.reversed ? last : first;
         sample_info->end = curve->hcg_surface_boundary.reversed ? first : last;
-        sample_info->num_samples = CURVE_SAMPLES;
+        sample_info->num_samples = prc_exact_geom_params_for(ctx)->curve_samples;
         break;
     }
 
@@ -1402,7 +1402,7 @@ prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
         sample_info->curve_eval_func = prc_evaluate_crv_nurbs;
         sample_info->start = nurbs->u[nurbs->d];
         sample_info->end = nurbs->u[nurbs->highest_index_of_knots - nurbs->d];
-        sample_info->num_samples = CURVE_SAMPLES;
+        sample_info->num_samples = prc_exact_geom_params_for(ctx)->curve_samples;
         break;
     }
 
@@ -1415,7 +1415,7 @@ prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
         sample_info->curve_eval_func = prc_evaluate_parabola;
         sample_info->start = params.interval.min_value;
         sample_info->end = params.interval.max_value;
-        sample_info->num_samples = CURVE_SAMPLES;
+        sample_info->num_samples = prc_exact_geom_params_for(ctx)->curve_samples;
         break;
     }
 
@@ -1441,7 +1441,7 @@ prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
         sample_info->curve_eval_func = prc_evaluate_hyperbola;
         sample_info->start = params.interval.min_value;
         sample_info->end = params.interval.max_value;
-        sample_info->num_samples = CURVE_SAMPLES;
+        sample_info->num_samples = prc_exact_geom_params_for(ctx)->curve_samples;
         break;
     }
 
@@ -1454,7 +1454,7 @@ prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
         sample_info->curve_eval_func = prc_evaluate_circle;
         sample_info->start = params.interval.min_value;
         sample_info->end = params.interval.max_value;
-        sample_info->num_samples = CURVE_SAMPLES;
+        sample_info->num_samples = prc_exact_geom_params_for(ctx)->curve_samples;
         break;
     }
 
@@ -1467,7 +1467,7 @@ prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
         sample_info->curve_eval_func = prc_evaluate_ellipse;
         sample_info->start = params.interval.min_value;
         sample_info->end = params.interval.max_value;
-        sample_info->num_samples = CURVE_SAMPLES;
+        sample_info->num_samples = prc_exact_geom_params_for(ctx)->curve_samples;
         break;
     }
 
@@ -1480,7 +1480,7 @@ prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
         sample_info->curve_eval_func = prc_evaluate_helix;
         sample_info->start = params.interval.min_value;
         sample_info->end = params.interval.max_value;
-        sample_info->num_samples = CURVE_SAMPLES;
+        sample_info->num_samples = prc_exact_geom_params_for(ctx)->curve_samples;
         break;
     }
 
@@ -1601,7 +1601,7 @@ prc_sample_compressed_curve(prc_context *ctx, prc_data *data,
     prc_exact_geom_transform exact_geom_trans;
     prc_trans_3d transform;
     int code;
-    double tolerance = fmax(CURVE_PRECISION, curve_tolerance);
+    double tolerance = fmax(prc_exact_geom_params_for(ctx)->curve_precision, curve_tolerance);
     prc_nano_brep_compressed_data *curr_ctx_compressed_data;
 
     /* The compressed curve handling needs access to the the reference data
@@ -1946,7 +1946,7 @@ prc_sample_curve(prc_context *ctx, prc_content_wire_edge *curve,
                         dist = sqrt((mid.x - seg_mid.x) * (mid.x - seg_mid.x) +
                             (mid.y - seg_mid.y) * (mid.y - seg_mid.y) +
                             (mid.z - seg_mid.z) * (mid.z - seg_mid.z));
-                        if (dist > CURVE_PRECISION)
+                        if (dist > prc_exact_geom_params_for(ctx)->curve_precision)
                         {
                             subcurve_approx_good = 0;
                             break;
@@ -2032,7 +2032,7 @@ prc_sample_curve(prc_context *ctx, prc_content_wire_edge *curve,
                 dist = sqrt((mid.x - seg_mid.x) * (mid.x - seg_mid.x) +
                     (mid.y - seg_mid.y) * (mid.y - seg_mid.y) +
                     (mid.z - seg_mid.z) * (mid.z - seg_mid.z));
-                if (dist > CURVE_PRECISION)
+                if (dist > prc_exact_geom_params_for(ctx)->curve_precision)
                 {
                     curve_approx_good = 0;
                     break;

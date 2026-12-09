@@ -619,6 +619,33 @@ static int write_face(prc_context *ctx, prc_api_data data, const prc_api_tess *t
         write_material(w, &face->material);
     }
 
+    /* Where the face's colour comes from. The style the library resolved for the face (its own style, or
+       the one an entity reference or a node above gives it) is already in the vertex colours and the
+       material; these fields say how to read them. */
+    json_writer_kv_bool(w, "has_vertex_colors", face->has_vertex_colors);
+    json_writer_kv_bool(w, "vertices_have_style", face->vertices_have_style);
+    json_writer_kv_bool(w, "face_has_single_style", face->face_has_single_style);
+    if (face->face_has_single_style)
+    {
+        json_writer_kv_uint32(w, "single_style_index", face->single_style_index);
+    }
+
+    /* A plain face (no material, no texture) whose file stores no colour for its vertices: every vertex
+       colour is the colour of the face's style (white if it has none), so report it once for the face.
+       With a material the colour is in "material", and the vertex colours are white. */
+    if (tess->type == PRC_API_TESS_3D && !face->is_material && !face->is_texture && !face->has_vertex_colors &&
+        face->face_vertices.num_vertices > 0)
+    {
+        const prc_api_vertex *v0 = &face->face_vertices.vertices[0];
+
+        json_writer_begin_array_compact_key(w, "face_color");
+        json_writer_float(w, v0->color[0]);
+        json_writer_float(w, v0->color[1]);
+        json_writer_float(w, v0->color[2]);
+        json_writer_float(w, v0->color[3]);
+        json_writer_end_array(w);
+    }
+
     /* For the non-compressed 3D case, each face owns an independent vertex
        buffer; for the compressed and wire/markup cases, vertices live on
        the tessellation itself and are emitted once at the tessellation

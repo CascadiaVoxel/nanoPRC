@@ -1398,7 +1398,7 @@ prc_tessellate_planar_face_from_loops(prc_context *ctx, prc_data *data, uint32_t
 
     /* The face is flat, so one evaluation gives the normal for every vertex */
     code = prc_compute_surface_normal(ctx, surface_eval_func, surf_params,
-        poly_verts[0].x, poly_verts[0].y, PLANE_SURFACE_PRECISION, PLANE_SURFACE_PRECISION,
+        poly_verts[0].x, poly_verts[0].y, PRC_PLANE_NORMAL_STEP, PRC_PLANE_NORMAL_STEP,
         poly_verts[0].x - 1.0, poly_verts[0].x + 1.0,
         poly_verts[0].y - 1.0, poly_verts[0].y + 1.0,
         sampling_info, orientation, &normal);
@@ -1600,7 +1600,7 @@ prc_curved_edge_needs_split(prc_context *ctx, surface_func surface_eval_func, vo
    more than the triangle is wide, and the flat triangle faces backwards. Each edge is split or not
    by prc_curved_edge_needs_split alone, so the two triangles on either side of it split it at the
    same points and stay joined. The pieces keep the winding of the triangle they came from.
-   split_depth is 0 on the first call; past PRC_CURVED_EDGE_SPLIT_MAX_DEPTH levels nothing more is
+   split_depth is 0 on the first call; past the quality level's curved_edge_split_max_depth levels nothing more is
    split, which only a triangle far beyond the tolerance would reach. Output as for
    prc_subdivide_curved_triangle */
 int
@@ -1610,7 +1610,7 @@ prc_split_curved_triangle_edges(prc_context *ctx, surface_func surface_eval_func
     prc_vec2 **out_verts, uint32_t *out_num_verts, uint32_t *out_verts_cap,
     uint32_t **out_tris, uint32_t *out_num_triangles, uint32_t *out_tris_cap)
 {
-    int can_split = split_depth < PRC_CURVED_EDGE_SPLIT_MAX_DEPTH;
+    int can_split = split_depth < prc_exact_geom_params_for(ctx)->curved_edge_split_max_depth;
     int s01 = can_split && prc_curved_edge_needs_split(ctx, surface_eval_func, surf_params, uv0, uv1, tolerance, min_len2);
     int s12 = can_split && prc_curved_edge_needs_split(ctx, surface_eval_func, surf_params, uv1, uv2, tolerance, min_len2);
     int s20 = can_split && prc_curved_edge_needs_split(ctx, surface_eval_func, surf_params, uv2, uv0, tolerance, min_len2);
@@ -1695,7 +1695,7 @@ prc_surface_axis_wraps(double start_value, double end_value, uint8_t periodic, d
         return 0;
 
     span = fabs(end_value - start_value);
-    return fabs(span - period) <= SURFACE_PRECISION ? 1 : 0;
+    return fabs(span - period) <= PRC_PERIOD_WRAP_TOLERANCE ? 1 : 0;
 }
 
 static double
@@ -4273,12 +4273,12 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
                 else
                 {
                     code = prc_subdivide_trim_boundary_triangle(ctx, num_loops, loop_samples,
-                        uv00, uv10, uv11, 0, PRC_TRIM_BOUNDARY_SUBDIVIDE_MAX_DEPTH,
+                        uv00, uv10, uv11, 0, prc_exact_geom_params_for(ctx)->trim_boundary_max_depth,
                         &fringe_verts, &fringe_num_verts, &fringe_verts_cap,
                         &fringe_triangles, &fringe_num_triangles, &fringe_tris_cap);
                     if (code >= 0)
                         code = prc_subdivide_trim_boundary_triangle(ctx, num_loops, loop_samples,
-                            uv00, uv11, uv01, 0, PRC_TRIM_BOUNDARY_SUBDIVIDE_MAX_DEPTH,
+                            uv00, uv11, uv01, 0, prc_exact_geom_params_for(ctx)->trim_boundary_max_depth,
                             &fringe_verts, &fringe_num_verts, &fringe_verts_cap,
                             &fringe_triangles, &fringe_num_triangles, &fringe_tris_cap);
                 }
@@ -4478,7 +4478,7 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
 
         code = prc_split_curved_triangle_edges(ctx, surface_eval_func, surf_params,
             fringe_poly_verts[i0], fringe_poly_verts[i1], fringe_poly_verts[i2], 0, tolerance, fringe_min_len2,
-            PRC_CURVED_LOOP_SUBDIVIDE_MAX_DEPTH,
+            prc_exact_geom_params_for(ctx)->curved_loop_max_depth,
             &fringe_verts, &fringe_num_verts, &fringe_verts_cap,
             &fringe_triangles, &fringe_num_triangles, &fringe_tris_cap);
         if (code < 0)
@@ -4503,8 +4503,8 @@ fringe_done:
     if (use_subdivision_fringe && fringe_num_triangles > 0 && grid.vertex_samples_u > 1 && grid.vertex_samples_v > 1)
     {
         /* The cell-lattice step at the deepest split: a point this close to another is a cut next to a corner */
-        double lat_u = (grid.uv[1].x - grid.uv[0].x) / (double)(1u << PRC_TRIM_BOUNDARY_SUBDIVIDE_MAX_DEPTH);
-        double lat_v = (grid.uv[grid.vertex_samples_u].y - grid.uv[0].y) / (double)(1u << PRC_TRIM_BOUNDARY_SUBDIVIDE_MAX_DEPTH);
+        double lat_u = (grid.uv[1].x - grid.uv[0].x) / (double)(1u << prc_exact_geom_params_for(ctx)->trim_boundary_max_depth);
+        double lat_v = (grid.uv[grid.vertex_samples_u].y - grid.uv[0].y) / (double)(1u << prc_exact_geom_params_for(ctx)->trim_boundary_max_depth);
 
         if (lat_u > 0.0 && lat_v > 0.0)
         {

@@ -73,52 +73,78 @@ typedef struct prc_uint32_pair_s
 
 #define ANA_CURVE_SAMPLE 4
 
-#define CURVE_SAMPLES 32
-#define SURFACE_SAMPLES 32
 /* How far apart the end of one coedge and the start of the next may be before the loop is taken to
    be broken. At 1e-6 the loops of some real files were all taken as broken, and a face with no
    unbroken loop is drawn as its whole surface */
 #define LOOP_DEGENERACY_TEST 1e-3
-#define CURVE_PRECISION 1e-1
-#define SURFACE_PRECISION 1e-4
-#define SURFACE_MAX_SAMPLES 1024
-#define CYLINDER_SURFACE_PRECISION 1e-2
-#define CYLINDER_MAX_SAMPLES 128
-#define CONE_SURFACE_PRECISION 1e-2
-#define CONE_MAX_SAMPLES 128
-#define SPHERE_SURFACE_PRECISION 1e-2
-#define SPHERE_MAX_SAMPLES 128
-#define TORUS_SURFACE_PRECISION 1e-2
-#define TORUS_MAX_SAMPLES 128
-#define CYLINDRICAL_SURFACE_PRECISION 1e-2
-#define CYLINDRICAL_MAX_SAMPLES 128
-#define EXTRUSION_SURFACE_PRECISION 1e-1
-#define EXTRUSION_MAX_SAMPLES 128
-#define RULED_SURFACE_PRECISION 1e-1
-#define RULED_MAX_SAMPLES 128
-#define REVOLUTION_SURFACE_PRECISION 1e-1
-#define REVOLUTION_MAX_SAMPLES 128
-#define PLANE_MAX_SAMPLES 4
-#define PLANE_SURFACE_PRECISION 1e-2
-#define NURBS_SURFACE_PRECISION 1e-4
-#define NURBS_MAX_SAMPLES 1024
+
+/* Numbers that look like precisions but are not part of how finely a surface or a curve is drawn: they
+   decide a fact about the geometry, or step a numerical derivative, so they are the same at every
+   quality level and are not in prc_exact_geom_params. */
+/* How close a face's span in one parameter must be to the surface's period for the face to be taken
+   as going all the way round */
+#define PRC_PERIOD_WRAP_TOLERANCE 1e-4
+/* The step of the numerical derivative that gives the normal of a flat face */
+#define PRC_PLANE_NORMAL_STEP 1e-2
+/* A curve segment or a tangent shorter than this is taken as having no length (it is not divided by) */
+#define PRC_CURVE_NO_LENGTH 1e-1
    /* Largest B-spline degree the fixed-size basis function buffers below can hold */
 #define PRC_BSPLINE_MAX_DEGREE 15
-/* Safety cap on prc_subdivide_curved_triangle's recursion (3^depth leaf
-   triangles worst case per boundary ear-clip triangle). Kept low for now
-   while debugging -- raise once the trim shape itself is confirmed correct */
-#define PRC_CURVED_LOOP_SUBDIVIDE_MAX_DEPTH 3
-/* Cap on prc_split_curved_triangle_edges's recursion, each level halving at least one edge in uv */
-#define PRC_CURVED_EDGE_SPLIT_MAX_DEPTH 12
 /* Caps on the passes of the two fringe diagonal swaps (each pass swaps a triangle at most once) */
 #define PRC_FRINGE_DELAUNAY_MAX_PASSES 256
 #define PRC_FRINGE_SWAP_MAX_PASSES 8
-   /* Depth of prc_subdivide_trim_boundary_triangle's midpoint splits: a piece
-      at this depth has edges 2^-depth of the grid cell's. Only the pieces the
-      trim curve crosses are split again, so the count grows about 2x per
-      level along the curve, not 4x */
-#define PRC_TRIM_BOUNDARY_SUBDIVIDE_MAX_DEPTH 7
 #define VERTEX_COINCIDENCE_TOLERANCE 1e-7
+
+/* How finely exact geometry is drawn: every number that sets the fineness of a curve or a surface
+   sample, or the depth of a subdivision, and nothing else. There is one of these for each quality level
+   (prc_api_quality), and the tessellation code reads it through prc_exact_geom_params(ctx); it never
+   tests the level itself. PRC_API_QUALITY_EXACT holds the values that were fixed numbers before the
+   quality setting existed, so its output is the output of that time. */
+typedef struct prc_exact_geom_params_s
+{
+    /* Curves */
+    uint32_t curve_samples;
+    double curve_precision;
+    /* A surface of no particular type, and one of each type */
+    uint32_t surface_samples;
+    double surface_precision;
+    uint32_t surface_max_samples;
+    double cylinder_precision;
+    uint32_t cylinder_max_samples;
+    double cone_precision;
+    uint32_t cone_max_samples;
+    double sphere_precision;
+    uint32_t sphere_max_samples;
+    double torus_precision;
+    uint32_t torus_max_samples;
+    double cylindrical_precision;
+    uint32_t cylindrical_max_samples;
+    double extrusion_precision;
+    uint32_t extrusion_max_samples;
+    double ruled_precision;
+    uint32_t ruled_max_samples;
+    double revolution_precision;
+    uint32_t revolution_max_samples;
+    double plane_precision;
+    uint32_t plane_max_samples;
+    double nurbs_precision;
+    uint32_t nurbs_max_samples;
+    /* Depth of prc_subdivide_trim_boundary_triangle's midpoint splits: a piece at this depth has edges
+       2^-depth of the grid cell's. Only the pieces the trim curve crosses are split again, so the count
+       grows about 2x per level along the curve, not 4x */
+    uint32_t trim_boundary_max_depth;
+    /* Safety cap on prc_subdivide_curved_triangle's recursion (3^depth leaf triangles worst case per
+       boundary ear-clip triangle). Kept low for now while debugging -- raise once the trim shape itself
+       is confirmed correct */
+    uint32_t curved_loop_max_depth;
+    /* Cap on prc_split_curved_triangle_edges's recursion, each level halving at least one edge in uv */
+    uint32_t curved_edge_split_max_depth;
+} prc_exact_geom_params;
+
+/* The numbers for the quality level of this context. Never NULL. */
+const prc_exact_geom_params *prc_exact_geom_params_for(const prc_context *ctx);
+/* The numbers of one level, for a test that compares the levels; a value outside the three gives FAST's */
+const prc_exact_geom_params *prc_exact_geom_params_of_level(int quality_level);
 
 /* A standard type for curve sampling */
 typedef prc_vec3(*curve_func)(prc_context *ctx, void *params, double input);

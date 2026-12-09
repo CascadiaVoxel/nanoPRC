@@ -4049,6 +4049,7 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
                that colour stands, as it does in Adobe Acrobat. In 3D-PDF-Machine-BOM.stream-211 the case is
                tan and see-through by its parent's style, over faces that each name a lavender of their own. */
             uint8_t reference_style_forced = 0;
+            uint8_t style_from_reference = 0;
             int32_t forced_style_index;
             uint32_t forced_file_index;
 
@@ -4056,7 +4057,7 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
             {
                 code = prc_api_helper_get_style_index_from_leaf(ctx, data, face_index,
                     (prc_api_object_style *)api_tess->style_leaf, &forced_style_index,
-                    &forced_file_index, &reference_style_forced, NULL);
+                    &forced_file_index, &reference_style_forced, &style_from_reference);
                 if (code < 0)
                 {
                     prc_error(ctx, code,
@@ -4065,36 +4066,46 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
                 }
             }
 
-            /* line_attributes is biased */
-            face_out_reserved->style->face_style_index = face.line_attributes[0] - 1;
-
-            /* Use the tessellation file index */
-            code = prc_api_helper_get_face_style(ctx, data_in, file_index,
-                face_out_reserved->style->face_style_index, 1.0,
-                is_uncompressed_with_no_texture_entities,
-                &api_tess->is_material, &has_texture, &is_pure_color,
-                &api_tess->tess_material, face_out_reserved->style, face_color,
-                api_tess, face_out, &has_ref_style_defined);
-            if (code < 0)
+            /* An entity reference to the item that names a style and carries ChildHeritColor or
+               ParentHeritColor gives its style to every face, whatever style the face names in its own
+               data, as it does for a compressed tessellation (the style walk reports it in
+               style_from_reference). In 3dpdf-Aero-Turbine.stream-105 (prc-db) the reference of the outer
+               engine cover names a grey material while each of the cover's faces names a pale yellow
+               colour, and Adobe Acrobat draws the cover grey. A reference that carries neither flag leaves
+               the face's own style as it was. */
+            if (!style_from_reference)
             {
-                prc_error(ctx, PRC_API_ERROR_PARAMETER, "Failed to get face style in prc_api_get_tessellation_vertices\n");
-                goto uncompressed_failure;
-            }
+                /* line_attributes is biased */
+                face_out_reserved->style->face_style_index = face.line_attributes[0] - 1;
 
-            /* The face's own style has replaced the one from the reference data, so
-               its colour is the face's (unless forced above): pure_color was taken
-               from the reference data's style earlier, before this. In
-               3D_PDF_Pump_Maintenance_Manual.stream-359 every part names style 0
-               (black, for its edges) and every face names style 1 (the part's
-               colour); the whole pump drew black. */
-            if (!reference_style_forced)
-            {
-                uncompressed_data.has_pure_color = is_pure_color;
-                if (is_pure_color)
+                /* Use the tessellation file index */
+                code = prc_api_helper_get_face_style(ctx, data_in, file_index,
+                    face_out_reserved->style->face_style_index, 1.0,
+                    is_uncompressed_with_no_texture_entities,
+                    &api_tess->is_material, &has_texture, &is_pure_color,
+                    &api_tess->tess_material, face_out_reserved->style, face_color,
+                    api_tess, face_out, &has_ref_style_defined);
+                if (code < 0)
                 {
-                    for (k = 0; k < 4; k++)
+                    prc_error(ctx, PRC_API_ERROR_PARAMETER, "Failed to get face style in prc_api_get_tessellation_vertices\n");
+                    goto uncompressed_failure;
+                }
+
+                /* The face's own style has replaced the one from the reference data, so
+                   its colour is the face's (unless forced above): pure_color was taken
+                   from the reference data's style earlier, before this. In
+                   3D_PDF_Pump_Maintenance_Manual.stream-359 every part names style 0
+                   (black, for its edges) and every face names style 1 (the part's
+                   colour); the whole pump drew black. */
+                if (!reference_style_forced)
+                {
+                    uncompressed_data.has_pure_color = is_pure_color;
+                    if (is_pure_color)
                     {
-                        uncompressed_data.pure_color[k] = face_color[k];
+                        for (k = 0; k < 4; k++)
+                        {
+                            uncompressed_data.pure_color[k] = face_color[k];
+                        }
                     }
                 }
             }

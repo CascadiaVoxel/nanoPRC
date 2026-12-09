@@ -1711,6 +1711,55 @@ prc_get_surface_param(double start_value, double end_value, uint32_t index,
     return start_value + (end_value - start_value) * ((double)index / denominator);
 }
 
+/* The sag tolerance of a face for a level whose tolerance is relative (surface_tolerance_rel): that fraction of
+   the diagonal of the box of the starting grid's points, or surface_tolerance_floor_rel times the body's
+   diagonal if that is larger, or min_tolerance if that is. */
+static double
+prc_exact_geom_face_tolerance(prc_context *ctx, const prc_exact_geom_params *qp, surface_func surface_eval_func,
+    prc_surface_params *surf_params, double start_u, double end_u, double start_v, double end_v,
+    uint32_t vertex_samples_u, uint32_t vertex_samples_v, uint8_t wrap_u, uint8_t wrap_v, double min_tolerance)
+{
+    prc_vec3 lo, hi;
+    uint32_t i, j;
+    double diagonal, tolerance;
+
+    lo.x = lo.y = lo.z = hi.x = hi.y = hi.z = 0.0;
+    for (j = 0; j < vertex_samples_v; j++)
+    {
+        for (i = 0; i < vertex_samples_u; i++)
+        {
+            prc_vec3 p = surface_eval_func(ctx, surf_params,
+                prc_get_surface_param(start_u, end_u, i, vertex_samples_u, wrap_u),
+                prc_get_surface_param(start_v, end_v, j, vertex_samples_v, wrap_v));
+
+            if (i == 0 && j == 0)
+            {
+                lo = p;
+                hi = p;
+            }
+            if (p.x < lo.x) lo.x = p.x;
+            if (p.y < lo.y) lo.y = p.y;
+            if (p.z < lo.z) lo.z = p.z;
+            if (p.x > hi.x) hi.x = p.x;
+            if (p.y > hi.y) hi.y = p.y;
+            if (p.z > hi.z) hi.z = p.z;
+        }
+    }
+    diagonal = sqrt((hi.x - lo.x) * (hi.x - lo.x) + (hi.y - lo.y) * (hi.y - lo.y) + (hi.z - lo.z) * (hi.z - lo.z));
+    /* A body whose size is not known is as large as the largest face seen so far, whose grid this is a part of
+       (a face with no loops, such as an untrimmed patch, has no loops to take it from) */
+    if (!ctx->exact_geom_body_diagonal_known && diagonal > ctx->exact_geom_body_diagonal && diagonal < 1e12)
+        ctx->exact_geom_body_diagonal = diagonal;
+    tolerance = qp->surface_tolerance_rel * diagonal;
+    if (tolerance < qp->surface_tolerance_floor_rel * ctx->exact_geom_body_diagonal)
+        tolerance = qp->surface_tolerance_floor_rel * ctx->exact_geom_body_diagonal;
+    /* and never finer than the precision the surface's type has at every level (EXACT's): a body or a face
+       that is tiny is not asked for a grid finer than the numbers it can be drawn with */
+    if (tolerance < min_tolerance)
+        tolerance = min_tolerance;
+    return tolerance;
+}
+
 static int
 prc_build_regular_grid(prc_context *ctx, surface_func surface_eval_func, prc_surface_params *surf_params,
     const prc_surface_sampling_info *sampling_info_in, uint8_t orientation, prc_regular_grid *grid_out)
@@ -1729,6 +1778,7 @@ prc_build_regular_grid(prc_context *ctx, surface_func surface_eval_func, prc_sur
     uint8_t wrap_u, wrap_v;
     uint32_t vertex_samples_u, vertex_samples_v, cell_count_u, cell_count_v;
     uint8_t surface_approx_good = 0;
+    const prc_exact_geom_params *qp = prc_exact_geom_params_for(ctx);
     int code;
 
     wrap_u = prc_surface_axis_wraps(start_u, end_u, sampling_info.u_periodic, sampling_info.u_period);
@@ -1737,6 +1787,21 @@ prc_build_regular_grid(prc_context *ctx, surface_func surface_eval_func, prc_sur
     vertex_samples_v = wrap_v ? (num_samples_v - 1) : num_samples_v;
     cell_count_u = wrap_u ? vertex_samples_u : (vertex_samples_u - 1);
     cell_count_v = wrap_v ? vertex_samples_v : (vertex_samples_v - 1);
+
+    if (qp->surface_tolerance_rel > 0.0)
+    {
+        /* The sag tolerance is a fraction of the face's own size, measured on the starting grid, but not
+           below a fraction of the body's size: a small face is not refined to the point of waste */
+        double tolerance = prc_exact_geom_face_tolerance(ctx, qp, surface_eval_func, surf_params,
+            start_u, end_u, start_v, end_v, vertex_samples_u, vertex_samples_v, wrap_u, wrap_v,
+            precision_u > precision_v ? precision_u : precision_v);
+
+        if (tolerance > 0.0)
+        {
+            precision_u = tolerance;
+            precision_v = tolerance;
+        }
+    }
 
     while (!surface_approx_good)
     {
@@ -3333,13 +3398,68 @@ prc_trim_clip_orient(prc_vec2 *poly, int n, double s)
     }
 }
 
+/* A loop that lies wholly inside the triangle, with no other loop in it and the triangle's three corners outside
+   the region: the region inside the triangle is the loop's own polygon. Appends it, ear clipped with the
+   triangle's orientation, and sets *done to 1. (A hole inside the triangle, or a loop that is not the region's
+   outer boundary, is left to the caller: the triangle is then not a polygon of one boundary.) */
+static int
+prc_trim_clip_whole_loop(prc_context *ctx, uint32_t num_loops, const prc_loop_samples *loop_samples, uint32_t loop_index,
+    const prc_vec2 *tri, double s, double eps,
+    prc_vec2 **out_verts, uint32_t *out_num_verts, uint32_t *out_verts_cap,
+    uint32_t **out_tris, uint32_t *out_num_triangles, uint32_t *out_tris_cap, int *done)
+{
+    const prc_loop_samples *loop = &loop_samples[loop_index];
+    uint32_t count = loop->num_samples - 1, li, si;
+    prc_vec2 poly[PRC_TRIM_CLIP_MAX_POLY];
+    int tris_idx[3 * PRC_TRIM_CLIP_MAX_POLY];
+    int nt, i, k;
+
+    if (!loop->is_outer_loop || count < 3 || count > PRC_TRIM_CLIP_MAX_POLY)
+        return 0;
+    for (k = 0; k < 3; k++)
+        if (prc_point_inside_trimmed_region(num_loops, loop_samples, tri[k]))
+            return 0;
+    /* nothing else may touch the triangle */
+    for (li = 0; li < num_loops; li++)
+    {
+        const prc_loop_samples *other = &loop_samples[li];
+        uint32_t other_count = (other->num_samples > 0) ? (other->num_samples - 1) : 0;
+
+        if (li == loop_index || other->is_point_loop || other->wind_u != 0 || other->wind_v != 0 || other_count < 2)
+            continue;
+        for (si = 0; si < other_count; si++)
+        {
+            double t0, t1;
+
+            if (prc_trim_clip_segment(other->uv_samples[si], other->uv_samples[(si + 1) % other_count], tri, s, &t0, &t1))
+                return 0;
+        }
+    }
+    for (i = 0; i < (int)count; i++)
+        poly[i] = loop->uv_samples[i];
+    prc_trim_clip_orient(poly, (int)count, s);
+    nt = prc_trim_clip_ear_clip(poly, (int)count, s, eps, tris_idx, PRC_TRIM_CLIP_MAX_POLY);
+    if (nt <= 0)
+        return 0;
+    for (i = 0; i < nt; i++)
+    {
+        int code = prc_fringe_append_triangle(ctx, poly[tris_idx[i * 3]], poly[tris_idx[i * 3 + 1]], poly[tris_idx[i * 3 + 2]],
+            out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap);
+
+        if (code < 0)
+            return code;
+    }
+    *done = 1;
+    return 0;
+}
+
 /* One chain of consecutive loop segments (and no other part of any loop) passes through the triangle,
    entering through one of its edges and leaving through one: the part of the triangle inside the trimmed
    region is then the polygon made by the chain and the triangle's own boundary, on the side the region
    is. Appends it, ear clipped with the triangle's orientation, and sets *done to 1. When the loops pass
-   through the triangle any other way (a second chain, a loop wholly inside it, a chain that starts or ends
-   inside it, one that touches a corner) nothing is appended and *done stays 0: the caller splits the
-   triangle instead */
+   through the triangle any other way (a second chain, a chain that starts or ends inside it, one that touches
+   a corner) nothing is appended and *done stays 0: the caller splits the triangle instead. A loop wholly
+   inside it is the other case it takes (prc_trim_clip_whole_loop). */
 static int
 prc_trim_clip_single_chain(prc_context *ctx, uint32_t num_loops, const prc_loop_samples *loop_samples,
     prc_vec2 uv0, prc_vec2 uv1, prc_vec2 uv2,
@@ -3389,7 +3509,22 @@ prc_trim_clip_single_chain(prc_context *ctx, uint32_t num_loops, const prc_loop_
         if (!any)
             continue;
         if (!found_start)
-            return 0;   /* every segment cuts it: the loop surrounds or fills the triangle */
+        {
+            /* every segment cuts it: the loop surrounds the triangle, fills it, or lies wholly inside it. Inside
+               it, with the corners outside the region, the loop is the region. */
+            int wholly_inside = 1;
+
+            for (si = 0; si < count && wholly_inside; si++)
+            {
+                prc_trim_clip_segment(loop->uv_samples[si], loop->uv_samples[(si + 1) % count], tri, s, &t0, &t1);
+                if (t0 > 1e-12 || t1 < 1.0 - 1e-12)
+                    wholly_inside = 0;
+            }
+            if (wholly_inside)
+                return prc_trim_clip_whole_loop(ctx, num_loops, loop_samples, li, tri, s, eps,
+                    out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap, done);
+            return 0;
+        }
         for (steps = 1; steps <= count; steps++)
         {
             uint32_t sj = (start + steps) % count;
@@ -4291,6 +4426,186 @@ prc_surface_uv_scales(prc_context *ctx, surface_func surface_eval_func, void *su
     }
 }
 
+/* The normal of the surface for a vertex that the stitch adds */
+typedef struct prc_stitch_normal_ctx_s
+{
+    prc_context *ctx;
+    surface_func surface_eval_func;
+    void *surf_params;
+    const prc_surface_sampling_info *sampling_info;
+    uint8_t orientation;
+} prc_stitch_normal_ctx;
+
+static int
+prc_stitch_normal_at(void *user, double u, double v, prc_vec3 *normal)
+{
+    const prc_stitch_normal_ctx *nc = (const prc_stitch_normal_ctx *)user;
+
+    return prc_compute_loop_vertex_normal(nc->ctx, nc->surface_eval_func, nc->surf_params, u, v,
+        nc->sampling_info->precision_u, nc->sampling_info->precision_v, nc->sampling_info, nc->orientation, normal);
+}
+
+/* How far the stitch may move or add a point: a thousandth of the body's diagonal, or if that is not known, of
+   the diagonal of the box of the face's loops */
+static double
+prc_stitch_max_distance(const prc_context *ctx, uint32_t num_loops, const prc_loop_samples *loops)
+{
+    double lo[3] = { 1e300, 1e300, 1e300 }, hi[3] = { -1e300, -1e300, -1e300 }, d = 0.0;
+    uint32_t li, si;
+    int c;
+
+    if (ctx->exact_geom_body_diagonal > 0.0)
+        return 1e-3 * ctx->exact_geom_body_diagonal;
+    for (li = 0; li < num_loops; li++)
+        for (si = 0; loops[li].samples != NULL && si < loops[li].num_samples; si++)
+        {
+            double q[3];
+
+            q[0] = loops[li].samples[si].x; q[1] = loops[li].samples[si].y; q[2] = loops[li].samples[si].z;
+            for (c = 0; c < 3; c++)
+            {
+                if (q[c] < lo[c]) lo[c] = q[c];
+                if (q[c] > hi[c]) hi[c] = q[c];
+            }
+        }
+    for (c = 0; c < 3; c++)
+        if (hi[c] >= lo[c])
+            d += (hi[c] - lo[c]) * (hi[c] - lo[c]);
+    return 1e-3 * sqrt(d);
+}
+
+/* The grid of a trimmed face for a level that adapts it to the trim (grid_narrow_to_loops, grid_width_cells).
+   Starts from *sampling_info and returns the sampling to use in *out, or leaves *out alone and returns 0 if
+   neither applies. Neither is done for a face whose loops go round the surface. */
+static int
+prc_adapt_sampling_to_trim(prc_context *ctx, const prc_exact_geom_params *qp, surface_func surface_eval_func,
+    prc_surface_params *surf_params, const prc_surface_sampling_info *sampling_info,
+    uint32_t num_loops, const prc_loop_samples *loop_samples, uint8_t has_wrapping_loop,
+    prc_surface_sampling_info *out)
+{
+    prc_surface_sampling_info cur = *sampling_info;
+    int changed = 0;
+    uint32_t li, si;
+
+    if (has_wrapping_loop || num_loops == 0)
+        return 0;
+
+    if (qp->grid_narrow_to_loops)
+    {
+        /* The box of the loops in uv, with a margin of 5%. A loop that winds round the domain, or has no uv
+           samples, means the whole domain is wanted. The box is only used if it is under half the domain
+           in an axis. */
+        double lo_u = 1e300, hi_u = -1e300, lo_v = 1e300, hi_v = -1e300;
+        int ok = 1;
+
+        for (li = 0; li < num_loops && ok; li++)
+        {
+            if (loop_samples[li].wind_u != 0 || loop_samples[li].wind_v != 0 || loop_samples[li].uv_samples == NULL)
+                ok = 0;
+            for (si = 0; ok && si < loop_samples[li].num_samples; si++)
+            {
+                prc_vec2 q = loop_samples[li].uv_samples[si];
+
+                if (q.x < lo_u) lo_u = q.x;
+                if (q.x > hi_u) hi_u = q.x;
+                if (q.y < lo_v) lo_v = q.y;
+                if (q.y > hi_v) hi_v = q.y;
+            }
+        }
+        if (ok && hi_u > lo_u && hi_v > lo_v)
+        {
+            double mu = 0.05 * (hi_u - lo_u), mv = 0.05 * (hi_v - lo_v);
+            double nu0 = lo_u - mu, nu1 = hi_u + mu, nv0 = lo_v - mv, nv1 = hi_v + mv;
+
+            if (nu0 < cur.start_u) nu0 = cur.start_u;
+            if (nu1 > cur.end_u) nu1 = cur.end_u;
+            if (nv0 < cur.start_v) nv0 = cur.start_v;
+            if (nv1 > cur.end_v) nv1 = cur.end_v;
+            if (nu0 < nu1 && nv0 < nv1 &&
+                (nu1 - nu0 < 0.5 * (cur.end_u - cur.start_u) || nv1 - nv0 < 0.5 * (cur.end_v - cur.start_v)))
+            {
+                prc_surface_sampling_info base = cur;
+
+                if (nu1 - nu0 < 0.5 * (base.end_u - base.start_u))
+                {
+                    cur.start_u = nu0;
+                    cur.end_u = nu1;
+                    cur.u_periodic = 0;
+                }
+                if (nv1 - nv0 < 0.5 * (base.end_v - base.start_v))
+                {
+                    cur.start_v = nv0;
+                    cur.end_v = nv1;
+                    cur.v_periodic = 0;
+                }
+                changed = 1;
+            }
+        }
+    }
+
+    if (qp->grid_width_cells > 0.0)
+    {
+        /* Cells across the mean width of the region (twice its area over its perimeter, on the surface), so
+           that a thin region is not left with a single row. Not more than the type's maximum. */
+        double area_out = 0.0, area_hole = 0.0, perim = 0.0, scale_u = 1.0, scale_v = 1.0;
+        int ok = 1;
+
+        for (li = 0; li < num_loops; li++)
+        {
+            const prc_loop_samples *loop = &loop_samples[li];
+            double twice_area = 0.0;
+
+            if (loop->uv_samples == NULL || loop->samples == NULL || loop->num_samples < 3)
+            {
+                ok = 0;
+                break;
+            }
+            for (si = 0; si < loop->num_samples; si++)
+            {
+                uint32_t sj = (si + 1) % loop->num_samples;
+
+                twice_area += loop->uv_samples[si].x * loop->uv_samples[sj].y - loop->uv_samples[sj].x * loop->uv_samples[si].y;
+                perim += prc_vec_dist_between_two_points(loop->samples[si], loop->samples[sj]);
+            }
+            twice_area = fabs(twice_area) * 0.5;
+            if (loop->is_outer_loop)
+                area_out += twice_area;
+            else
+                area_hole += twice_area;
+        }
+        if (ok && perim > 0.0 && area_out > area_hole)
+        {
+            double width, extent_u, extent_v;
+
+            prc_surface_uv_scales(ctx, surface_eval_func, surf_params, &cur, &scale_u, &scale_v);
+            width = 2.0 * (area_out - area_hole) * scale_u * scale_v / perim;
+            extent_u = (cur.end_u - cur.start_u) * scale_u;
+            extent_v = (cur.end_v - cur.start_v) * scale_v;
+            if (width > 0.0)
+            {
+                double need_u = qp->grid_width_cells * extent_u / width + 1.0;
+                double need_v = qp->grid_width_cells * extent_v / width + 1.0;
+
+                /* a type with no room above its starting count (max_samples 0 or lower) is left as it is: it is
+                   not refined, and its count is not to be lowered to its maximum */
+                if (!cur.u_linear && cur.max_samples_u > cur.num_samples_u && need_u > cur.num_samples_u)
+                {
+                    cur.num_samples_u = (need_u > cur.max_samples_u) ? cur.max_samples_u : (uint32_t)need_u;
+                    changed = 1;
+                }
+                if (!cur.v_linear && cur.max_samples_v > cur.num_samples_v && need_v > cur.num_samples_v)
+                {
+                    cur.num_samples_v = (need_v > cur.max_samples_v) ? cur.max_samples_v : (uint32_t)need_v;
+                    changed = 1;
+                }
+            }
+        }
+    }
+    if (changed)
+        *out = cur;
+    return changed;
+}
+
 /* Tessellates a curved (Cone/Cylinder/Sphere/Torus) face bounded by loop(s),
    whether a genuine simple closed trim polygon or a loop that winds around a
    periodic uv axis (degenerating to a line rather than an enclosed area in
@@ -4309,15 +4624,25 @@ prc_surface_uv_scales(prc_context *ctx, surface_func surface_eval_func, void *su
    projected rather than closed-form, where ear-clip's boundary-conforming
    chords are prone to fan/spike artifacts at sharp corners or noisy
    projected points; Cone/Cylinder/Sphere/Torus keep the original ear-clip
-   fringe unchanged */
+   fringe unchanged.
+   loop_to_mesh takes the loops' 3D samples, which have been moved into the surface's own frame, back to the
+   frame of the mesh (NULL if they are in it); only the stitch (trim_boundary_stitch) uses it */
 static int
 prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_index,
     uint32_t face_index, uint32_t geom_count, uint8_t orientation,
     surface_func surface_eval_func, prc_surface_params *surf_params,
     const prc_surface_sampling_info *sampling_info,
     uint32_t num_loops, prc_loop_samples *loop_samples, uint8_t has_wrapping_loop, uint8_t wrap_axis,
-    uint8_t use_subdivision_fringe)
+    uint8_t use_subdivision_fringe, const prc_exact_geom_transform *loop_to_mesh)
 {
+    const prc_exact_geom_params *qp = prc_exact_geom_params_for(ctx);
+    prc_loop_segment_index *stitch_index = NULL;
+    float *surface_positions = NULL;
+    uint8_t *pulled = NULL;
+    prc_vec2 *all_uv = NULL;
+    uint32_t stitch_extra = 0;
+    double stitch_distance = 0.0;
+    prc_surface_sampling_info adapted_info;
     prc_regular_grid grid = { 0 };
     uint8_t *cell_inside = NULL;
     uint32_t cell_count_u, cell_count_v, i, j, k;
@@ -4345,6 +4670,10 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
     uint32_t v, t;
     int code;
     uint8_t *cell_processed = NULL;
+
+    if (prc_adapt_sampling_to_trim(ctx, prc_exact_geom_params_for(ctx), surface_eval_func, surf_params, sampling_info,
+            num_loops, loop_samples, has_wrapping_loop, &adapted_info))
+        sampling_info = &adapted_info;
 
     code = prc_build_regular_grid(ctx, surface_eval_func, surf_params, sampling_info, orientation, &grid);
     if (code < 0)
@@ -4944,6 +5273,17 @@ fringe_done:
 
     total_verts = grid_num_verts + fringe_num_verts;
     total_triangles = num_kept_triangles + fringe_num_triangles;
+    if (total_triangles == 0)
+    {
+        /* A region smaller than the level's cells can come out with nothing to draw. The face is left with no
+           tessellation (the caller makes it an empty face), which is not an error. */
+        prc_free(ctx, grid.uv);
+        prc_free(ctx, grid.verts);
+        prc_free(ctx, kept_triangles);
+        prc_free(ctx, fringe_verts);
+        prc_free(ctx, fringe_triangles);
+        return 0;
+    }
 
     data->exact_geom_tess_part[geom_count].shells[shell_index].faces[face_index].tess_data =
         (prc_exact_geom_tess_data *)prc_calloc(ctx, 1, sizeof(prc_exact_geom_tess_data));
@@ -4974,10 +5314,48 @@ fringe_done:
     memcpy(tess_data->vertices, grid.verts, grid_num_verts * sizeof(prc_exact_geom_vertex));
     prc_free(ctx, grid.verts);
 
+    if (qp->trim_boundary_stitch)
+    {
+        stitch_distance = prc_stitch_max_distance(ctx, num_loops, loop_samples);
+        if (fringe_num_verts > 0)
+        {
+            stitch_index = prc_loop_segment_index_new(ctx, num_loops, loop_samples, loop_to_mesh);
+            surface_positions = (float *)prc_malloc(ctx, (size_t)fringe_num_verts * 3 * sizeof(float));
+            pulled = (uint8_t *)prc_calloc(ctx, fringe_num_verts, sizeof(uint8_t));
+            if (stitch_index == NULL || surface_positions == NULL || pulled == NULL)
+            {
+                /* not stitched; the face is still drawn */
+                prc_loop_segment_index_free(ctx, stitch_index);
+                prc_free(ctx, surface_positions);
+                prc_free(ctx, pulled);
+                stitch_index = NULL;
+                surface_positions = NULL;
+                pulled = NULL;
+            }
+        }
+    }
+
     for (v = 0; v < fringe_num_verts; v++)
     {
         prc_vec3 position = surface_eval_func(ctx, surf_params, fringe_verts[v].x, fringe_verts[v].y);
         prc_vec3 normal;
+
+        if (stitch_index != NULL)
+        {
+            /* Pull: a vertex on a loop segment goes onto the loop's own polyline (undone below where it turns a
+               triangle round) */
+            prc_vec3 on_loop;
+
+            surface_positions[(size_t)v * 3 + 0] = (float)position.x;
+            surface_positions[(size_t)v * 3 + 1] = (float)position.y;
+            surface_positions[(size_t)v * 3 + 2] = (float)position.z;
+            if (prc_loop_segment_index_pull(stitch_index, fringe_verts[v], &on_loop) &&
+                prc_vec_dist_between_two_points(on_loop, position) <= stitch_distance)
+            {
+                position = on_loop;
+                pulled[v] = 1;
+            }
+        }
 
         code = prc_compute_loop_vertex_normal(ctx, surface_eval_func, surf_params,
             fringe_verts[v].x, fringe_verts[v].y,
@@ -4985,6 +5363,9 @@ fringe_done:
             sampling_info, orientation, &normal);
         if (code < 0)
         {
+            prc_loop_segment_index_free(ctx, stitch_index);
+            prc_free(ctx, surface_positions);
+            prc_free(ctx, pulled);
             prc_free(ctx, grid.uv);
             prc_free(ctx, kept_triangles);
             prc_free(ctx, fringe_verts);
@@ -5001,6 +5382,18 @@ fringe_done:
         tess_data->vertices[idx].normal[2] = (float)normal.z;
     }
 
+    if (stitch_index != NULL)
+    {
+        (void)prc_stitch_revert_bad_pulls(tess_data->vertices + grid_num_verts, surface_positions, pulled,
+            fringe_triangles, fringe_num_triangles);
+        prc_loop_segment_index_free(ctx, stitch_index);
+        stitch_index = NULL;
+    }
+    prc_free(ctx, surface_positions);
+    prc_free(ctx, pulled);
+    surface_positions = NULL;
+    pulled = NULL;
+
     /* Turn round the slivers that face backwards, now their corners are on the surface */
     {
         uint32_t num_swaps = 0;
@@ -5016,13 +5409,30 @@ fringe_done:
             return code;
         }
     }
+    if (qp->trim_boundary_stitch)
+    {
+        /* The uv of every vertex, with room for the loop points the stitch adds */
+        uint32_t extra = 0, li;
+
+        for (li = 0; li < num_loops; li++)
+            if (loop_samples[li].uv_samples != NULL && loop_samples[li].samples != NULL && loop_samples[li].num_samples > 1)
+                extra += loop_samples[li].num_samples - 1;
+        all_uv = (prc_vec2 *)prc_calloc(ctx, (size_t)total_verts + extra, sizeof(prc_vec2));
+        if (all_uv != NULL)
+        {
+            memcpy(all_uv, grid.uv, (size_t)grid_num_verts * sizeof(prc_vec2));
+            memcpy(all_uv + grid_num_verts, fringe_verts, (size_t)fringe_num_verts * sizeof(prc_vec2));
+        }
+        stitch_extra = extra;
+    }
     prc_free(ctx, grid.uv);
     prc_free(ctx, fringe_verts);
 
     tess_data->number_of_triangles = total_triangles;
-    tess_data->triangles = (uint32_t *)prc_calloc(ctx, total_triangles * 3, sizeof(uint32_t));
+    tess_data->triangles = (uint32_t *)prc_calloc(ctx, total_triangles > 0 ? (size_t)total_triangles * 3 : 1, sizeof(uint32_t));
     if (tess_data->triangles == NULL)
     {
+        prc_free(ctx, all_uv);
         prc_free(ctx, kept_triangles);
         prc_free(ctx, fringe_triangles);
         prc_error(ctx, PRC_ERROR_MEMORY, "Allocation failure of tess_data triangles in prc_tessellate_trimmed_face\n");
@@ -5053,108 +5463,74 @@ fringe_done:
     }
     prc_free(ctx, fringe_triangles);
 
+    if (all_uv != NULL)
+    {
+        /* Insert: every loop point becomes a vertex of the mesh */
+        prc_stitch_normal_ctx nc;
+        uint32_t inserted = 0;
+
+        nc.ctx = ctx;
+        nc.surface_eval_func = surface_eval_func;
+        nc.surf_params = surf_params;
+        nc.sampling_info = sampling_info;
+        nc.orientation = orientation;
+        code = prc_stitch_insert_loop_points(ctx, num_loops, loop_samples, loop_to_mesh, stitch_distance,
+            prc_stitch_normal_at, &nc, all_uv, total_verts + stitch_extra, tess_data, &inserted);
+        prc_free(ctx, all_uv);
+        if (code < 0)
+            return code;
+    }
+
     return 0;
 }
 
+
+/* The transform a surface carries (the one its evaluation applies last), or NULL if it has none or is of a type
+   that does not */
+static prc_exact_geom_transform *
+prc_surface_exact_transform(prc_type_surf *surface)
+{
+    switch (surface->surface_type)
+    {
+    case PRC_TYPE_SURF_FromCurves:
+        return &surface->surf_fromcurves->exact_geom_transform;
+    case PRC_TYPE_SURF_Cone:
+        return &surface->surf_cone->exact_geom_transform;
+    case PRC_TYPE_SURF_Cylinder:
+        return &surface->surf_cylinder->exact_geom_transform;
+    case PRC_TYPE_SURF_Sphere:
+        return &surface->surf_sphere->exact_geom_transform;
+    case PRC_TYPE_SURF_Torus:
+        return &surface->surf_torus->exact_geom_transform;
+    case PRC_TYPE_SURF_Cylindrical:
+        return &surface->surf_cylindrical->exact_geom_transform;
+    case PRC_TYPE_SURF_Extrusion:
+        return &surface->surf_extrusion->exact_geom_transform;
+    case PRC_TYPE_SURF_Revolution:
+        return &surface->surf_revolution->exact_geom_transform;
+    case PRC_TYPE_SURF_Plane:
+        return &surface->surf_plane->exact_geom_transform;
+    case PRC_TYPE_SURF_Offset:
+        return &surface->surf_offset->exact_geom_transform;
+    case PRC_TYPE_SURF_Blend02:
+        return &surface->surf_blend02->exact_geom_transform;
+    case PRC_TYPE_SURF_Blend01:
+        return &surface->surf_blend01->exact_geom_transform;
+    case PRC_TYPE_SURF_Blend03:
+        return &surface->surf_blend03->exact_geom_transform;
+    default:
+        return NULL;
+    }
+}
 
 static int
 prc_get_surface_transform_inverse(prc_context *ctx, prc_type_surf *surface,
     prc_exact_geom_transform *inverse_transform)
 {
-    prc_exact_geom_transform *exact_transform;
+    prc_exact_geom_transform *exact_transform = prc_surface_exact_transform(surface);
     int code;
 
     inverse_transform->is_identity = 1;
-
-    switch (surface->surface_type)
-    {
-    case PRC_TYPE_SURF_FromCurves:
-    {
-        exact_transform = &surface->surf_fromcurves->exact_geom_transform;
-        break;
-    }
-
-    case PRC_TYPE_SURF_Cone:
-    {
-        exact_transform = &surface->surf_cone->exact_geom_transform;
-        break;
-    }
-
-    case PRC_TYPE_SURF_Cylinder:
-    {
-        exact_transform = &surface->surf_cylinder->exact_geom_transform;
-        break;
-    }
-
-    case PRC_TYPE_SURF_Sphere:
-    {
-        exact_transform = &surface->surf_sphere->exact_geom_transform;
-        break;
-    }
-
-    case PRC_TYPE_SURF_Torus:
-    {
-        exact_transform = &surface->surf_torus->exact_geom_transform;
-        break;
-    }
-
-    case PRC_TYPE_SURF_Cylindrical:
-    {
-        exact_transform = &surface->surf_cylindrical->exact_geom_transform;
-        break;
-    }
-
-    case PRC_TYPE_SURF_Extrusion:
-    {
-        exact_transform = &surface->surf_extrusion->exact_geom_transform;
-        break;
-    }
-
-    case PRC_TYPE_SURF_Revolution:
-    {
-        exact_transform = &surface->surf_revolution->exact_geom_transform;
-        break;
-    }
-
-    case PRC_TYPE_SURF_Plane:
-    {
-        exact_transform = &surface->surf_plane->exact_geom_transform;
-        break;
-    }
-
-    case PRC_TYPE_SURF_Offset:
-    {
-        exact_transform = &surface->surf_offset->exact_geom_transform;
-        break;
-    }
-
-    case PRC_TYPE_SURF_NURBS:
-    {
-        exact_transform = NULL;
-        break;
-    }
-
-    case PRC_TYPE_SURF_Blend02:
-    {
-        exact_transform = &surface->surf_blend02->exact_geom_transform;
-        break;
-    }
-
-    case PRC_TYPE_SURF_Blend01:
-    {
-        exact_transform = &surface->surf_blend01->exact_geom_transform;
-        break;
-    }
-
-    case PRC_TYPE_SURF_Blend03:
-    {
-        exact_transform = &surface->surf_blend03->exact_geom_transform;
-        break;
-    }
-
-    default:
-        return 0;
-    }
 
     if (exact_transform != NULL && !exact_transform->is_identity)
     {
@@ -5167,6 +5543,16 @@ prc_get_surface_transform_inverse(prc_context *ctx, prc_type_surf *surface,
         }
     }
     return 0;
+}
+
+/* The transform that takes the loops' 3D samples, once prc_map_loops_to_surface has moved them into the
+   surface's own frame, back to the frame of the mesh. NULL if they are in it. */
+static const prc_exact_geom_transform *
+prc_get_surface_forward_transform(prc_type_surf *surface)
+{
+    prc_exact_geom_transform *exact_transform = prc_surface_exact_transform(surface);
+
+    return (exact_transform != NULL && !exact_transform->is_identity) ? exact_transform : NULL;
 }
 
 /* A cone's single trim loop can itself detour out to the apex and back
@@ -7284,6 +7670,41 @@ prc_loops_enclose_no_area(uint32_t num_loops, const prc_loop_samples *loop_sampl
     return 1;
 }
 
+/* For a body whose size the file does not give (a compressed body carries no box): raises the size the
+   levels that are relative to it work from to the diagonal of the box of this face's loops, if that is larger.
+   The size is then the largest face's so far, which keeps a tiny face from being refined to a precision no
+   larger face asked for. */
+static void
+prc_raise_body_diagonal(prc_context *ctx, uint32_t num_loops, const prc_loop_samples *loop_samples)
+{
+    double lo[3] = { 1e300, 1e300, 1e300 }, hi[3] = { -1e300, -1e300, -1e300 }, d = 0.0;
+    uint32_t k, j;
+    int a;
+
+    if (ctx->exact_geom_body_diagonal_known || prc_exact_geom_params_for(ctx)->curve_precision_rel <= 0.0)
+        return;
+    for (k = 0; k < num_loops; k++)
+        for (j = 0; loop_samples[k].samples != NULL && j < loop_samples[k].num_samples; j++)
+        {
+            double c[3];
+
+            c[0] = loop_samples[k].samples[j].x;
+            c[1] = loop_samples[k].samples[j].y;
+            c[2] = loop_samples[k].samples[j].z;
+            for (a = 0; a < 3; a++)
+            {
+                if (c[a] < lo[a]) lo[a] = c[a];
+                if (c[a] > hi[a]) hi[a] = c[a];
+            }
+        }
+    for (a = 0; a < 3; a++)
+        if (hi[a] >= lo[a])
+            d += (hi[a] - lo[a]) * (hi[a] - lo[a]);
+    d = sqrt(d);
+    if (d > ctx->exact_geom_body_diagonal)
+        ctx->exact_geom_body_diagonal = d;
+}
+
 int
 prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index,
     uint32_t face_index, prc_topo_face *topo_face,
@@ -7497,6 +7918,8 @@ prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index,
             prc_error(ctx, code, "Failed in prc_split_cone_apex_runs\n");
             return code;
         }
+
+        prc_raise_body_diagonal(ctx, num_loops, loop_samples);
 
         /* Now lets get the loops onto the parametric surface so they can
             be used as a edge boundary in the tessellation process */
@@ -7922,7 +8345,7 @@ prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index,
             code = prc_tessellate_trimmed_face(ctx, data, shell_index, face_index,
                 geom_count, orientation, surface_eval_func, &surf_params, &sampling_info,
                 num_loops, loop_samples, num_wrapping > 0, wrap_axis,
-                surface.surface_type == PRC_TYPE_SURF_NURBS);
+                surface.surface_type == PRC_TYPE_SURF_NURBS, prc_get_surface_forward_transform(&surface));
             for (j = 0; j < num_loops; j++)
             {
                 if (loop_samples[j].samples != NULL)

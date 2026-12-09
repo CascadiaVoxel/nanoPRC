@@ -406,3 +406,8 @@ add_executable(test_trim_fringe_exact_clip tests/unit/test_trim_fringe_exact_cli
 target_link_libraries(test_trim_fringe_exact_clip prc_static)
 target_include_directories(test_trim_fringe_exact_clip PRIVATE tests)
 add_test(NAME test_trim_fringe_exact_clip COMMAND test_trim_fringe_exact_clip)
+
+add_executable(test_trim_stitch tests/unit/test_trim_stitch.c)
+target_link_libraries(test_trim_stitch prc_static)
+target_include_directories(test_trim_stitch PRIVATE tests)
+add_test(NAME test_trim_stitch COMMAND test_trim_stitch)

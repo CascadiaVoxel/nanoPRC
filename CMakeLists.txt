@@ -110,6 +110,7 @@ set(PRC_CORE_SOURCES
 	"src/prc_tessellation_exact_geom_core.c"
 	"src/prc_tessellation_exact_geom_surfaces.c"
 	"src/prc_tessellation_exact_geom_refs.c"
+	"src/prc_tessellation_exact_geom_stitch.c"
 	)
 
 add_library(nano_prc SHARED ${PRC_CORE_SOURCES})

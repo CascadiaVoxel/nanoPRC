@@ -238,6 +238,12 @@ int prc_get_surface_data(prc_context *ctx, prc_type_surf *surface, prc_surface_s
 /* Core prototypes */
 /* Whether the coedges of a loop meet end to start within tol (see its definition) */
 int prc_loop_coedges_chain(const prc_coedge_samples *coedge_samples, uint32_t num_coedges, double tol);
+/* Builds the regular uv grid of a surface, refined by doubling the sample count along an axis until the
+   surface's midpoint is within the axis's precision of the midpoint of each straight cell edge there (or the
+   axis's maximum sample count is reached). On a periodic axis the cells run round to the start again, and the
+   last cell ends at the end of the domain. Caller owns and must free grid_out->uv and grid_out->verts */
+int prc_build_regular_grid(prc_context *ctx, surface_func surface_eval_func, prc_surface_params *surf_params,
+    const prc_surface_sampling_info *sampling_info_in, uint8_t orientation, prc_regular_grid *grid_out);
 /* Tessellates a cone trimmed to its apex (point_loop) and one loop: a fan of triangles from the apex to
    the loop's samples. A loop that goes round the cone repeats its first sample at its end and the
    fan closes; with open_arc set the loop is an arc (a sector of the cone) and the fan stops at its

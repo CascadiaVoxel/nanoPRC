@@ -1711,7 +1711,7 @@ prc_get_surface_param(double start_value, double end_value, uint32_t index,
     return start_value + (end_value - start_value) * ((double)index / denominator);
 }
 
-static int
+int
 prc_build_regular_grid(prc_context *ctx, surface_func surface_eval_func, prc_surface_params *surf_params,
     const prc_surface_sampling_info *sampling_info_in, uint8_t orientation, prc_regular_grid *grid_out)
 {
@@ -1752,9 +1752,12 @@ prc_build_regular_grid(prc_context *ctx, surface_func surface_eval_func, prc_sur
             {
                 for (i = 0; i < cell_count_u; i++)
                 {
-                    uint32_t next_i = (i + 1 == vertex_samples_u && wrap_u) ? 0 : (i + 1);
+                    /* The last cell of a wrapping axis ends at the end of the domain (where it meets the start
+                       again), not at its start: measured to the start, the cell's midpoint would be half way
+                       back across the whole axis and the sag huge at every sample count */
+                    int last_u = (i + 1 == vertex_samples_u && wrap_u);
                     double u0 = prc_get_surface_param(start_u, end_u, i, vertex_samples_u, wrap_u);
-                    double u1 = prc_get_surface_param(start_u, end_u, next_i, vertex_samples_u, wrap_u);
+                    double u1 = last_u ? end_u : prc_get_surface_param(start_u, end_u, i + 1, vertex_samples_u, wrap_u);
                     double v = prc_get_surface_param(start_v, end_v, j, vertex_samples_v, wrap_v);
                     prc_vec3 p0 = surface_eval_func(ctx, surf_params, u0, v);
                     prc_vec3 p1 = surface_eval_func(ctx, surf_params, u1, v);
@@ -1783,10 +1786,10 @@ prc_build_regular_grid(prc_context *ctx, surface_func surface_eval_func, prc_sur
             {
                 for (j = 0; j < cell_count_v; j++)
                 {
-                    uint32_t next_j = (j + 1 == vertex_samples_v && wrap_v) ? 0 : (j + 1);
+                    int last_v = (j + 1 == vertex_samples_v && wrap_v);
                     double u = prc_get_surface_param(start_u, end_u, i, vertex_samples_u, wrap_u);
                     double v0 = prc_get_surface_param(start_v, end_v, j, vertex_samples_v, wrap_v);
-                    double v1 = prc_get_surface_param(start_v, end_v, next_j, vertex_samples_v, wrap_v);
+                    double v1 = last_v ? end_v : prc_get_surface_param(start_v, end_v, j + 1, vertex_samples_v, wrap_v);
                     prc_vec3 p0 = surface_eval_func(ctx, surf_params, u, v0);
                     prc_vec3 p1 = surface_eval_func(ctx, surf_params, u, v1);
                     prc_vec3 mid = surface_eval_func(ctx, surf_params, u, 0.5 * (v0 + v1));

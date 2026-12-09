@@ -21,36 +21,47 @@
 #include <math.h>
 #include <string.h>
 
-/* The numbers of one quality level. These are the numbers that were fixed #defines before the quality
-   setting (prc_api_set_exact_geom_quality) existed; PRC_API_QUALITY_EXACT keeps them, so its output is
-   what it was. FAST and MEDIUM hold the same numbers for now and are given their own below as they are
-   measured: a level that has not been looked at is not given different numbers on a guess. */
-#define PRC_EXACT_GEOM_TODAYS_PARAMS(exact_clip) \
-    { \
-        32, 1e-1, /* curve_samples, curve_precision */ \
-        32, 1e-4, 1024, /* surface_samples, surface_precision, surface_max_samples */ \
-        1e-2, 128, /* cylinder */ \
-        1e-2, 128, /* cone */ \
-        1e-2, 128, /* sphere */ \
-        1e-2, 128, /* torus */ \
-        1e-2, 128, /* cylindrical */ \
-        1e-1, 128, /* extrusion */ \
-        1e-1, 128, /* ruled */ \
-        1e-1, 128, /* revolution */ \
-        1e-2, 4, /* plane */ \
-        1e-4, 1024, /* nurbs */ \
-        7, /* trim_boundary_max_depth */ \
-        (exact_clip), /* trim_boundary_exact_clip */ \
-        3, /* curved_loop_max_depth */ \
-        12 /* curved_edge_split_max_depth */ \
+/* The numbers of one quality level. PRC_API_QUALITY_EXACT keeps the numbers that were fixed #defines before
+   the quality setting (prc_api_set_exact_geom_quality) existed, so its output is what it was: every field
+   that FAST and MEDIUM add is 0 (off) for it. The arguments are the ones that differ between the levels. */
+#define PRC_EXACT_GEOM_PARAMS(curve_samples_, curve_rel, surf_samples, ana_init, tol_rel, floor_rel,\
+                              trim_depth, clip, width_k, narrow, stitch)\
+    {\
+        (curve_samples_), 1e-1, (curve_rel), /* curve_samples, curve_precision, curve_precision_rel */\
+        (surf_samples), 1e-4, 1024, /* surface_samples, surface_precision, surface_max_samples */\
+        (ana_init), /* initial_samples_cap */\
+        (tol_rel), (floor_rel), /* surface_tolerance_rel, surface_tolerance_floor_rel */\
+        (width_k), (narrow), /* grid_width_cells, grid_narrow_to_loops */\
+        1e-2, 128, /* cylinder */\
+        1e-2, 128, /* cone */\
+        1e-2, 128, /* sphere */\
+        1e-2, 128, /* torus */\
+        1e-2, 128, /* cylindrical */\
+        1e-1, 128, /* extrusion */\
+        1e-1, 128, /* ruled */\
+        1e-1, 128, /* revolution */\
+        1e-2, 4, /* plane */\
+        1e-4, 1024, /* nurbs */\
+        (trim_depth), /* trim_boundary_max_depth */\
+        (clip), /* trim_boundary_exact_clip */\
+        (stitch), /* trim_boundary_stitch */\
+        3, /* curved_loop_max_depth */\
+        12 /* curved_edge_split_max_depth */\
     }
 
 /* Indexed by prc_api_quality: FAST, MEDIUM, EXACT */
 static const prc_exact_geom_params prc_exact_geom_params_table[3] =
 {
-    PRC_EXACT_GEOM_TODAYS_PARAMS(1), /* FAST: today's numbers, with the exact trim clip */
-    PRC_EXACT_GEOM_TODAYS_PARAMS(0), /* MEDIUM */
-    PRC_EXACT_GEOM_TODAYS_PARAMS(0)  /* EXACT */
+    /* FAST: curves 16 samples to 1e-3 of the body's diagonal; surfaces start from 8 samples and are refined
+       to 1e-2 of the face's diagonal (not finer than 1e-4 of the body's); a trimmed face's grid is narrowed
+       to its loops and given 4 cells across its mean width; the trim boundary is split once, cut exactly,
+       and stitched to the loops */
+    PRC_EXACT_GEOM_PARAMS(16, 1e-3, 8, 8, 1e-2, 1e-4, 1, 1, 4, 1, 1),
+    /* MEDIUM: as FAST, with 32 curve samples to 2e-4, surfaces from 16 samples refined to 3e-3 (not finer
+       than 5e-5) */
+    PRC_EXACT_GEOM_PARAMS(32, 2e-4, 16, 16, 3e-3, 5e-5, 1, 1, 4, 1, 1),
+    /* EXACT: what it was before the quality setting */
+    PRC_EXACT_GEOM_PARAMS(32, 0.0, 32, 0, 0.0, 0.0, 7, 0, 0, 0, 0)
 };
 
 const prc_exact_geom_params *
@@ -65,6 +76,76 @@ const prc_exact_geom_params *
 prc_exact_geom_params_for(const prc_context *ctx)
 {
     return prc_exact_geom_params_of_level(ctx != NULL ? (int)ctx->exact_geom_quality : 0);
+}
+
+double
+prc_exact_geom_curve_precision(const prc_context *ctx)
+{
+    const prc_exact_geom_params *qp = prc_exact_geom_params_for(ctx);
+
+    if (ctx != NULL && qp->curve_precision_rel > 0.0 && ctx->exact_geom_body_diagonal > 0.0)
+        return qp->curve_precision_rel * ctx->exact_geom_body_diagonal;
+    return qp->curve_precision;
+}
+
+uint32_t
+prc_exact_geom_curve_max_samples(const prc_context *ctx)
+{
+    return prc_exact_geom_params_for(ctx)->curve_precision_rel > 0.0 ? 256u : 0u;
+}
+
+/* The diagonal of the box that holds a body: for a B-rep, the bounding box it carries; for a compressed
+   B-rep, the box of the vertices it stores (a stored vertex has a bit count). 0 if there is none or it
+   has no extent, in which case the levels that are relative to it use their absolute numbers. */
+double
+prc_exact_geom_body_diagonal(const prc_topo *topo)
+{
+    double lo[3], hi[3], d = 0.0;
+    uint32_t i, n = 0;
+    int a;
+
+    if (topo == NULL)
+        return 0.0;
+    if (topo->tag == PRC_TYPE_TOPO_BrepData && topo->topo_brep_data != NULL)
+    {
+        const prc_bounding_box *bb = &topo->topo_brep_data->bounding_box;
+
+        lo[0] = bb->minimum_corner.x; lo[1] = bb->minimum_corner.y; lo[2] = bb->minimum_corner.z;
+        hi[0] = bb->maximum_corner.x; hi[1] = bb->maximum_corner.y; hi[2] = bb->maximum_corner.z;
+        n = 1;
+    }
+    else if (topo->tag == PRC_TYPE_TOPO_BrepDataCompress && topo->topo_brep_data_compress != NULL &&
+        topo->topo_brep_data_compress->ref_data != NULL)
+    {
+        const prc_nano_brep_compressed_data *rd = topo->topo_brep_data_compress->ref_data;
+        uint32_t count = rd->current_vertex_index < rd->vertices_capacity ? rd->current_vertex_index : rd->vertices_capacity;
+
+        for (i = 0; rd->vertices != NULL && i < count; i++)
+        {
+            const prc_compressed_point *cp = &rd->vertices[i].point_data;
+            double c[3];
+
+            if (cp->uNbBits == 0)
+                continue;
+            c[0] = cp->point.x; c[1] = cp->point.y; c[2] = cp->point.z;
+            for (a = 0; a < 3; a++)
+            {
+                if (n == 0 || c[a] < lo[a]) lo[a] = c[a];
+                if (n == 0 || c[a] > hi[a]) hi[a] = c[a];
+            }
+            n++;
+        }
+    }
+    if (n == 0)
+        return 0.0;
+    for (a = 0; a < 3; a++)
+    {
+        if (!(hi[a] >= lo[a]))
+            return 0.0;
+        d += (hi[a] - lo[a]) * (hi[a] - lo[a]);
+    }
+    d = sqrt(d);
+    return (d > 0.0 && d < 1e300) ? d : 0.0;
 }
 
 int
@@ -631,6 +712,14 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             return PRC_ERROR_INTERNAL;
     }
 
+    if (qp->initial_samples_cap != 0)
+    {
+        if (!sampling_info->u_linear && sampling_info->num_samples_u > qp->initial_samples_cap)
+            sampling_info->num_samples_u = qp->initial_samples_cap;
+        if (!sampling_info->v_linear && sampling_info->num_samples_v > qp->initial_samples_cap)
+            sampling_info->num_samples_v = qp->initial_samples_cap;
+    }
+
     if (has_transform && prc_trans != NULL && exact_geom_trans != NULL)
     {
         code = prc_exact_geom_set_transform(ctx, exact_geom_trans, prc_trans);
@@ -968,6 +1057,10 @@ prc_approximate_objects_exact_geom_in_context(prc_context *ctx, prc_api_data dat
                     prc_error(ctx, code, "Failed in prc_sample_curve\n");
                     return code;
                 }
+                /* A face can come out with nothing to draw (a region smaller than the cells of a coarse level):
+                   an empty face, as for a compressed one below, not an error */
+                if (data->exact_geom_tess_part[geom_count].shells[i].faces[j].tess_data == NULL)
+                    data->exact_geom_tess_part[geom_count].shells[i].faces[j].type = PRC_EXACT_GEOM_UNKNOWN;
                 (*num_tessellations)++;
                 break;
             }
@@ -1044,7 +1137,14 @@ prc_approximate_objects_exact_geom(prc_context *ctx, prc_api_data data_in, uint3
     /* From here the quality level is in use: prc_api_set_exact_geom_quality refuses to change it */
     ctx->exact_geom_approximated = 1;
 
+    /* The levels whose tolerances are a fraction of the body's size read it from the context */
+    ctx->exact_geom_body_diagonal = prc_exact_geom_body_diagonal(
+        &data->file_struct[part->file_index].geometry->exact_geometry.topo_contexts[part->topo_context_index].bodies[part->body_index]);
+    ctx->exact_geom_body_diagonal_known = ctx->exact_geom_body_diagonal > 0.0;
+
     code = prc_approximate_objects_exact_geom_in_context(ctx, data_in, num_tessellations);
+    ctx->exact_geom_body_diagonal = 0.0;
+    ctx->exact_geom_body_diagonal_known = 0;
     if (code < 0)
         return code;
 

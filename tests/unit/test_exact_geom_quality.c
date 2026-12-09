@@ -31,6 +31,8 @@
      change to one of them changes the output of exact geometry for everyone
      who asks for EXACT, and it should be made on purpose, in this file too. */
 #include <stdint.h>
+#include <string.h>
+#include <math.h>
 #include "prc_test.h"
 #include "prc_api.h"
 #include "prc_context.h"
@@ -66,6 +68,14 @@ check_exact_numbers(const prc_exact_geom_params *p)
     PRC_ASSERT_EQ(p->nurbs_max_samples, 1024);
     PRC_ASSERT_EQ(p->trim_boundary_max_depth, 7);
     PRC_ASSERT_EQ(p->trim_boundary_exact_clip, 0);
+    /* what FAST and MEDIUM add is off */
+    PRC_ASSERT(p->curve_precision_rel == 0.0);
+    PRC_ASSERT_EQ(p->initial_samples_cap, 0);
+    PRC_ASSERT(p->surface_tolerance_rel == 0.0);
+    PRC_ASSERT(p->surface_tolerance_floor_rel == 0.0);
+    PRC_ASSERT(p->grid_width_cells == 0.0);
+    PRC_ASSERT_EQ(p->grid_narrow_to_loops, 0);
+    PRC_ASSERT_EQ(p->trim_boundary_stitch, 0);
     PRC_ASSERT_EQ(p->curved_loop_max_depth, 3);
     PRC_ASSERT_EQ(p->curved_edge_split_max_depth, 12);
 }
@@ -167,10 +177,81 @@ main(void)
     PRC_ASSERT_EQ(level, 99);
     PRC_ASSERT_EQ(prc_api_quality_from_string("fast", NULL), PRC_API_ERROR_PARAMETER);
 
-    /* The exact trim clip: on for FAST, off for the others (their output is what it was) */
-    PRC_ASSERT_EQ(prc_exact_geom_params_of_level(PRC_API_QUALITY_FAST)->trim_boundary_exact_clip, 1);
-    PRC_ASSERT_EQ(prc_exact_geom_params_of_level(PRC_API_QUALITY_MEDIUM)->trim_boundary_exact_clip, 0);
-    PRC_ASSERT_EQ(prc_exact_geom_params_of_level(PRC_API_QUALITY_EXACT)->trim_boundary_exact_clip, 0);
+    /* FAST and MEDIUM: written out on purpose, like EXACT's, so that a change to one is made on purpose.
+       What they have in common: the trim boundary is split once, cut exactly, and stitched to the loops, and a
+       trimmed face's grid is narrowed to its loops and given 4 cells across its mean width. */
+    {
+        const prc_exact_geom_params *f = prc_exact_geom_params_of_level(PRC_API_QUALITY_FAST);
+        const prc_exact_geom_params *m = prc_exact_geom_params_of_level(PRC_API_QUALITY_MEDIUM);
+        const prc_exact_geom_params *x = prc_exact_geom_params_of_level(PRC_API_QUALITY_EXACT);
+
+        PRC_ASSERT_EQ(f->curve_samples, 16);
+        PRC_ASSERT(f->curve_precision_rel == 1e-3);
+        PRC_ASSERT_EQ(f->surface_samples, 8);
+        PRC_ASSERT_EQ(f->initial_samples_cap, 8);
+        PRC_ASSERT(f->surface_tolerance_rel == 1e-2);
+        PRC_ASSERT(f->surface_tolerance_floor_rel == 1e-4);
+        PRC_ASSERT_EQ(m->curve_samples, 32);
+        PRC_ASSERT(m->curve_precision_rel == 2e-4);
+        PRC_ASSERT_EQ(m->surface_samples, 16);
+        PRC_ASSERT_EQ(m->initial_samples_cap, 16);
+        PRC_ASSERT(m->surface_tolerance_rel == 3e-3);
+        PRC_ASSERT(m->surface_tolerance_floor_rel == 5e-5);
+        PRC_ASSERT_EQ(f->trim_boundary_max_depth, 1);
+        PRC_ASSERT_EQ(m->trim_boundary_max_depth, 1);
+        PRC_ASSERT_EQ(f->trim_boundary_exact_clip, 1);
+        PRC_ASSERT_EQ(m->trim_boundary_exact_clip, 1);
+        PRC_ASSERT_EQ(f->trim_boundary_stitch, 1);
+        PRC_ASSERT_EQ(m->trim_boundary_stitch, 1);
+        PRC_ASSERT(f->grid_width_cells == 4.0);
+        PRC_ASSERT(m->grid_width_cells == 4.0);
+        PRC_ASSERT_EQ(f->grid_narrow_to_loops, 1);
+        PRC_ASSERT_EQ(m->grid_narrow_to_loops, 1);
+        /* each level is finer than the one before it, in every number that sets the fineness */
+        PRC_ASSERT(f->curve_samples < m->curve_samples && m->curve_samples <= x->curve_samples);
+        PRC_ASSERT(f->curve_precision_rel > m->curve_precision_rel);
+        PRC_ASSERT(f->surface_tolerance_rel > m->surface_tolerance_rel);
+        PRC_ASSERT(f->surface_samples < m->surface_samples && m->surface_samples <= x->surface_samples);
+    }
+
+    /* The curve precision: a fraction of the body's diagonal where the level has one and the diagonal is known,
+       else the absolute number (which is all that EXACT has) */
+    other = prc_new_context(NULL);
+    PRC_ASSERT_NOT_NULL(other);
+    PRC_ASSERT_EQ(prc_api_set_exact_geom_quality(other, PRC_API_QUALITY_FAST), 0);
+    PRC_ASSERT(prc_exact_geom_curve_precision(other) == 1e-1);          /* no diagonal known */
+    other->exact_geom_body_diagonal = 50.0;
+    PRC_ASSERT(fabs(prc_exact_geom_curve_precision(other) - 0.05) < 1e-12);
+    other->exact_geom_body_diagonal = 0.0;
+    prc_release_context(other);
+    other = prc_new_context(NULL);
+    PRC_ASSERT_EQ(prc_api_set_exact_geom_quality(other, PRC_API_QUALITY_EXACT), 0);
+    other->exact_geom_body_diagonal = 50.0;
+    PRC_ASSERT(prc_exact_geom_curve_precision(other) == 1e-1);          /* EXACT ignores it */
+    prc_release_context(other);
+
+    /* The diagonal of a body: its bounding box for a B-rep, and nothing for what has no box */
+    {
+        prc_topo topo;
+        prc_topo_brep_data brep;
+
+        memset(&topo, 0, sizeof topo);
+        memset(&brep, 0, sizeof brep);
+        PRC_ASSERT(prc_exact_geom_body_diagonal(NULL) == 0.0);
+        PRC_ASSERT(prc_exact_geom_body_diagonal(&topo) == 0.0);
+        topo.tag = PRC_TYPE_TOPO_BrepData;
+        topo.topo_brep_data = &brep;
+        PRC_ASSERT(prc_exact_geom_body_diagonal(&topo) == 0.0);         /* a box with no extent */
+        brep.bounding_box.minimum_corner.x = 1.0;
+        brep.bounding_box.minimum_corner.y = 2.0;
+        brep.bounding_box.minimum_corner.z = 3.0;
+        brep.bounding_box.maximum_corner.x = 4.0;
+        brep.bounding_box.maximum_corner.y = 6.0;
+        brep.bounding_box.maximum_corner.z = 3.0;
+        PRC_ASSERT(fabs(prc_exact_geom_body_diagonal(&topo) - 5.0) < 1e-12);
+        brep.bounding_box.maximum_corner.x = 0.0;                        /* upside down: no box */
+        PRC_ASSERT(prc_exact_geom_body_diagonal(&topo) == 0.0);
+    }
 
     /* EXACT holds the numbers that were fixed before the setting existed */
     check_exact_numbers(prc_exact_geom_params_of_level(PRC_API_QUALITY_EXACT));

@@ -16,10 +16,12 @@
 
 /* The placement of a representation item: a content entity reference that
    refers to the item may carry a local coordinate system of its own, and the
-   item may carry one too. prc_api_get_item_placement composes them, the item's
-   own first (innermost), then the entity reference's. The test uses a
-   rotation of 90 degrees about z and a translation, which do not commute, so
-   a wrong order is seen. */
+   item may carry one too. prc_api_get_item_placement takes the entity
+   reference's and not the item's own: the reference's replaces it, they are
+   not composed, in either order (Adobe Acrobat, on four files made for the
+   purpose by Datalogics, 8 December 2026). The test uses a rotation of 90
+   degrees about z and a translation, which do not commute, so a composition
+   in either order is seen. */
 
 #include <stdlib.h>
 #include <string.h>
@@ -51,7 +53,7 @@ int main(void)
     double p[3] = { 1.0, 0.0, 0.0 };
     double x, y;
 
-    PRC_TEST_BEGIN("item placement: entity reference then item");
+    PRC_TEST_BEGIN("item placement: entity reference replaces item");
 
     ctx = prc_new_context(NULL);
     PRC_ASSERT_NOT_NULL(ctx);
@@ -89,14 +91,15 @@ int main(void)
     x = t.matrix[0] * p[0] + t.matrix[4] * p[1] + t.matrix[12];
     PRC_ASSERT_NEAR(x, 11.0, 1e-12);
 
-    /* Both: the item's own rotation first, then the reference's translation:
-       (1,0,0) -> (0,1,0) -> (10,1,0). The other order gives (0,11,0). */
+    /* Both: the reference's translation alone, the item's rotation is lost:
+       (1,0,0) -> (11,0,0). The item's rotation first then the translation would
+       give (10,1,0), the other order (0,11,0). */
     item.biased_local_coordinate_index = 1;
     PRC_ASSERT_EQ(prc_api_get_item_placement(ctx, &data, &item, &t), 0);
     x = t.matrix[0] * p[0] + t.matrix[4] * p[1] + t.matrix[12];
     y = t.matrix[1] * p[0] + t.matrix[5] * p[1] + t.matrix[13];
-    PRC_ASSERT_NEAR(x, 10.0, 1e-12);
-    PRC_ASSERT_NEAR(y, 1.0, 1e-12);
+    PRC_ASSERT_NEAR(x, 11.0, 1e-12);
+    PRC_ASSERT_NEAR(y, 0.0, 1e-12);
 
     /* A reference that names no such system is an error, and nothing is applied */
     item.entity_ref.biased_local_coordinate_index = 7;

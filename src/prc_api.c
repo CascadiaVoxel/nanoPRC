@@ -775,7 +775,9 @@ prc_api_get_item_placement(prc_context *ctx, prc_api_data data, const prc_api_pa
         return PRC_API_ERROR_PARAMETER;
     }
     prc_api_set_transform_to_identity(ctx, transform);
-    /* Entity reference first (outermost), then the item's own */
+    /* The coordinate system of an entity reference that names the item places the item instead
+       of the item's own: not the two one after the other, in either order (Adobe Acrobat, on four
+       files made for the purpose by Datalogics, 8 December 2026; pdf-issues #872) */
     if (item->has_entity_ref && item->entity_ref.biased_local_coordinate_index != 0)
     {
         if (prc_api_get_local_coordinate_system(ctx, data, item->entity_ref.file_index,
@@ -784,7 +786,7 @@ prc_api_get_item_placement(prc_context *ctx, prc_api_data data, const prc_api_pa
         else
             code = PRC_API_ERROR_PARAMETER;
     }
-    if (item->biased_local_coordinate_index != 0)
+    else if (item->biased_local_coordinate_index != 0)
     {
         if (prc_api_get_local_coordinate_system(ctx, data, item->tess_file_index,
                 item->biased_local_coordinate_index, &part) == 0)
@@ -2723,77 +2725,18 @@ cleanup:
 }
 
 
-/* Incoming matrix has all the prototype transforms concatenated */
+/* Takes the entity references of one product occurrence to the representation items they name.
+   A reference on an occurrence counts wherever that occurrence is in the chain of an
+   occurrence and its prototypes, so this is called for each of them (Datalogics, 7 December
+   2026: in 3D_PDF_iPhone_Replacement.stream-171 the reference that hides the thick item of
+   the flex cable is on an occurrence that has a prototype). */
 static int
-prc_api_helper_copy_product_details(prc_context *ctx, prc_api_data data,
-    int32_t file_index, char *base_name, prc_api_transform incoming_matrix,
-    prc_asm_product_occurrence *product, prc_api_product *product_tree)
+prc_api_helper_apply_entity_references(prc_context *ctx, prc_api_data data,
+    int32_t file_index, prc_asm_product_occurrence *product)
 {
-    char product_name[] = "Unnamed Product";
-    char *name;
-    int code;
     uint32_t k, j;
     uint32_t biased_file_index;
     uint32_t entity_ref_file_index;
-
-    if (base_name == NULL)
-    {
-        name = product_name;
-    }
-    else
-    {
-        name = base_name;
-    }
-
-    product_tree->name = (char*)prc_calloc(ctx, strlen((const char*) name) + 1, sizeof(unsigned char));
-    if (product_tree->name == NULL)
-    {
-        prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_api_helper_copy_product_details\n");
-        return PRC_ERROR_MEMORY;
-    }
-    memcpy(product_tree->name, name, strlen(name));
-
-#if 0
-    /* Handy for debugging tree issues */
-    if (name != NULL)
-    {
-        char temp_str[] = "MixingCover-01-1 (Default)\0";
-        if (strncmp(name, temp_str, strlen(temp_str) - 1) == 0)
-        {
-            int zz = 1;
-        }
-    }
-#endif
-
-    memcpy(&product_tree->location, &incoming_matrix, sizeof(prc_api_transform));
-    /* FIXED 2026-08-12: same missing-location_set bug as prc_api_initialize_
-       node above -- incoming_matrix here is the FULLY prototype-chain-
-       composed transform (see this function's own "Incoming matrix has all
-       the prototype transforms concatenated" comment), so this is actually
-       the more complete of the two tree-building paths' transform data --
-       but with location_set never flagged, no consumer (demos/json_export,
-       demos/stl_export) ever knew real data was sitting right here. */
-    product_tree->location_set = !incoming_matrix.is_identity;
-    product_tree->behavior_bit_field1 = 0;
-    product_tree->behavior_bit_field2 = 0;
-    product_tree->behavior_is_set = 0;
-    product_tree->is_model = 0;
-    product_tree->type = PRC_API_NODE_PRODUCT;
-    product_tree->num_children = 0;
-    product_tree->children = NULL;
-    product_tree->part = NULL;
-    product_tree->num_markups = 0;
-    product_tree->markup = NULL;
-    product_tree->file_index = file_index;
-    product_tree->reserved = NULL;
-
-    code = prc_api_helper_get_attributes(ctx, &product_tree->attributes,
-                                         &product->base.base.attribute_data);
-    if (code < 0)
-    {
-        prc_error(ctx, code, "Failed in prc_api_helper_copy_product_details\n");
-        return code;
-    }
 
     /* Process the entity refs at this time, blowing away the current information
        that a part or RI may have in terms of style and location.
@@ -2804,8 +2747,9 @@ prc_api_helper_copy_product_details(prc_context *ctx, prc_api_data data,
        prc_api_helper_get_style_index_from_leaf does, and its line style and
        layer count in the file structure that holds the reference itself.
        A reference whose file structure is not loaded is skipped, and the
-       rest are still taken. A reference's local coordinate system is
-       kept on the item (prc_api_get_item_placement applies it), as is its style. In 00256 (private) 3,158 products carry
+       rest are still taken. A reference's style, its local coordinate
+       system and its behaviour bits are taken (the first two replace the
+       item's own, the third is on the item's path to the root). In 00256 (private) 3,158 products carry
        more than one reference each. In 3D_PDF_iPhone_Replacement.stream-171
        (prc-db) 240 references carry a local coordinate system; the 239 of
        them that place an item all name an identity matrix. */
@@ -2874,6 +2818,78 @@ prc_api_helper_copy_product_details(prc_context *ctx, prc_api_data data,
         }
     }
     return 0;
+}
+
+/* Incoming matrix has all the prototype transforms concatenated */
+static int
+prc_api_helper_copy_product_details(prc_context *ctx, prc_api_data data,
+    int32_t file_index, char *base_name, prc_api_transform incoming_matrix,
+    prc_asm_product_occurrence *product, prc_api_product *product_tree)
+{
+    char product_name[] = "Unnamed Product";
+    char *name;
+    int code;
+
+    if (base_name == NULL)
+    {
+        name = product_name;
+    }
+    else
+    {
+        name = base_name;
+    }
+
+    product_tree->name = (char*)prc_calloc(ctx, strlen((const char*) name) + 1, sizeof(unsigned char));
+    if (product_tree->name == NULL)
+    {
+        prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_api_helper_copy_product_details\n");
+        return PRC_ERROR_MEMORY;
+    }
+    memcpy(product_tree->name, name, strlen(name));
+
+#if 0
+    /* Handy for debugging tree issues */
+    if (name != NULL)
+    {
+        char temp_str[] = "MixingCover-01-1 (Default)\0";
+        if (strncmp(name, temp_str, strlen(temp_str) - 1) == 0)
+        {
+            int zz = 1;
+        }
+    }
+#endif
+
+    memcpy(&product_tree->location, &incoming_matrix, sizeof(prc_api_transform));
+    /* FIXED 2026-08-12: same missing-location_set bug as prc_api_initialize_
+       node above -- incoming_matrix here is the FULLY prototype-chain-
+       composed transform (see this function's own "Incoming matrix has all
+       the prototype transforms concatenated" comment), so this is actually
+       the more complete of the two tree-building paths' transform data --
+       but with location_set never flagged, no consumer (demos/json_export,
+       demos/stl_export) ever knew real data was sitting right here. */
+    product_tree->location_set = !incoming_matrix.is_identity;
+    product_tree->behavior_bit_field1 = 0;
+    product_tree->behavior_bit_field2 = 0;
+    product_tree->behavior_is_set = 0;
+    product_tree->is_model = 0;
+    product_tree->type = PRC_API_NODE_PRODUCT;
+    product_tree->num_children = 0;
+    product_tree->children = NULL;
+    product_tree->part = NULL;
+    product_tree->num_markups = 0;
+    product_tree->markup = NULL;
+    product_tree->file_index = file_index;
+    product_tree->reserved = NULL;
+
+    code = prc_api_helper_get_attributes(ctx, &product_tree->attributes,
+                                         &product->base.base.attribute_data);
+    if (code < 0)
+    {
+        prc_error(ctx, code, "Failed in prc_api_helper_copy_product_details\n");
+        return code;
+    }
+
+    return prc_api_helper_apply_entity_references(ctx, data, file_index, product);
 }
 
 static int
@@ -3392,6 +3408,18 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
                 prc_api_helper_update_parent_style(ctx, prototype_product, file_index,
                     &work_parent_biased_style_index, &work_parent_biased_style_file_index);
 
+                /* This product is not the last of its chain, so
+                   prc_api_helper_copy_product_details will not reach its entity references:
+                   take them now. The references of the prototypes that follow are taken
+                   after them, in turn. */
+                code = prc_api_helper_apply_entity_references(ctx, data, file_index, work_product);
+                if (code < 0)
+                {
+                    prc_error(ctx, code, "Failed in prc_api_helper_apply_entity_references\n");
+                    result = code;
+                    goto cleanup;
+                }
+
                 /* Tail case: same product_tree, follow the prototype chain
                    in place instead of recursing. */
                 work_curr_file_index = file_index;
@@ -3753,8 +3781,25 @@ prc_api_helper_set_visibility(prc_context *ctx, prc_api_product *root)
         else
         {
             prc_api_part *part = item.part;
-            prc_api_visibility_state s = prc_api_visibility_step(item.state,
-                part->behavior_bit_field1, part->behavior_bit_field2, part->behavior_is_set, 1, &part->visible);
+            prc_api_visibility_state before = item.state;
+            prc_api_visibility_state s;
+
+            /* An entity reference that names a representation item is on the path to it, between
+               the product occurrence that holds it and the item: its behaviour bits count as a
+               node's do. In 3D_PDF_iPhone_Replacement.stream-171 the reference to the first item
+               of the flex cable (0x2004: Removed, and ParentHeritShow with Show clear) hides that
+               item in Adobe Acrobat; the item's own bits and its occurrence's would show it
+               (Datalogics, 7 December 2026). Its own Show bit hides nothing without a flag, as for
+               a product occurrence. */
+            if (part->has_entity_ref)
+            {
+                uint8_t reference_visible;
+
+                before = prc_api_visibility_step(before, part->entity_ref.behavior_bit_field1,
+                    part->entity_ref.behavior_bit_field2, 1, 0, &reference_visible);
+            }
+            s = prc_api_visibility_step(before, part->behavior_bit_field1, part->behavior_bit_field2,
+                part->behavior_is_set, 1, &part->visible);
 
             for (k = 0; code == 0 && part->rep_items != NULL && k < part->num_rep_items; k++)
                 code = prc_api_visibility_push(ctx, &list, &size, &capacity, NULL, &part->rep_items[k], s);

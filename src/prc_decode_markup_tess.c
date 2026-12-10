@@ -409,11 +409,28 @@ prc_decode_markup_tess(prc_context *ctx, prc_tess_markup *data)
                 break;
 
             case PRC_LINE_STIPPLE_ENTITY:
-                num_doubles = data->code_numbers[k + 1]; /* Must be 10 */
-                doubles_count += num_doubles;
-                if (num_doubles != 10)
+                /* The standard describes this entity two ways (pdf-issues #871 and the line stipple
+                   question of Datalogics' letter of 9 December 2026), and no file of prc-db uses it, so
+                   both are read:
+                   - the table of block modes: 10 doubles and no inner code;
+                   - the entity's own table, "Line Style Mode": no doubles, and 1 inner code (the line
+                     style identifier) to begin the block or 0 to end it.
+                   The style is not drawn yet; the entity is consumed. */
+                num_doubles = data->code_numbers[k + 1];
+                if (num_doubles == 10)
+                {
+                    doubles_count += num_doubles;
+                }
+                else if (num_doubles == 0 && num_inner_codes <= 1)
+                {
+                    if (num_inner_codes == 1)
+                    {
+                        MKP_NEED_CODES(3);
+                        k = k + 1; /* the line style identifier, data->code_numbers[k + 2] */
+                    }
+                }
+                else
                     { code = PRC_ERROR_FILE; goto fail; }
-                //return PRC_ERROR_NOT_IMPLEMENTED;
                 break;
 
             case PRC_FONT_ENTITY:

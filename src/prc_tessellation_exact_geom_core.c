@@ -4793,6 +4793,47 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
             if (true_outer_loop.uv_samples[k].y > max_trim_v) max_trim_v = true_outer_loop.uv_samples[k].y;
         }
 
+        /* THE QUADRATIC SEARCH IN EXACT GEOMETRY TESSELLATION: HOW IT WORKS, WHAT IT COSTS, WHAT COULD REPLACE IT
+           (written 10 December 2026; the measurements are those of 9 December 2026, on main with #359)
+
+           Current design. A cell of the grid is kept only if all four of its corners lie inside the region the
+           face's loops bound. Each corner is asked of prc_point_inside_trimmed_region, which walks every sample of
+           every loop of the face (a ray-crossing test against each segment: see prc_uv_point_in_polygon). So one
+           question costs S, the number of loop samples of the face, and this loop asks four of them for each of
+           the N cells: about 4 * N * S segment tests for the face. N is the size of the grid and S the number of
+           loop samples; both grow as the tolerances are made finer (a finer surface tolerance makes the grid
+           larger, a finer curve precision makes the loops longer), and for a face with a long, finely sampled trim
+           on a large grid they grow together, which is why the work is called quadratic. The same walk over all
+           the segments is made again by prc_nearest_point_on_trim_loops and by prc_trim_loops_cross_triangle, for
+           each triangle that touches the trim in the fringe; those calls are fewer than the ones here but each
+           costs S in the same way. The grid corners are asked again and again: a corner shared by four cells is
+           asked four times, once from each cell.
+
+           What it costs, as measured. Timed on the large files of the corpus, these scans together (this
+           classification, the nearest-point search and the crossing test) are 10 to 30 percent of the time of
+           EXACT: 301-105-pro-i 32 percent, dplp670 10 percent. In FAST they are under 2 percent, because FAST's
+           grid is small and its loops are short. The rest of the time of EXACT is mostly the evaluation of NURBS
+           surfaces in the fringe, so this is not where the time is, and removing the scans entirely would make
+           the large EXACT files at most about one third faster.
+
+           What was tried. Classifying each grid vertex once and looking the result up for the four cells that
+           share it gives exactly the same cells (bit for bit; 86 of 86 runs identical). It made the classification
+           of the grid 3.3 to 3.6 times faster and the whole run 3 to 10 percent faster on large EXACT files.
+           It is not in this loop, because it was judged not worth the added code for that gain.
+
+           What could replace it, in order of how much it would save and how much code it needs:
+           (1) before a loop's segments are walked, skip the loop if its bounding box in v does not reach the v of
+               the point (the crossing test is then run only on the loops that remain);
+           (2) build once for each loop a table of where it crosses each row of the grid, and answer each corner
+               from the table: this gives the same answer only if the table uses the same floating point
+               expression for the crossing as prc_uv_point_in_polygon does, so the cells kept do not change;
+           (3) keep the fringe vertices of the trim boundary subdivision, which are now evaluated again for each
+               triangle that shares them, so that each is evaluated once (this is not part of the quadratic
+               search, but it is the larger share of the time of EXACT).
+           Whatever is done must leave the EXACT output as it is, since EXACT is the level that is compared with
+           other readers; test it by the hash of the output on the files of the corpus that do exact geometry
+           work (46 of 617), as the vertex-once change was. See also the note at
+           prc_point_inside_trimmed_region. */
         for (j = 0; j < cell_count_v; j++)
         {
             for (i = 0; i < cell_count_u; i++)

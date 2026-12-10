@@ -842,46 +842,35 @@ prc_evaluate_surf_blend01(prc_context *ctx, void *params, double u, double v)
     }
     else
     {
-        /* No tangent curve: fall back to the unitized first derivative of the origin curve at v */
-        double h = (origin_max_u - origin_min_u) * 1e-5;
+        /* No tangent curve: the first derivative of the CENTER curve at v (the cross-section plane is
+           normal to the center curve), as the clause reads since PR 94 / CR-46 */
+        double h = (center_max_u - center_min_u) * 1e-5;
         double v_plus, v_minus;
         prc_vec3 p_plus, p_minus;
 
         if (h < 1e-9) h = 1e-9;
         v_plus = v + h;
         v_minus = v - h;
-        if (v_plus > origin_max_u) v_plus = origin_max_u;
-        if (v_minus < origin_min_u) v_minus = origin_min_u;
+        if (v_plus > center_max_u) v_plus = center_max_u;
+        if (v_minus < center_min_u) v_minus = center_min_u;
 
-        p_plus = origin_eval_func(ctx, origin_params, v_plus);
-        p_minus = origin_eval_func(ctx, origin_params, v_minus);
+        p_plus = center_eval_func(ctx, center_params, v_plus);
+        p_minus = center_eval_func(ctx, center_params, v_minus);
 
         tangent_vec.x = (p_plus.x - p_minus.x) / (v_plus - v_minus);
         tangent_vec.y = (p_plus.y - p_minus.y) / (v_plus - v_minus);
         tangent_vec.z = (p_plus.z - p_minus.z) / (v_plus - v_minus);
+    }
 
-        // ONLY unitize the derivative fallback
-        tangent_len = sqrt(tangent_vec.x * tangent_vec.x + tangent_vec.y * tangent_vec.y + tangent_vec.z * tangent_vec.z);
-        if (tangent_len > 1e-12)
-        {
-            tangent_vec.x /= tangent_len;
-            tangent_vec.y /= tangent_len;
-            tangent_vec.z /= tangent_len;
-        }
+    /* The tangent is unitized whichever of the two gave it */
+    tangent_len = sqrt(tangent_vec.x * tangent_vec.x + tangent_vec.y * tangent_vec.y + tangent_vec.z * tangent_vec.z);
+    if (tangent_len > 1e-12)
+    {
+        tangent_vec.x /= tangent_len;
+        tangent_vec.y /= tangent_len;
+        tangent_vec.z /= tangent_len;
     }
     prc_vec_cross(tangent_vec, r_vec, &cross_vec);
-
-    /*
-     * If cross_vec length is shrinking or your pipe looks oval,
-     * ensure cross_vec has the exact same scalar magnitude as r_vec:
-     */
-    double r_len = sqrt(r_vec.x * r_vec.x + r_vec.y * r_vec.y + r_vec.z * r_vec.z);
-    double c_len = sqrt(cross_vec.x * cross_vec.x + cross_vec.y * cross_vec.y + cross_vec.z * cross_vec.z);
-    if (c_len > 1e-12) {
-        cross_vec.x *= (r_len / c_len);
-        cross_vec.y *= (r_len / c_len);
-        cross_vec.z *= (r_len / c_len);
-    }
 
     output.x = center_pt.x + cos(u) * r_vec.x + sin(u) * cross_vec.x;
     output.y = center_pt.y + cos(u) * r_vec.y + sin(u) * cross_vec.y;

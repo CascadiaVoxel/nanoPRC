@@ -311,6 +311,11 @@ void Scene::render(Camera *camera)
 
     renderModels(camera);
 
+    /* Solid + wireframe: the lines go over the solid surfaces (culling stays as set, so the edges of a culled
+       back face are left out too) */
+    if (_wireOverlay && !_wireframe)
+        renderWireOverlay(camera);
+
     glDisable(GL_CULL_FACE);
 
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
@@ -363,6 +368,11 @@ void Scene::render(Camera *camera)
         glDisable(GL_CULL_FACE);
 
     renderModels(camera);
+
+    /* Solid + wireframe: the lines go over the solid surfaces, inside the same multisampled target, so they are
+       smoothed with the scene. Only the lines of surfaces that can be seen are drawn (see renderWireOverlay). */
+    if (_wireOverlay && !_wireframe)
+        renderWireOverlay(camera);
 
     glDisable(GL_CULL_FACE);
 
@@ -1376,7 +1386,7 @@ void Scene::resize(int width, int height, float renderScale, int shadowResolutio
 Scene::Scene() : _products(nullptr), _nproducts(0),
                  _meshShader(nullptr),
                  _skybox(nullptr), _skyboxShader(nullptr),
-                 _wireframe(false),
+                 _wireframe(false), _wireOverlay(false), _wireOverlayColor(Vector3(0.04f, 0.04f, 0.04f)),
                  _groundPlane(nullptr),
                  _groundHeight(-10.0f), _groundSize(Vector2(100.0f, 100.0f)), _enableGround(false),
                  _shadowShader(nullptr), _shadowMap(nullptr),
@@ -1396,7 +1406,32 @@ Scene::~Scene()
     unload();
 }
 
-void Scene::renderModels(Camera *camera) const
+void Scene::renderWireOverlay(Camera *camera) const
+{
+    /* The solid surfaces are already drawn, and their depth is a little behind where it is (a polygon offset
+       on the fill, see Product::render). The edges of their triangles are drawn on top with the depth test on
+       and depth writes off: an edge of a surface that can be seen is at its true depth, in front of the pushed-back
+       fill, and passes; an edge of a surface that something else hides is behind that something's depth, and does
+       not. The lines are also pulled toward the camera a little (a line polygon offset, in Product::render), so
+       they do not break up where they meet the surface at a slant. */
+    glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_DEPTH_TEST);
+
+    renderModels(camera, true);
+
+    glDisable(GL_POLYGON_OFFSET_LINE);
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_LESS);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+
+    /* Back to the settings of the solid pass for whatever is drawn next */
+    _meshShader->setWireframe(false);
+    _meshShader->setWireOverlayPass(false);
+}
+
+void Scene::renderModels(Camera *camera, bool wireOverlay) const
 {
     _meshShader->getShader().use();
 
@@ -1426,7 +1461,11 @@ void Scene::renderModels(Camera *camera) const
     _meshShader->setSkyColorHorizon(_skybox->horizonColor());
     _meshShader->setSkyColorZenith(_skybox->zenithColor());
 
-    _meshShader->setWireframe(_wireframe);
+    /* The wireframe view draws everything in red; the overlay of solid + wireframe draws the triangle edges in
+       its own colour, and only the triangle meshes (see Product::render) */
+    _meshShader->setWireframe(_wireframe || wireOverlay);
+    _meshShader->setWireColor(wireOverlay ? _wireOverlayColor : Vector3(1.0f, 0.0f, 0.0f));
+    _meshShader->setWireOverlayPass(wireOverlay);
     _meshShader->setFullbright(_fullbright);
     _meshShader->setAmbientWeight(_ambientWeight * (1.0f - (1.0f - kAmbientWithFill) * clamp(_fillIntensity / kDefaultFillIntensity, 0.0f, 1.0f)));
     _meshShader->setDiffuseWeight(_diffuseWeight);
@@ -1454,7 +1493,9 @@ void Scene::renderModels(Camera *camera) const
     /* A label's quads face the camera whichever way round they are wound, so back-face culling must not
        reach them, or the labels vanish when it is on */
     glDisable(GL_CULL_FACE);
-    root.renderText(_meshShader);
+    /* No labels in the overlay: they are drawn in the solid pass and are not made of surfaces */
+    if (!wireOverlay)
+        root.renderText(_meshShader);
     if (_backfaceCull)
         glEnable(GL_CULL_FACE);
 

@@ -57,6 +57,11 @@ public:
     constexpr const Skybox *skybox() const { return _skybox; }
 
     constexpr bool &wireframe() { return _wireframe; }
+    /** Solid surfaces with their triangle edges drawn over them. Only the edges of surfaces that can be seen are
+        drawn: the lines are depth tested against the solid pass, which is drawn a little behind where it is. Ignored
+        while wireframe() is on. */
+    constexpr bool &wireOverlay() { return _wireOverlay; }
+    constexpr Vector3 &wireOverlayColor() { return _wireOverlayColor; }
 
     constexpr Mesh *ground() { return _groundPlane; }
     constexpr bool &enableGround() { return _enableGround; }
@@ -130,6 +135,8 @@ private:
     Skybox *_skybox;
 
     bool _wireframe;
+    bool _wireOverlay;
+    Vector3 _wireOverlayColor;
     bool _backfaceCull;
 
     /* Ground */
@@ -171,7 +178,9 @@ private:
     double _bbox_min[3];
     double _bbox_max[3];
 
-    void renderModels(Camera *camera) const;
+    /* wireOverlay: draw only the triangle edges of the surfaces, for the lines of solid + wireframe */
+    void renderModels(Camera *camera, bool wireOverlay = false) const;
+    void renderWireOverlay(Camera *camera) const;
     void renderSkybox(Camera *camera) const;
 
     void renderLightmap() const;

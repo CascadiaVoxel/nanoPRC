@@ -134,6 +134,12 @@ public:
     inline void setEnableShadows(bool enableShadows) { _shader.setBool(uEnableShadows, enableShadows); }
 
     inline void setWireframe(bool wireframe) { _shader.setBool(uWireframe, wireframe); }
+    inline void setWireColor(const Vector3 &color) { _shader.setVector3(uWireColor, color); }
+
+    /* True while the lines of solid + wireframe are drawn over the solid surfaces. The products read it to draw
+       only their triangle meshes, with the polygon offset that keeps the lines from fighting the surface */
+    inline void setWireOverlayPass(bool overlay) { _wireOverlayPass = overlay; }
+    inline bool wireOverlayPass() const { return _wireOverlayPass; }
     inline void setFullbright(bool fullbright) { _shader.setBool(uFullbright, fullbright); }
     inline void setAmbientWeight(float ambientWeight) { _shader.setFloat(uAmbientWeight, ambientWeight); }
     inline void setDiffuseWeight(float diffuseWeight) { _shader.setFloat(uDiffuseWeight, diffuseWeight); }
@@ -148,6 +154,7 @@ private:
     Shader _shader;
 
     Vector3 _viewPos;
+    bool _wireOverlayPass;
 
     int uModel;
     int uView;
@@ -189,6 +196,7 @@ private:
     int uEnableShadows;
 
     int uWireframe;
+    int uWireColor;
     int uFullbright;
     int uAmbientWeight;
     int uDiffuseWeight;

@@ -203,10 +203,14 @@ void Product::render(MeshShader *shader) const
         // Check if this is text markup (needs special depth handling)
         bool isTextMarkup = _numMeshes > 0 && _meshes[0].isMarkup && _hasTransparency;
 
+        /* The lines of solid + wireframe (Scene::renderWireOverlay): only the triangle meshes are drawn, as lines,
+           and they write no depth */
+        const bool wireOverlay = shader->wireOverlayPass();
+
         // PASS 1: Render all opaque meshes (only if this Product is NOT transparent)
         if (!_hasTransparency)
         {
-            glDepthMask(GL_TRUE);  // Write to depth buffer
+            glDepthMask(wireOverlay ? GL_FALSE : GL_TRUE);  // Write to depth buffer
             glEnable(GL_DEPTH_TEST);
 
             for (uint32_t i = 0; i < _numMeshes; i++)
@@ -216,16 +220,27 @@ void Product::render(MeshShader *shader) const
 
                 bool isLine = mesh.primitive == GL_LINES || mesh.primitive == GL_LINE_STRIP || mesh.primitive == GL_LINE_LOOP;
                 bool isMarkUp = mesh.isMarkup;
+                /* A line or a label has no triangles to outline, and was drawn in the solid pass */
+                if (wireOverlay && (isLine || isMarkUp))
+                    continue;
                 shader->setIsLine(isLine || isMarkUp);
                 shader->setVertexHasMaterial(mesh.verticesHaveStyle);
                 /* Markup lines are tested against the model but write no depth: a label is tested the same
                    way, so a line crossing it cannot hide it */
-                glDepthMask(isMarkUp ? GL_FALSE : GL_TRUE);
+                glDepthMask((isMarkUp || wireOverlay) ? GL_FALSE : GL_TRUE);
 
                 /* Faces are drawn a little behind where they are, so the lines along their edges (the
                    extra wire overlays) are in front of them, not stitched into them as the two compete for
-                   the same depth. */
-                if (isLine || isMarkUp)
+                   the same depth. In the overlay of solid + wireframe the triangle edges are the lines: they
+                   are pulled the other way, toward the camera, so that together with the fill they are two
+                   offsets apart and do not break up where a surface meets the view at a slant. */
+                if (wireOverlay)
+                {
+                    glDisable(GL_POLYGON_OFFSET_FILL);
+                    glEnable(GL_POLYGON_OFFSET_LINE);
+                    glPolygonOffset(-1.0f, -1.0f);
+                }
+                else if (isLine || isMarkUp)
                 {
                     glDisable(GL_POLYGON_OFFSET_FILL);
                 }
@@ -242,8 +257,9 @@ void Product::render(MeshShader *shader) const
                     (void *)(_meshes[i].offset * sizeof(GLuint)));
             }
             glDisable(GL_POLYGON_OFFSET_FILL);
+            glDisable(GL_POLYGON_OFFSET_LINE);
             /* A markup mesh last leaves depth writes off, and glClear would then not clear depth */
-            glDepthMask(GL_TRUE);
+            glDepthMask(wireOverlay ? GL_FALSE : GL_TRUE);
         }
 
         // PASS 2: Render all transparent meshes (only if this Product IS transparent)
@@ -291,18 +307,27 @@ void Product::render(MeshShader *shader) const
 
                 bool isLine = mesh.primitive == GL_LINES || mesh.primitive == GL_LINE_STRIP || mesh.primitive == GL_LINE_LOOP;
                 bool isMarkUp = mesh.isMarkup;
+                if (wireOverlay && (isLine || isMarkUp))
+                    continue;
                 shader->setIsLine(isLine || isMarkUp);
                 shader->setVertexHasMaterial(mesh.verticesHaveStyle);
+
+                if (wireOverlay)
+                {
+                    glEnable(GL_POLYGON_OFFSET_LINE);
+                    glPolygonOffset(-1.0f, -1.0f);
+                }
 
                 glDrawElements(mesh.primitive, mesh.numIndices, GL_UNSIGNED_INT,
                     (void *)(_meshes[tm.index].offset * sizeof(GLuint)));
             }
+            glDisable(GL_POLYGON_OFFSET_LINE);
 
             if (isTextMarkup)
             {
                 //glDepthFunc(GL_LESS);
             }
-            glDepthMask(GL_TRUE);
+            glDepthMask(wireOverlay ? GL_FALSE : GL_TRUE);
         }
     }
 

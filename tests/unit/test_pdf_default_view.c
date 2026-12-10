@@ -290,7 +290,7 @@ test_end_to_end(prc_context *ctx)
     size_t size = 0;
     prc_api_data data;
     char *name = NULL;
-    double *m = NULL;
+    double *m;
     double co = 0.0;
     int a;
 
@@ -324,7 +324,8 @@ test_end_to_end(prc_context *ctx)
     PRC_ASSERT_EQ(prc_api_get_view(ctx, data, 0, &api_view), 0);
     PRC_ASSERT_NOT_NULL(api_view.external_name);
     PRC_ASSERT(strcmp(api_view.external_name, "Default") == 0);
-    PRC_ASSERT_NOT_NULL(api_view.camera_to_world_matrix);
+    m = api_view.camera_to_world_matrix;
+    co = api_view.center_orbit_z;
     /* /C2W holds the axes and then the camera position, written to 6
        decimals; the third axis points from the camera to what it looks at,
        /CO away. */

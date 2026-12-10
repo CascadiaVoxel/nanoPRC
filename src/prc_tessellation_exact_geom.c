@@ -25,7 +25,7 @@
    setting (prc_api_set_exact_geom_quality) existed; PRC_API_QUALITY_EXACT keeps them, so its output is
    what it was. FAST and MEDIUM hold the same numbers for now and are given their own below as they are
    measured: a level that has not been looked at is not given different numbers on a guess. */
-#define PRC_EXACT_GEOM_TODAYS_PARAMS \
+#define PRC_EXACT_GEOM_TODAYS_PARAMS(exact_clip) \
     { \
         32, 1e-1, /* curve_samples, curve_precision */ \
         32, 1e-4, 1024, /* surface_samples, surface_precision, surface_max_samples */ \
@@ -40,6 +40,7 @@
         1e-2, 4, /* plane */ \
         1e-4, 1024, /* nurbs */ \
         7, /* trim_boundary_max_depth */ \
+        (exact_clip), /* trim_boundary_exact_clip */ \
         3, /* curved_loop_max_depth */ \
         12 /* curved_edge_split_max_depth */ \
     }
@@ -47,9 +48,9 @@
 /* Indexed by prc_api_quality: FAST, MEDIUM, EXACT */
 static const prc_exact_geom_params prc_exact_geom_params_table[3] =
 {
-    PRC_EXACT_GEOM_TODAYS_PARAMS, /* FAST: as MEDIUM, until it is measured */
-    PRC_EXACT_GEOM_TODAYS_PARAMS, /* MEDIUM */
-    PRC_EXACT_GEOM_TODAYS_PARAMS  /* EXACT */
+    PRC_EXACT_GEOM_TODAYS_PARAMS(1), /* FAST: today's numbers, with the exact trim clip */
+    PRC_EXACT_GEOM_TODAYS_PARAMS(0), /* MEDIUM */
+    PRC_EXACT_GEOM_TODAYS_PARAMS(0)  /* EXACT */
 };
 
 const prc_exact_geom_params *

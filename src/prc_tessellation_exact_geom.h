@@ -133,6 +133,12 @@ typedef struct prc_exact_geom_params_s
        2^-depth of the grid cell's. Only the pieces the trim curve crosses are split again, so the count
        grows about 2x per level along the curve, not 4x */
     uint32_t trim_boundary_max_depth;
+    /* 1: where one chain of consecutive loop segments crosses a piece of prc_subdivide_trim_boundary_triangle
+       (a loop corner may lie inside it), the part inside the region is cut out exactly (the chain and the
+       piece's own edges make the polygon), instead of splitting the piece down to trim_boundary_max_depth and
+       keeping or dropping what is left whole. With 0 a coarse depth leaves a hole where such a piece is dropped
+       and a fold where its corners are moved onto the loops. */
+    uint32_t trim_boundary_exact_clip;
     /* Safety cap on prc_subdivide_curved_triangle's recursion (3^depth leaf triangles worst case per
        boundary ear-clip triangle). Kept low for now while debugging -- raise once the trim shape itself
        is confirmed correct */
@@ -286,6 +292,12 @@ int prc_subdivide_trim_boundary_triangle(prc_context *ctx, uint32_t num_loops, c
     prc_vec2 uv0, prc_vec2 uv1, prc_vec2 uv2, uint32_t depth, uint32_t max_depth,
     prc_vec2 **out_verts, uint32_t *out_num_verts, uint32_t *out_verts_cap,
     uint32_t **out_tris, uint32_t *out_num_triangles, uint32_t *out_tris_cap);
+/* As above, with exact_clip set (prc_exact_geom_params.trim_boundary_exact_clip) a piece one chain of loop segments
+   crosses is cut out exactly */
+int prc_subdivide_trim_boundary_triangle_ex(prc_context *ctx, uint32_t num_loops, const prc_loop_samples *loop_samples,
+    prc_vec2 uv0, prc_vec2 uv1, prc_vec2 uv2, uint32_t depth, uint32_t max_depth,
+    prc_vec2 **out_verts, uint32_t *out_num_verts, uint32_t *out_verts_cap,
+    uint32_t **out_tris, uint32_t *out_num_triangles, uint32_t *out_tris_cap, uint32_t exact_clip);
 int prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index, uint32_t face_index, prc_topo_face *topo_face, uint8_t orientation, prc_nano_brep_ref_data *brep_ref_data, prc_topo_context *topo_context);
 
 /* Surfaces prototypes */

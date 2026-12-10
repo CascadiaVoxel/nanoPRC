@@ -3153,6 +3153,369 @@ prc_trim_loops_cross_triangle(uint32_t num_loops, const prc_loop_samples *loop_s
     return (int)crossing;
 }
 
+/* Exact clipping of a uv triangle against one chain of loop segments: the helpers of
+   prc_subdivide_trim_boundary_triangle_impl when the quality level asks for it
+   (prc_exact_geom_params.trim_boundary_exact_clip). */
+
+static double
+prc_trim_clip_cross(prc_vec2 o, prc_vec2 a, prc_vec2 b)
+{
+    return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+}
+
+/* The part of segment a-b inside the triangle tri (orientation s: +1 counter-clockwise, -1 clockwise) as the
+   parameters *t0..*t1 along it; 0 if it has none (or only a point) */
+static int
+prc_trim_clip_segment(prc_vec2 a, prc_vec2 b, const prc_vec2 *tri, double s, double *t0, double *t1)
+{
+    double lo = 0.0, hi = 1.0;
+    int k;
+
+    for (k = 0; k < 3; k++)
+    {
+        prc_vec2 p = tri[k], q = tri[(k + 1) % 3];
+        double fa = s * prc_trim_clip_cross(p, q, a), fb = s * prc_trim_clip_cross(p, q, b);
+
+        if (fa < 0.0 && fb < 0.0)
+            return 0;
+        if (fa < 0.0)
+        {
+            double t = fa / (fa - fb);
+
+            if (t > lo)
+                lo = t;
+        }
+        else if (fb < 0.0)
+        {
+            double t = fa / (fa - fb);
+
+            if (t < hi)
+                hi = t;
+        }
+        if (lo >= hi)
+            return 0;
+    }
+    *t0 = lo;
+    *t1 = hi;
+    return (hi - lo) > 1e-12;
+}
+
+/* The edge of the triangle that pt lies on within tol (and how far along it, 0..1), or -1 if on none */
+static int
+prc_trim_clip_edge_of(const prc_vec2 *tri, prc_vec2 pt, double tol, double *param)
+{
+    int k, best = -1;
+    double best_d = 1e300;
+
+    for (k = 0; k < 3; k++)
+    {
+        prc_vec2 p = tri[k], q = tri[(k + 1) % 3];
+        double ex = q.x - p.x, ey = q.y - p.y, ll = ex * ex + ey * ey, t, dx, dy, d;
+
+        t = (ll > 0.0) ? ((pt.x - p.x) * ex + (pt.y - p.y) * ey) / ll : 0.0;
+        if (t < 0.0)
+            t = 0.0;
+        if (t > 1.0)
+            t = 1.0;
+        dx = pt.x - (p.x + t * ex);
+        dy = pt.y - (p.y + t * ey);
+        d = sqrt(dx * dx + dy * dy);
+        if (d < best_d)
+        {
+            best_d = d;
+            best = k;
+            *param = t;
+        }
+    }
+    return best_d <= tol ? best : -1;
+}
+
+#define PRC_TRIM_CLIP_MAX_POLY 64
+
+/* Ear clipping of a simple polygon of orientation s into at most max_tris triangles, written as corner
+   indices (3 per triangle) to out. A corner that is collinear with its neighbours (within eps) is dropped
+   without a triangle. Returns the number of triangles, or -1 if the polygon cannot be clipped (no ear) */
+static int
+prc_trim_clip_ear_clip(const prc_vec2 *poly, int n, double s, double eps, int *out, int max_tris)
+{
+    int idx[PRC_TRIM_CLIP_MAX_POLY], cnt = n, ntri = 0, guard = 0, i, j;
+
+    if (n < 3 || n > PRC_TRIM_CLIP_MAX_POLY)
+        return -1;
+    for (i = 0; i < n; i++)
+        idx[i] = i;
+    while (cnt > 3 && guard++ < 8 * PRC_TRIM_CLIP_MAX_POLY)
+    {
+        int found = 0;
+
+        for (i = 0; i < cnt && !found; i++)
+        {
+            int ip = idx[(i + cnt - 1) % cnt], ic = idx[i], in = idx[(i + 1) % cnt];
+            double c = s * prc_trim_clip_cross(poly[ip], poly[ic], poly[in]);
+            int ok = 1;
+
+            if (c <= eps)
+            {
+                if (c >= -eps)
+                {
+                    for (j = i; j + 1 < cnt; j++)
+                        idx[j] = idx[j + 1];
+                    cnt--;
+                    found = 1;
+                }
+                continue;
+            }
+            for (j = 0; j < cnt && ok; j++)
+            {
+                int ij = idx[j];
+
+                if (ij == ip || ij == ic || ij == in)
+                    continue;
+                if (s * prc_trim_clip_cross(poly[ip], poly[ic], poly[ij]) > eps &&
+                    s * prc_trim_clip_cross(poly[ic], poly[in], poly[ij]) > eps &&
+                    s * prc_trim_clip_cross(poly[in], poly[ip], poly[ij]) > eps)
+                    ok = 0;
+            }
+            if (ok)
+            {
+                if (ntri >= max_tris)
+                    return -1;
+                out[ntri * 3 + 0] = ip;
+                out[ntri * 3 + 1] = ic;
+                out[ntri * 3 + 2] = in;
+                ntri++;
+                for (j = i; j + 1 < cnt; j++)
+                    idx[j] = idx[j + 1];
+                cnt--;
+                found = 1;
+            }
+        }
+        if (!found)
+            return -1;
+    }
+    if (cnt == 3)
+    {
+        if (s * prc_trim_clip_cross(poly[idx[0]], poly[idx[1]], poly[idx[2]]) > eps)
+        {
+            if (ntri >= max_tris)
+                return -1;
+            out[ntri * 3 + 0] = idx[0];
+            out[ntri * 3 + 1] = idx[1];
+            out[ntri * 3 + 2] = idx[2];
+            ntri++;
+        }
+    }
+    return ntri;
+}
+
+static double
+prc_trim_clip_poly_area2(const prc_vec2 *p, int n)
+{
+    double a = 0.0;
+    int i;
+
+    for (i = 0; i < n; i++)
+        a += p[i].x * p[(i + 1) % n].y - p[(i + 1) % n].x * p[i].y;
+    return a;
+}
+
+/* Reverses poly in place if its orientation is not that of s */
+static void
+prc_trim_clip_orient(prc_vec2 *poly, int n, double s)
+{
+    int i;
+
+    if ((prc_trim_clip_poly_area2(poly, n) > 0.0) == (s > 0.0))
+        return;
+    for (i = 0; i < n / 2; i++)
+    {
+        prc_vec2 t = poly[i];
+
+        poly[i] = poly[n - 1 - i];
+        poly[n - 1 - i] = t;
+    }
+}
+
+/* One chain of consecutive loop segments (and no other part of any loop) passes through the triangle,
+   entering through one of its edges and leaving through one: the part of the triangle inside the trimmed
+   region is then the polygon made by the chain and the triangle's own boundary, on the side the region
+   is. Appends it, ear clipped with the triangle's orientation, and sets *done to 1. When the loops pass
+   through the triangle any other way (a second chain, a loop wholly inside it, a chain that starts or ends
+   inside it, one that touches a corner) nothing is appended and *done stays 0: the caller splits the
+   triangle instead */
+static int
+prc_trim_clip_single_chain(prc_context *ctx, uint32_t num_loops, const prc_loop_samples *loop_samples,
+    prc_vec2 uv0, prc_vec2 uv1, prc_vec2 uv2,
+    prc_vec2 **out_verts, uint32_t *out_num_verts, uint32_t *out_verts_cap,
+    uint32_t **out_tris, uint32_t *out_num_triangles, uint32_t *out_tris_cap, int *done)
+{
+    prc_vec2 tri[3], chain[PRC_TRIM_CLIP_MAX_POLY], poly1[PRC_TRIM_CLIP_MAX_POLY], poly2[PRC_TRIM_CLIP_MAX_POLY];
+    double area = prc_uv_triangle_signed_area(uv0, uv1, uv2), s, scale, tol, eps, tx = 0.0, ty = 0.0;
+    double first_t0 = 0.0, last_t1 = 0.0;
+    int tris_idx[3 * PRC_TRIM_CLIP_MAX_POLY];
+    int nchain = 0, runs = 0, run_len = 0, ex, ey, n1 = 0, n2 = 0, k, i, nt, pick, nc;
+    uint32_t run_loop = 0, run_first = 0, li, si;
+
+    *done = 0;
+    if (area == 0.0)
+        return 0;
+    s = (area > 0.0) ? 1.0 : -1.0;
+    tri[0] = uv0;
+    tri[1] = uv1;
+    tri[2] = uv2;
+    scale = fabs(uv1.x - uv0.x) + fabs(uv1.y - uv0.y) + fabs(uv2.x - uv0.x) + fabs(uv2.y - uv0.y);
+    tol = 1e-9 * scale;
+    eps = 1e-14 * scale * scale;
+
+    /* Find the runs of consecutive segments that cut the triangle, loop by loop, starting each loop at a
+       segment that does not, so that a run is never split by the loop's start */
+    for (li = 0; li < num_loops; li++)
+    {
+        const prc_loop_samples *loop = &loop_samples[li];
+        uint32_t count = (loop->num_samples > 0) ? (loop->num_samples - 1) : 0;
+        uint32_t start = 0, steps;
+        int found_start = 0, any = 0, in_run = 0, prev_t1_ok = 0;
+        double t0, t1;
+
+        if (loop->is_point_loop || loop->wind_u != 0 || loop->wind_v != 0 || count < 2)
+            continue;
+        for (si = 0; si < count; si++)
+        {
+            if (prc_trim_clip_segment(loop->uv_samples[si], loop->uv_samples[(si + 1) % count], tri, s, &t0, &t1))
+                any = 1;
+            else if (!found_start)
+            {
+                found_start = 1;
+                start = si;
+            }
+        }
+        if (!any)
+            continue;
+        if (!found_start)
+            return 0;   /* every segment cuts it: the loop surrounds or fills the triangle */
+        for (steps = 1; steps <= count; steps++)
+        {
+            uint32_t sj = (start + steps) % count;
+            int hit = prc_trim_clip_segment(loop->uv_samples[sj], loop->uv_samples[(sj + 1) % count], tri, s, &t0, &t1);
+
+            if (!hit)
+            {
+                in_run = 0;
+                continue;
+            }
+            if (!in_run)
+            {
+                if (runs >= 1)
+                    return 0;   /* a second chain */
+                runs++;
+                in_run = 1;
+                run_loop = li;
+                run_first = sj;
+                run_len = 0;
+                first_t0 = t0;
+                prev_t1_ok = 1;
+            }
+            else if (!prev_t1_ok || t0 > 1e-12)
+                return 0;       /* the chain leaves the triangle and comes back */
+            prev_t1_ok = (t1 >= 1.0 - 1e-12);
+            last_t1 = t1;
+            run_len++;
+            if (run_len > PRC_TRIM_CLIP_MAX_POLY - 4)
+                return 0;
+        }
+    }
+    if (runs != 1 || run_len < 1 || first_t0 <= 1e-12 || last_t1 >= 1.0 - 1e-12)
+        return 0;
+    {
+        const prc_loop_samples *loop = &loop_samples[run_loop];
+        uint32_t count = loop->num_samples - 1;
+        uint32_t last = (run_first + (uint32_t)run_len - 1) % count;
+        prc_vec2 a = loop->uv_samples[run_first], b = loop->uv_samples[(run_first + 1) % count];
+
+        chain[nchain].x = a.x + first_t0 * (b.x - a.x);
+        chain[nchain].y = a.y + first_t0 * (b.y - a.y);
+        nchain++;
+        for (k = 1; k < run_len; k++)
+            chain[nchain++] = loop->uv_samples[(run_first + (uint32_t)k) % count];
+        a = loop->uv_samples[last];
+        b = loop->uv_samples[(last + 1) % count];
+        chain[nchain].x = a.x + last_t1 * (b.x - a.x);
+        chain[nchain].y = a.y + last_t1 * (b.y - a.y);
+        nchain++;
+    }
+    ey = prc_trim_clip_edge_of(tri, chain[0], tol * 100.0, &ty);            /* where the chain enters */
+    ex = prc_trim_clip_edge_of(tri, chain[nchain - 1], tol * 100.0, &tx);   /* where it leaves */
+    if (ex < 0 || ey < 0)
+        return 0;
+
+    /* Polygon 1: the chain, then round the triangle forward from where it leaves to where it entered.
+       Polygon 2: the chain, then round the other way. One of them is the part inside the region. */
+    for (i = 0; i < nchain; i++)
+    {
+        poly1[n1++] = chain[i];
+        poly2[n2++] = chain[i];
+    }
+    if (ex == ey)
+        nc = (ty >= tx) ? 0 : 3;
+    else
+        nc = ((ey - ex - 1 + 3) % 3) + 1;
+    for (k = 0; k < nc; k++)
+        poly1[n1++] = tri[(ex + 1 + k) % 3];
+    if (ex == ey)
+        nc = (ty <= tx) ? 0 : 3;
+    else
+        nc = ((ex - (ey + 1) + 3) % 3) + 1;
+    for (k = 0; k < nc; k++)
+        poly2[n2++] = tri[((ex - k) % 3 + 3) % 3];
+    prc_trim_clip_orient(poly1, n1, s);
+    prc_trim_clip_orient(poly2, n2, s);
+
+    nt = prc_trim_clip_ear_clip(poly1, n1, s, eps, tris_idx, PRC_TRIM_CLIP_MAX_POLY);
+    if (nt < 0)
+        return 0;
+    pick = 2;
+    if (nt > 0)
+    {
+        /* The region boundary inside the triangle is only the chain, so polygon 1 is wholly inside the
+           region or wholly outside it: ask about the centre of its largest triangle */
+        double best = -1.0;
+        int bi = 0;
+        prc_vec2 c;
+
+        for (i = 0; i < nt; i++)
+        {
+            double ar = fabs(prc_trim_clip_cross(poly1[tris_idx[i * 3]], poly1[tris_idx[i * 3 + 1]], poly1[tris_idx[i * 3 + 2]]));
+
+            if (ar > best)
+            {
+                best = ar;
+                bi = i;
+            }
+        }
+        c.x = (poly1[tris_idx[bi * 3]].x + poly1[tris_idx[bi * 3 + 1]].x + poly1[tris_idx[bi * 3 + 2]].x) / 3.0;
+        c.y = (poly1[tris_idx[bi * 3]].y + poly1[tris_idx[bi * 3 + 1]].y + poly1[tris_idx[bi * 3 + 2]].y) / 3.0;
+        if (prc_point_inside_trimmed_region(num_loops, loop_samples, c))
+            pick = 1;
+    }
+    if (pick == 2)
+    {
+        nt = prc_trim_clip_ear_clip(poly2, n2, s, eps, tris_idx, PRC_TRIM_CLIP_MAX_POLY);
+        if (nt < 0)
+            return 0;
+    }
+    for (i = 0; i < nt; i++)
+    {
+        const prc_vec2 *pp = (pick == 1) ? poly1 : poly2;
+        int code = prc_fringe_append_triangle(ctx, pp[tris_idx[i * 3]], pp[tris_idx[i * 3 + 1]], pp[tris_idx[i * 3 + 2]],
+            out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap);
+
+        if (code < 0)
+            return code;
+    }
+    *done = 1;
+    return 0;
+}
+
 /* Fills the part of a uv-space triangle that lies inside the trimmed region. Used for the grid cells
    the trim boundary crosses, on surfaces whose loops are mapped to uv numerically (NURBS/Blend02).
    The triangle is split at the midpoints of its edges into four, and only the pieces the boundary
@@ -3165,12 +3528,15 @@ prc_trim_loops_cross_triangle(uint32_t num_loops, const prc_loop_samples *loop_s
    moved to the nearest point of the loops. A piece whose corners are all on one side is kept whole or dropped
    whole, unless a loop passes through it (prc_trim_loops_cross_triangle), when it is split again
    above max_depth. No edge joins two distant loop points, so a noisy projected loop point cannot
-   make a long spike */
-int
-prc_subdivide_trim_boundary_triangle(prc_context *ctx, uint32_t num_loops, const prc_loop_samples *loop_samples,
+   make a long spike. With exact_clip set, a piece that one chain of consecutive loop segments crosses (a loop
+   corner may lie inside it) is cut out exactly, whatever the depth (prc_trim_clip_single_chain), which
+   removes the hole where a piece with all its corners on one side was dropped and the fold where outside
+   corners were moved onto the loops */
+static int
+prc_subdivide_trim_boundary_triangle_impl(prc_context *ctx, uint32_t num_loops, const prc_loop_samples *loop_samples,
     prc_vec2 uv0, prc_vec2 uv1, prc_vec2 uv2, uint32_t depth, uint32_t max_depth,
     prc_vec2 **out_verts, uint32_t *out_num_verts, uint32_t *out_verts_cap,
-    uint32_t **out_tris, uint32_t *out_num_triangles, uint32_t *out_tris_cap)
+    uint32_t **out_tris, uint32_t *out_num_triangles, uint32_t *out_tris_cap, uint32_t exact_clip)
 {
     int in0, in1, in2;
     prc_vec2 m01, m12, m20, seg_a, seg_b;
@@ -3179,6 +3545,20 @@ prc_subdivide_trim_boundary_triangle(prc_context *ctx, uint32_t num_loops, const
     in0 = prc_point_inside_trimmed_region(num_loops, loop_samples, uv0);
     in1 = prc_point_inside_trimmed_region(num_loops, loop_samples, uv1);
     in2 = prc_point_inside_trimmed_region(num_loops, loop_samples, uv2);
+
+    if (exact_clip && prc_trim_loops_cross_triangle(num_loops, loop_samples, uv0, uv1, uv2, &seg_a, &seg_b) == 2)
+    {
+        /* The loops pass through this piece in more than one segment, or with a corner inside it: where that is
+           one chain, cut the piece exactly and stop, whatever the depth */
+        int done = 0;
+
+        code = prc_trim_clip_single_chain(ctx, num_loops, loop_samples, uv0, uv1, uv2,
+            out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap, &done);
+        if (code < 0)
+            return code;
+        if (done)
+            return 0;
+    }
 
     if (in0 == in1 && in1 == in2)
     {
@@ -3271,20 +3651,40 @@ prc_subdivide_trim_boundary_triangle(prc_context *ctx, uint32_t num_loops, const
     m20.x = 0.5 * (uv2.x + uv0.x);
     m20.y = 0.5 * (uv2.y + uv0.y);
 
-    code = prc_subdivide_trim_boundary_triangle(ctx, num_loops, loop_samples, uv0, m01, m20, depth + 1, max_depth,
-        out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap);
+    code = prc_subdivide_trim_boundary_triangle_impl(ctx, num_loops, loop_samples, uv0, m01, m20, depth + 1, max_depth,
+        out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap, exact_clip);
     if (code < 0)
         return code;
-    code = prc_subdivide_trim_boundary_triangle(ctx, num_loops, loop_samples, m01, uv1, m12, depth + 1, max_depth,
-        out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap);
+    code = prc_subdivide_trim_boundary_triangle_impl(ctx, num_loops, loop_samples, m01, uv1, m12, depth + 1, max_depth,
+        out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap, exact_clip);
     if (code < 0)
         return code;
-    code = prc_subdivide_trim_boundary_triangle(ctx, num_loops, loop_samples, m20, m12, uv2, depth + 1, max_depth,
-        out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap);
+    code = prc_subdivide_trim_boundary_triangle_impl(ctx, num_loops, loop_samples, m20, m12, uv2, depth + 1, max_depth,
+        out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap, exact_clip);
     if (code < 0)
         return code;
-    return prc_subdivide_trim_boundary_triangle(ctx, num_loops, loop_samples, m01, m12, m20, depth + 1, max_depth,
-        out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap);
+    return prc_subdivide_trim_boundary_triangle_impl(ctx, num_loops, loop_samples, m01, m12, m20, depth + 1, max_depth,
+        out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap, exact_clip);
+}
+
+int
+prc_subdivide_trim_boundary_triangle_ex(prc_context *ctx, uint32_t num_loops, const prc_loop_samples *loop_samples,
+    prc_vec2 uv0, prc_vec2 uv1, prc_vec2 uv2, uint32_t depth, uint32_t max_depth,
+    prc_vec2 **out_verts, uint32_t *out_num_verts, uint32_t *out_verts_cap,
+    uint32_t **out_tris, uint32_t *out_num_triangles, uint32_t *out_tris_cap, uint32_t exact_clip)
+{
+    return prc_subdivide_trim_boundary_triangle_impl(ctx, num_loops, loop_samples, uv0, uv1, uv2, depth, max_depth,
+        out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap, exact_clip);
+}
+
+int
+prc_subdivide_trim_boundary_triangle(prc_context *ctx, uint32_t num_loops, const prc_loop_samples *loop_samples,
+    prc_vec2 uv0, prc_vec2 uv1, prc_vec2 uv2, uint32_t depth, uint32_t max_depth,
+    prc_vec2 **out_verts, uint32_t *out_num_verts, uint32_t *out_verts_cap,
+    uint32_t **out_tris, uint32_t *out_num_triangles, uint32_t *out_tris_cap)
+{
+    return prc_subdivide_trim_boundary_triangle_impl(ctx, num_loops, loop_samples, uv0, uv1, uv2, depth, max_depth,
+        out_verts, out_num_verts, out_verts_cap, out_tris, out_num_triangles, out_tris_cap, 0);
 }
 
 /* Evaluates the loop's curve coordinate b(a) at query coordinate q along
@@ -4272,15 +4672,15 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
                 }
                 else
                 {
-                    code = prc_subdivide_trim_boundary_triangle(ctx, num_loops, loop_samples,
+                    code = prc_subdivide_trim_boundary_triangle_ex(ctx, num_loops, loop_samples,
                         uv00, uv10, uv11, 0, prc_exact_geom_params_for(ctx)->trim_boundary_max_depth,
                         &fringe_verts, &fringe_num_verts, &fringe_verts_cap,
-                        &fringe_triangles, &fringe_num_triangles, &fringe_tris_cap);
+                        &fringe_triangles, &fringe_num_triangles, &fringe_tris_cap, prc_exact_geom_params_for(ctx)->trim_boundary_exact_clip);
                     if (code >= 0)
-                        code = prc_subdivide_trim_boundary_triangle(ctx, num_loops, loop_samples,
+                        code = prc_subdivide_trim_boundary_triangle_ex(ctx, num_loops, loop_samples,
                             uv00, uv11, uv01, 0, prc_exact_geom_params_for(ctx)->trim_boundary_max_depth,
                             &fringe_verts, &fringe_num_verts, &fringe_verts_cap,
-                            &fringe_triangles, &fringe_num_triangles, &fringe_tris_cap);
+                            &fringe_triangles, &fringe_num_triangles, &fringe_tris_cap, prc_exact_geom_params_for(ctx)->trim_boundary_exact_clip);
                 }
 
                 if (code < 0)

@@ -31,6 +31,7 @@ set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 
 option(PRC_ENABLE_DEBUG_MEMORY "Enable PRC debug memory tracking" OFF)
 option(PRC_ENABLE_UNZIPPED_FUZZ "Enable deterministic fuzzing of unzipped PRC sections" OFF)
+option(PRC_ENABLE_EXACT_GEOM_TESS "Make tessellations from exact geometry (B-rep, NURBS) where a file stores no tessellation for it; OFF leaves such geometry out" ON)
 option(PRC_ENABLE_DIAG_ENV "Enable PRC_DIAG_*/PRC_TRACE_*/PRC_FUZZ_* runtime diagnostic env-var hooks; OFF removes them from the binary entirely (see include/prc_diag_env.h)" OFF)
 option(NANOPRC_ENABLE_BREP "Enable B-Rep write facility (Phase 2)" OFF)
 option(NANOPRC_BUILD_DEMOS "Build nanoPRC demo executables" ON)
@@ -154,6 +155,7 @@ target_compile_definitions(nano_prc PRIVATE PRC_VERSION_STRING="${PRC_VERSION_ST
 target_compile_definitions(nano_prc PUBLIC PRC_DEBUG_MEMORY=$<BOOL:${PRC_ENABLE_DEBUG_MEMORY}>)
 target_compile_definitions(nano_prc PUBLIC PRC_ENABLE_UNZIPPED_FUZZ=$<BOOL:${PRC_ENABLE_UNZIPPED_FUZZ}>)
 target_compile_definitions(nano_prc PUBLIC PRC_ENABLE_DIAG_ENV=$<BOOL:${PRC_ENABLE_DIAG_ENV}>)
+target_compile_definitions(nano_prc PRIVATE PRC_ENABLE_EXACT_GEOM_TESS=$<BOOL:${PRC_ENABLE_EXACT_GEOM_TESS}>)
 
 # Static twin of nano_prc, built from the same sources, for tests that need
 # to call internal (non-PRC_EXPORT) functions directly -- those aren't
@@ -172,6 +174,7 @@ target_compile_definitions(prc_static PRIVATE PRC_VERSION_STRING="${PRC_VERSION_
 target_compile_definitions(prc_static PUBLIC PRC_DEBUG_MEMORY=$<BOOL:${PRC_ENABLE_DEBUG_MEMORY}>)
 target_compile_definitions(prc_static PUBLIC PRC_ENABLE_UNZIPPED_FUZZ=$<BOOL:${PRC_ENABLE_UNZIPPED_FUZZ}>)
 target_compile_definitions(prc_static PUBLIC PRC_ENABLE_DIAG_ENV=$<BOOL:${PRC_ENABLE_DIAG_ENV}>)
+target_compile_definitions(prc_static PRIVATE PRC_ENABLE_EXACT_GEOM_TESS=$<BOOL:${PRC_ENABLE_EXACT_GEOM_TESS}>)
 
 # No fused multiply-add. The compressed tessellation (decoder and writer) is specified in double precision with
 # every operation rounded, in an order the specification gives, and a decision in it can turn on the last bit of a

@@ -19,6 +19,12 @@
 #include "prc_data.h"
 #include "prc_app_id.h"
 #include <stdio.h>
+
+/* Whether exact geometry that has no stored tessellation is tessellated. CMake sets it from the option
+   PRC_ENABLE_EXACT_GEOM_TESS (default ON). A build that does not go through CMake gets it ON as well. */
+#ifndef PRC_ENABLE_EXACT_GEOM_TESS
+#define PRC_ENABLE_EXACT_GEOM_TESS 1
+#endif
 #include <string.h>
 #include <stdint.h> /* for UINT32_MAX */
 
@@ -4426,7 +4432,7 @@ prc_api_get_number_tessellations(prc_context *ctx, prc_api_data data_in,
             }
         }
 
-#if ENABLE_EXACT_GEOM_TESS
+#if PRC_ENABLE_EXACT_GEOM_TESS
         /* Lets also go through the exact geometry data in the file and check
            if we have any of that data for unassigned RIs. If we have that
            and not the tessellation data we will need to create tessellation

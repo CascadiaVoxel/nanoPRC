@@ -260,7 +260,26 @@ typedef struct tess_table_s
     prc_api_tess *tesses;           /* Library-owned tessellation array     */
     uint32_t num_tess;              /* Total tessellation count             */
     uint32_t num_line_tess;         /* Count flagged as having line data    */
+    prc_api_tess *tesses_exact;     /* One for each part tessellated from its exact geometry; this
+                                       program allocates the shell and face arrays                  */
+    uint32_t num_exact;             /* Count of tesses_exact                                       */
 } tess_table;
+
+/* --quality fast|medium|exact: how finely geometry that is stored only as exact geometry is tessellated.
+   Without the option the library's default (FAST) stands. --exact-geom-only tessellates every part from its
+   exact geometry and ignores stored tessellations. */
+static int g_have_quality = 0;
+static prc_api_quality g_quality = PRC_API_QUALITY_FAST;
+static int g_exact_geom_only = 0;
+
+/* The exact geometry table, for write_tess_index: a part whose tessellation is one of these gets its index. */
+static const prc_api_tess *g_exact_tess = NULL;
+static uint32_t g_num_exact = 0;
+
+static const char *quality_name(prc_api_quality q)
+{
+    return q == PRC_API_QUALITY_EXACT ? "exact" : (q == PRC_API_QUALITY_MEDIUM ? "medium" : "fast");
+}
 
 /**
  * @brief Build the tessellation table for the whole model tree.
@@ -286,25 +305,29 @@ static int tess_table_build(prc_context *ctx, prc_api_data data,
     code = prc_api_get_number_tessellations(ctx, data, model_tree,
                                              &table->num_tess,
                                              &table->num_line_tess,
-                                             &num_extra_geom_tess, 0);
+                                             &num_extra_geom_tess,
+                                             (uint8_t)g_exact_geom_only);
     if (code < 0)
     {
         fprintf(stderr, "error: prc_api_get_number_tessellations failed (%d)\n", code);
         return code;
     }
 
-    if (table->num_tess == 0)
+    if (table->num_tess == 0 && num_extra_geom_tess == 0)
     {
         /* Nothing to tessellate; not an error, just an empty table. */
         return 0;
     }
 
-    table->tesses = (prc_api_tess *)calloc(table->num_tess, sizeof(prc_api_tess));
-    if (table->tesses == NULL)
+    if (table->num_tess > 0)
     {
-        fprintf(stderr, "error: out of memory allocating %u tessellation entries\n",
-                table->num_tess);
-        return PRC_API_ERROR_MEMORY;
+        table->tesses = (prc_api_tess *)calloc(table->num_tess, sizeof(prc_api_tess));
+        if (table->tesses == NULL)
+        {
+            fprintf(stderr, "error: out of memory allocating %u tessellation entries\n",
+                    table->num_tess);
+            return PRC_API_ERROR_MEMORY;
+        }
     }
 
     for (k = 0; k < table->num_tess; k++)
@@ -367,6 +390,66 @@ static int tess_table_build(prc_context *ctx, prc_api_data data,
                 }
             }
         }
+    }
+
+    /* The exact geometry: one object for each part that has some, with its shells and faces. The shell and
+       face arrays are ours; the library fills them in and points each part at its object (prc_api_part.tess). */
+    if (num_extra_geom_tess > 0)
+    {
+        uint32_t tess_count = 0;
+        uint32_t j, i;
+
+        table->num_exact = prc_api_get_number_exact_geom_objects(ctx, data);
+        table->tesses_exact = (prc_api_tess *)calloc(table->num_exact ? table->num_exact : 1, sizeof(prc_api_tess));
+        if (table->tesses_exact == NULL)
+        {
+            table->num_exact = 0;
+            fprintf(stderr, "error: out of memory allocating the exact geometry tessellations\n");
+            return PRC_API_ERROR_MEMORY;
+        }
+        for (k = 0; k < table->num_exact; k++)
+        {
+            uint32_t num_shells = prc_api_get_number_exact_geom_shells(ctx, data, k);
+
+            table->tesses_exact[k].num_shells = num_shells;
+            table->tesses_exact[k].shells = (prc_api_shell *)calloc(num_shells ? num_shells : 1, sizeof(prc_api_shell));
+            if (table->tesses_exact[k].shells == NULL)
+            {
+                fprintf(stderr, "error: out of memory allocating exact geometry shells\n");
+                return PRC_API_ERROR_MEMORY;
+            }
+            for (j = 0; j < num_shells; j++)
+            {
+                uint32_t num_faces = prc_api_get_number_exact_geom_faces(ctx, data, k, j);
+
+                table->tesses_exact[k].shells[j].num_faces = num_faces;
+                table->tesses_exact[k].shells[j].shell_faces = (prc_api_face *)calloc(num_faces ? num_faces : 1, sizeof(prc_api_face));
+                if (table->tesses_exact[k].shells[j].shell_faces == NULL)
+                {
+                    fprintf(stderr, "error: out of memory allocating exact geometry faces\n");
+                    return PRC_API_ERROR_MEMORY;
+                }
+            }
+        }
+        for (k = 0; k < table->num_exact; k++)
+        {
+            for (j = 0; j < (uint32_t)table->tesses_exact[k].num_shells; j++)
+            {
+                for (i = 0; i < (uint32_t)table->tesses_exact[k].shells[j].num_faces; i++)
+                {
+                    code = prc_api_get_exact_geometry_tessellation_vertices(ctx, data, model_tree, k, j, i,
+                                                                            tess_count, table->tesses_exact);
+                    if (code < 0)
+                    {
+                        fprintf(stderr, "error: prc_api_get_exact_geometry_tessellation_vertices failed (%d)\n", code);
+                        return code;
+                    }
+                    tess_count++;
+                }
+            }
+        }
+        g_exact_tess = table->tesses_exact;
+        g_num_exact = table->num_exact;
     }
 
     return 0;
@@ -790,6 +873,101 @@ static int write_tessellations(prc_context *ctx, prc_api_data data,
     return 0;
 }
 
+/**
+ * @brief Write the "exact_geometry" array: for each part that nanoPRC tessellated from its exact geometry, its shells
+ *        and their faces, each with its vertices, primitives and material. A part in "model_tree" names its object
+ *        by "exact_geometry_index". The faces are numbered in a shell, and across the shells for the primitives
+ *        (see prc_api_get_graphics_primitive).
+ *
+ * @return 0 on success, negative on failure.
+ */
+static int write_exact_geometry(prc_context *ctx, prc_api_data data, const tess_table *table, json_writer *w)
+{
+    uint32_t k, s, f;
+    int code;
+
+    json_writer_begin_array_key(w, "exact_geometry");
+    for (k = 0; k < table->num_exact; k++)
+    {
+        const prc_api_tess *tess = &table->tesses_exact[k];
+        uint32_t flat = 0;
+
+        json_writer_begin_object(w);
+        json_writer_kv_uint32(w, "exact_geometry_index", k);
+        json_writer_kv_size(w, "num_shells", tess->num_shells);
+        json_writer_begin_array_key(w, "shells");
+        for (s = 0; s < (uint32_t)tess->num_shells; s++)
+        {
+            const prc_api_shell *shell = &tess->shells[s];
+
+            json_writer_begin_object(w);
+            json_writer_kv_size(w, "num_faces", shell->num_faces);
+            json_writer_begin_array_key(w, "faces");
+            for (f = 0; f < (uint32_t)shell->num_faces; f++, flat++)
+            {
+                const prc_api_face *face = &shell->shell_faces[f];
+                prc_api_vertex *vertices = NULL;
+                uint32_t num_vertices = 0;
+                size_t p, i;
+
+                json_writer_begin_object(w);
+                json_writer_kv_uint32(w, "face_index", f);
+                json_writer_kv_bool(w, "is_wire", face->is_exact_geom_wire);
+                json_writer_kv_bool(w, "is_material", face->is_material);
+                if (face->is_material)
+                {
+                    prc_api_material material;
+
+                    memset(&material, 0, sizeof(material));
+                    prc_api_get_face_material(ctx, tess, &material, flat);
+                    json_writer_key(w, "material");
+                    write_material(w, &material);
+                }
+                if (prc_api_get_face_vertices(ctx, tess, flat, &num_vertices, &vertices) == 0 && vertices != NULL)
+                {
+                    json_writer_begin_array_key(w, "vertices");
+                    for (i = 0; i < num_vertices; i++)
+                    {
+                        write_vertex(w, &vertices[i]);
+                    }
+                    json_writer_end_array(w);
+                }
+                json_writer_begin_array_key(w, "primitives");
+                for (p = 0; p < face->num_graphic_primitives; p++)
+                {
+                    prc_api_graphic_primitive primitive;
+
+                    code = prc_api_get_graphics_primitive(ctx, data, tess, flat, p, &primitive);
+                    if (code < 0)
+                    {
+                        fprintf(stderr, "error: prc_api_get_graphics_primitive failed (exact geometry %u, shell %u, face %u, code %d)\n",
+                                k, s, f, code);
+                        return code;
+                    }
+                    json_writer_begin_object(w);
+                    json_writer_kv_string(w, "type", primitive_type_name(primitive.type));
+                    json_writer_kv_size(w, "num_indices", primitive.num_indices);
+                    json_writer_begin_array_compact_key(w, "indices");
+                    for (i = 0; i < primitive.num_indices; i++)
+                    {
+                        json_writer_uint32(w, primitive.indices[i]);
+                    }
+                    json_writer_end_array(w);
+                    json_writer_end_object(w);
+                }
+                json_writer_end_array(w);
+                json_writer_end_object(w);
+            }
+            json_writer_end_array(w);
+            json_writer_end_object(w);
+        }
+        json_writer_end_array(w);
+        json_writer_end_object(w);
+    }
+    json_writer_end_array(w);
+    return 0;
+}
+
 /* ----------------------------------------------------------------------
  * JSON emission: model tree
  *
@@ -902,6 +1080,11 @@ static void write_tess_index(json_writer *w, const prc_api_part *part)
     {
         json_writer_key(w, "tess_index");
         json_writer_null(w);
+    }
+    /* A part tessellated from its exact geometry: its object in the top-level "exact_geometry" array */
+    if (part->tess != NULL && g_exact_tess != NULL && part->tess >= g_exact_tess && part->tess < g_exact_tess + g_num_exact)
+    {
+        json_writer_kv_uint32(w, "exact_geometry_index", (uint32_t)(part->tess - g_exact_tess));
     }
 }
 
@@ -1100,6 +1283,28 @@ static void tess_table_release_faces(tess_table *table)
 {
     uint32_t i;
 
+    if (table->tesses_exact != NULL)
+    {
+        for (i = 0; i < table->num_exact; i++)
+        {
+            uint32_t j;
+
+            if (table->tesses_exact[i].shells != NULL)
+            {
+                for (j = 0; j < (uint32_t)table->tesses_exact[i].num_shells; j++)
+                {
+                    free(table->tesses_exact[i].shells[j].shell_faces);
+                }
+                free(table->tesses_exact[i].shells);
+            }
+        }
+        free(table->tesses_exact);
+        table->tesses_exact = NULL;
+        table->num_exact = 0;
+        g_exact_tess = NULL;
+        g_num_exact = 0;
+    }
+
     if (table->tesses == NULL)
     {
         return;
@@ -1139,14 +1344,51 @@ int main(int argc, char *argv[])
 
     memset(&table, 0, sizeof(table));
 
-    if (argc != 3)
+    input_path = NULL;
+    output_path = NULL;
     {
-        fprintf(stderr, "Usage: json_export <input.prc> <output.json>\n");
-        return 1;
-    }
+        int arg;
+        int too_many = 0;
 
-    input_path = argv[1];
-    output_path = argv[2];
+        for (arg = 1; arg < argc; arg++)
+        {
+            if (strcmp(argv[arg], "--exact-geom-only") == 0)
+            {
+                g_exact_geom_only = 1;
+            }
+            else if (strcmp(argv[arg], "--quality") == 0)
+            {
+                if (arg + 1 >= argc || prc_api_quality_from_string(argv[arg + 1], &g_quality) != 0)
+                {
+                    fprintf(stderr, "error: --quality takes fast, medium or exact\n");
+                    return 1;
+                }
+                g_have_quality = 1;
+                arg++;
+            }
+            else if (input_path == NULL)
+            {
+                input_path = argv[arg];
+            }
+            else if (output_path == NULL)
+            {
+                output_path = argv[arg];
+            }
+            else
+            {
+                too_many = 1;
+                break;
+            }
+        }
+        if (too_many || input_path == NULL || output_path == NULL)
+        {
+            fprintf(stderr, "Usage: json_export [--quality fast|medium|exact] [--exact-geom-only] <input.prc> <output.json>\n"
+                            "  --quality LEVEL    how finely geometry stored only as exact geometry is tessellated;\n"
+                            "                     fast (the default), medium or exact\n"
+                            "  --exact-geom-only  tessellate every part from its exact geometry, ignoring stored tessellations\n");
+            return 1;
+        }
+    }
 
     /* ---- Open input and parse ----------------------------------------- */
 
@@ -1166,6 +1408,15 @@ int main(int argc, char *argv[])
         return 1;
     }
     prc_api_print_error_stack(ctx);
+
+    if (g_have_quality && prc_api_set_exact_geom_quality(ctx, g_quality) < 0)
+    {
+        fprintf(stderr, "error: could not set the exact geometry quality\n");
+        prc_api_print_error_stack(ctx);
+        prc_api_release_data(ctx, data, NULL, 0, NULL, 0, NULL, 0, NULL);
+        prc_api_release_context(ctx);
+        return 1;
+    }
 
     /* ---- Build the model tree ------------------------------------------ */
 
@@ -1228,6 +1479,8 @@ int main(int argc, char *argv[])
     json_writer_kv_uint32(&writer, "num_markups", num_markups);
     json_writer_kv_uint32(&writer, "num_tessellations", table.num_tess);
     json_writer_kv_uint32(&writer, "num_line_tessellations", table.num_line_tess);
+    json_writer_kv_uint32(&writer, "num_exact_geometry_objects", table.num_exact);
+    json_writer_kv_string(&writer, "exact_geom_quality", quality_name(g_have_quality ? g_quality : prc_api_get_exact_geom_quality(ctx)));
 
     /* The PDF's named views, as the library returns them. */
     {
@@ -1271,6 +1524,13 @@ int main(int argc, char *argv[])
     if (write_tessellations(ctx, data, &table, &writer) < 0)
     {
         fprintf(stderr, "error: failed while writing tessellation data\n");
+        exit_code = 1;
+        goto cleanup;
+    }
+
+    if (write_exact_geometry(ctx, data, &table, &writer) < 0)
+    {
+        fprintf(stderr, "error: failed while writing exact geometry data\n");
         exit_code = 1;
         goto cleanup;
     }
@@ -1324,7 +1584,7 @@ cleanup:
         if (data != NULL)
         {
             prc_api_release_data(ctx, data, table.tesses, table.num_tess,
-                                  NULL, 0, NULL, 0, model_tree);
+                                  NULL, 0, table.tesses_exact, table.num_exact, model_tree);
         }
 
         code = prc_api_release_context(ctx);

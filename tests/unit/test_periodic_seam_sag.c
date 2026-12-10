@@ -81,6 +81,9 @@ main(void)
 
     ctx = prc_new_context(NULL);
     PRC_ASSERT_NOT_NULL(ctx);
+    /* The precision in the sampling info is the one that EXACT uses as it stands; FAST and MEDIUM take a
+       tolerance relative to the body instead, so the count of cells is for EXACT */
+    PRC_ASSERT_EQ(prc_api_set_exact_geom_quality(ctx, PRC_API_QUALITY_EXACT), 0);
 
     /* A full circle in u: the grid stops once the sag is under the precision, at a few dozen cells */
     make_info(&info, 1, 0);

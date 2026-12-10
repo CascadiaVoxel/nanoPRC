@@ -956,12 +956,14 @@ PRC_EXPORT int prc_api_initialize_tessellation(prc_context* ctx, prc_api_data da
  */
 typedef enum
 {
-    /** The default: the quickest and the lightest. Trim edges and curved faces
-        are coarser. Until it is measured separately it holds the same numbers
-        as PRC_API_QUALITY_MEDIUM. */
+    /** The default: the quickest and the lightest. Curves are sampled more
+        coarsely, surfaces are refined to a tolerance that is a fraction of the
+        size of the face (and not below a fraction of the size of the body),
+        and a trimmed face is drawn with a coarse grid, its trim edge cut
+        exactly and joined to the loops it shares with its neighbours. */
     PRC_API_QUALITY_FAST = 0,
-    /** In between: the trim boundary is subdivided less deeply when it crosses
-        many cells; everything else as PRC_API_QUALITY_EXACT. */
+    /** In between: the same method as PRC_API_QUALITY_FAST with finer
+        tolerances and more samples, about twice FAST's triangles. */
     PRC_API_QUALITY_MEDIUM = 1,
     /** The finest: the slowest, and the most triangles. */
     PRC_API_QUALITY_EXACT = 2

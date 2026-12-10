@@ -1601,7 +1601,7 @@ prc_sample_compressed_curve(prc_context *ctx, prc_data *data,
     prc_exact_geom_transform exact_geom_trans;
     prc_trans_3d transform;
     int code;
-    double tolerance = fmax(prc_exact_geom_params_for(ctx)->curve_precision, curve_tolerance);
+    double tolerance = fmax(prc_exact_geom_curve_precision(ctx), curve_tolerance);
     prc_nano_brep_compressed_data *curr_ctx_compressed_data;
 
     /* The compressed curve handling needs access to the the reference data
@@ -1666,6 +1666,11 @@ prc_sample_compressed_curve(prc_context *ctx, prc_data *data,
         }
         if (!curve_approx_good)
         {
+            /* A level whose precision is relative to the body takes a curve that does not come to it (a jump in
+               it, say) as sampled at the cap, as a body that is small is asked for a finer precision than the
+               fixed numbers of EXACT, which it can then be unable to meet */
+            if (prc_exact_geom_curve_max_samples(ctx) != 0 && num_samples >= prc_exact_geom_curve_max_samples(ctx))
+                break;
             if (num_samples >= (1u << 20))
             {
                 ctx->internal.nano_compressed_brep_ref_data = curr_ctx_compressed_data;
@@ -1946,7 +1951,7 @@ prc_sample_curve(prc_context *ctx, prc_content_wire_edge *curve,
                         dist = sqrt((mid.x - seg_mid.x) * (mid.x - seg_mid.x) +
                             (mid.y - seg_mid.y) * (mid.y - seg_mid.y) +
                             (mid.z - seg_mid.z) * (mid.z - seg_mid.z));
-                        if (dist > prc_exact_geom_params_for(ctx)->curve_precision)
+                        if (dist > prc_exact_geom_curve_precision(ctx))
                         {
                             subcurve_approx_good = 0;
                             break;
@@ -1954,6 +1959,9 @@ prc_sample_curve(prc_context *ctx, prc_content_wire_edge *curve,
                     }
                     if (!subcurve_approx_good)
                     {
+                        if (prc_exact_geom_curve_max_samples(ctx) != 0 &&
+                            subcurve_num_samples >= prc_exact_geom_curve_max_samples(ctx))
+                            break;
                         subcurve_num_samples *= 2;
                     }
                 }
@@ -2032,7 +2040,7 @@ prc_sample_curve(prc_context *ctx, prc_content_wire_edge *curve,
                 dist = sqrt((mid.x - seg_mid.x) * (mid.x - seg_mid.x) +
                     (mid.y - seg_mid.y) * (mid.y - seg_mid.y) +
                     (mid.z - seg_mid.z) * (mid.z - seg_mid.z));
-                if (dist > prc_exact_geom_params_for(ctx)->curve_precision)
+                if (dist > prc_exact_geom_curve_precision(ctx))
                 {
                     curve_approx_good = 0;
                     break;
@@ -2040,6 +2048,8 @@ prc_sample_curve(prc_context *ctx, prc_content_wire_edge *curve,
             }
             if (!curve_approx_good)
             {
+                if (prc_exact_geom_curve_max_samples(ctx) != 0 && num_samples >= prc_exact_geom_curve_max_samples(ctx))
+                    break;
                 num_samples *= 2;
             }
         }

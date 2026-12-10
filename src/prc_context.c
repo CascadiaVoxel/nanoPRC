@@ -54,6 +54,8 @@ prc_new_context(const prc_hooks *hooks)
     ctx->trace_gate = (prc_diag_getenv("PRC_TRACE_GATE") != NULL);
     ctx->exact_geom_quality = 0; /* PRC_API_QUALITY_FAST, the default */
     ctx->exact_geom_approximated = 0;
+    ctx->exact_geom_body_diagonal = 0.0;
+    ctx->exact_geom_body_diagonal_known = 0;
 
 #if PRC_DEBUG_MEMORY
     ctx->debug_memory = calloc(PRC_DEBUG_MEMORY_SIZE, sizeof(prc_debug_memory));

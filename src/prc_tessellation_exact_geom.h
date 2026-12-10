@@ -105,10 +105,31 @@ typedef struct prc_exact_geom_params_s
     /* Curves */
     uint32_t curve_samples;
     double curve_precision;
+    /* If not 0, the curve precision is this fraction of the diagonal of the body being tessellated (see
+       prc_exact_geom_curve_precision), and curve_precision is what it falls back to for a body whose size is
+       not known. 0: curve_precision as it stands */
+    double curve_precision_rel;
     /* A surface of no particular type, and one of each type */
     uint32_t surface_samples;
     double surface_precision;
     uint32_t surface_max_samples;
+    /* If not 0, a surface starts its refinement from at most this many samples along an axis that is not a
+       straight line, whatever its type (a type's own number is higher for the analytic ones). 0: the type's
+       own number */
+    uint32_t initial_samples_cap;
+    /* If surface_tolerance_rel is not 0, the sag tolerance of a face's grid is this fraction of the diagonal
+       of the face (found from its grid vertices), but not below surface_tolerance_floor_rel times the diagonal
+       of the body, instead of the precision of the surface's type. 0: the type's precision */
+    double surface_tolerance_rel;
+    double surface_tolerance_floor_rel;
+    /* If not 0, a trimmed NURBS face's grid is given at least this many cells across the mean width of its
+       region (the area of its loops over half their length), up to the type's maximum, so that a thin
+       region is not drawn with a single row of cells. 0: not done */
+    double grid_width_cells;
+    /* 1: a trimmed face whose loops do not go round the surface has its grid made over the box of its loops
+       (with a margin of 5%), when that box is under half of the domain in an axis, instead of over the whole
+       domain. 0: the whole domain */
+    uint32_t grid_narrow_to_loops;
     double cylinder_precision;
     uint32_t cylinder_max_samples;
     double cone_precision;
@@ -139,6 +160,11 @@ typedef struct prc_exact_geom_params_s
        keeping or dropping what is left whole. With 0 a coarse depth leaves a hole where such a piece is dropped
        and a fold where its corners are moved onto the loops. */
     uint32_t trim_boundary_exact_clip;
+    /* 1: the fringe of a trimmed NURBS face is joined to its loops: a fringe vertex on a loop segment is
+       moved onto the loop's 3D polyline, and every loop point becomes a vertex of the mesh (by splitting the
+       triangle that owns the boundary edge it lies on), so that two faces that share an edge share its line.
+       A move or a split that would turn a triangle round, or tilt it, is not made. 0: not done */
+    uint32_t trim_boundary_stitch;
     /* Safety cap on prc_subdivide_curved_triangle's recursion (3^depth leaf triangles worst case per
        boundary ear-clip triangle). Kept low for now while debugging -- raise once the trim shape itself
        is confirmed correct */
@@ -149,6 +175,14 @@ typedef struct prc_exact_geom_params_s
 
 /* The numbers for the quality level of this context. Never NULL. */
 const prc_exact_geom_params *prc_exact_geom_params_for(const prc_context *ctx);
+/* The curve precision of this context for the body being tessellated: curve_precision_rel times its diagonal
+   if the level has one and the diagonal is known, else curve_precision */
+double prc_exact_geom_curve_precision(const prc_context *ctx);
+/* The most samples a curve is refined to before it is taken as sampled finely enough: 256 for a level whose
+   curve precision is relative to the body, and 0 (no cap) for the others */
+uint32_t prc_exact_geom_curve_max_samples(const prc_context *ctx);
+/* The diagonal of a body's box (0 if it is not known): see prc_approximate_objects_exact_geom */
+double prc_exact_geom_body_diagonal(const prc_topo *topo);
 /* The numbers of one level, for a test that compares the levels; a value outside the three gives FAST's */
 const prc_exact_geom_params *prc_exact_geom_params_of_level(int quality_level);
 
@@ -361,5 +395,32 @@ int prc_exact_geom_set_transform(prc_context *ctx, prc_exact_geom_transform *exa
 int prc_invert_exact_transform(prc_context *ctx, prc_exact_geom_transform *transform_in, prc_exact_geom_transform *inverse_transform_out);
 int prc_apply_math_transform(prc_context *ctx, prc_math_fct_3d *function, prc_vec3 base_point, prc_vec3 *output);
 void prc_bspline_basis_funs(uint32_t span, double u, uint32_t degree, const double *knots, double *N);
+
+/* Joining a trimmed face's mesh to its loops (prc_exact_geom_params.trim_boundary_stitch); see
+   prc_tessellation_exact_geom_stitch.c */
+typedef struct prc_loop_segment_index_s prc_loop_segment_index;
+/* The loops' segments in uv, searchable, with their 3D ends taken to the mesh's frame by loop_to_mesh (NULL: the
+   same frame). NULL if there is no segment. */
+prc_loop_segment_index *prc_loop_segment_index_new(prc_context *ctx, uint32_t num_loops, const prc_loop_samples *loops,
+    const prc_exact_geom_transform *loop_to_mesh);
+void prc_loop_segment_index_free(prc_context *ctx, prc_loop_segment_index *index);
+/* If the uv point lies on a loop segment (to 1e-6), sets *pulled to the point at the same place along that
+   segment's 3D polyline and returns 1 */
+int prc_loop_segment_index_pull(const prc_loop_segment_index *index, prc_vec2 uv, prc_vec3 *pulled);
+/* Undoes the pulls (pulled[v] = 1) that turn or tilt a triangle, restoring surface_positions (3 floats per
+   vertex) and clearing the flag. fringe_vertices and pulled are indexed like the triangles' corners.
+   Returns how many vertices were put back. */
+uint32_t prc_stitch_revert_bad_pulls(prc_exact_geom_vertex *fringe_vertices, const float *surface_positions,
+    uint8_t *pulled, const uint32_t *triangles, uint32_t num_triangles);
+/* The normal of the surface at a uv point, for a vertex the stitch adds; a negative return means none */
+typedef int (*prc_stitch_normal_func)(void *user, double u, double v, prc_vec3 *normal);
+/* Makes every loop point that is not yet a vertex of the mesh one, by splitting the triangle that owns the
+   boundary edge nearest to it in uv (if that edge is within max_distance of the point in 3D, and the split does
+   not turn a triangle). vertex_uv holds the uv of every vertex, with room (uv_capacity) for the new ones.
+   tess_data's vertices and triangles are replaced by larger arrays. */
+int prc_stitch_insert_loop_points(prc_context *ctx, uint32_t num_loops, const prc_loop_samples *loops,
+    const prc_exact_geom_transform *loop_to_mesh, double max_distance,
+    prc_stitch_normal_func normal_at, void *normal_user,
+    prc_vec2 *vertex_uv, uint32_t uv_capacity, prc_exact_geom_tess_data *tess_data, uint32_t *num_inserted);
 
 #endif

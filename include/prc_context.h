@@ -119,6 +119,13 @@ struct prc_context_s
        once it has run, and the setting can no longer be changed. */
     uint8_t exact_geom_quality;
     uint8_t exact_geom_approximated;
+    /* The diagonal of the body that exact geometry is being tessellated for, or 0 if it is not known. Set by
+       the tessellation of each body (prc_approximate_objects_exact_geom) for the quality levels whose
+       tolerances are a fraction of it, and read through prc_exact_geom_curve_precision. */
+    double exact_geom_body_diagonal;
+    /* 1 if exact_geom_body_diagonal came with the body (its box); 0 if it is the largest box of a face's loops
+       seen so far in this body, which the tessellation of each face raises (see prc_tessellate_surface) */
+    uint8_t exact_geom_body_diagonal_known;
     uint64_t stream_state_tag;
  #if PRC_DEBUG_MEMORY
     prc_debug_memory *debug_memory;

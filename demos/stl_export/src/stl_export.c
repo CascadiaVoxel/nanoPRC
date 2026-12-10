@@ -74,6 +74,10 @@
 #define TESS_DRAWN 1
 #define TESS_REMOVED_ONLY 2
 
+/* 1 with --skip-hidden: an object that is hidden is left out as well as one marked removed. The default is 0,
+   which writes every object that is not marked removed, hidden or not. */
+static int g_skip_hidden = 0;
+
 /* A representation item waiting to be visited, with the transform it is
    placed by (its product's, then the local coordinate systems of the sets
    that hold it), and whether it lies under something removed. */
@@ -402,6 +406,12 @@ static void write_tessellation_geometry(prc_context *ctx, prc_api_data data, FIL
  * A product or item marked removed (PRC_GRAPHICS_Removed) is not written,
  * nor anything under it: Adobe Acrobat does not draw it.
  *
+ * With --skip-hidden (g_skip_hidden) a product or item that is hidden is
+ * not written either, nor anything under it. Hidden is the API's visible
+ * field: it follows the Show bit and the Show inheritance flags along the
+ * path from the root, and the behaviour bits of an entity reference to the
+ * item. Without the option such an object is written, as it always was.
+ *
  * Marks each tessellation in tess_visited, TESS_DRAWN or, when only removed
  * products or items draw it, TESS_REMOVED_ONLY, so the caller can report
  * any tessellation no part draws.
@@ -414,6 +424,8 @@ static void export_node_recursive(prc_context *ctx, prc_api_data data, FILE *stl
     size_t k;
 
     if (node->behavior_bit_field2 & PRC_REMOVED_BYTE2)
+        removed = 1;
+    if (g_skip_hidden && !node->visible)
         removed = 1;
     prc_api_update_transform(ctx, &node_world, &node->location);
 
@@ -440,6 +452,8 @@ static void export_node_recursive(prc_context *ctx, prc_api_data data, FILE *stl
             size_t ri;
 
             if (item->behavior_bit_field2 & PRC_REMOVED_BYTE2)
+                v.removed = 1;
+            if (g_skip_hidden && !item->visible)
                 v.removed = 1;
             {
                 prc_api_transform own;
@@ -493,14 +507,32 @@ static void export_node_recursive(prc_context *ctx, prc_api_data data, FILE *stl
 
 int main(int argc, char *argv[])
 {
-    if (argc != 3)
+    const char *input_path = NULL;
+    const char *output_path = NULL;
+    int arg;
+    int too_many = 0;
+
+    for (arg = 1; arg < argc; arg++)
     {
-        fprintf(stderr, "Usage: stl_export <input_file.prc> <output_file.stl>\n");
+        if (strcmp(argv[arg], "--skip-hidden") == 0)
+            g_skip_hidden = 1;
+        else if (input_path == NULL)
+            input_path = argv[arg];
+        else if (output_path == NULL)
+            output_path = argv[arg];
+        else
+        {
+            too_many = 1; /* too many arguments: print the usage */
+            break;
+        }
+    }
+    if (too_many || input_path == NULL || output_path == NULL)
+    {
+        fprintf(stderr, "Usage: stl_export [--skip-hidden] <input_file.prc> <output_file.stl>\n"
+                        "  --skip-hidden  also leave out objects that are hidden (Show bit, Show inheritance,\n"
+                        "                 entity reference), not only those marked removed\n");
         return 1;
     }
-
-    const char *input_path = argv[1];
-    const char *output_path = argv[2];
 
     prc_context *ctx = NULL;
     prc_api_data data = NULL;
@@ -659,7 +691,8 @@ int main(int argc, char *argv[])
                 fprintf(stderr, "Warning: tessellation %u is not drawn by any part; not exported.\n", i);
         }
         if (removed_only > 0)
-            printf("%u tessellation(s) left out: only products or items marked removed draw them.\n",
+            printf(g_skip_hidden ? "%u tessellation(s) left out: only products or items marked removed or hidden draw them.\n"
+                                 : "%u tessellation(s) left out: only products or items marked removed draw them.\n",
                 (unsigned)removed_only);
     }
 

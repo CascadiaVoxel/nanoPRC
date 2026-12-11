@@ -277,6 +277,7 @@ typedef struct prc_api_lighting_scheme_s
 typedef struct prc_api_view_s
 {
     char *external_name;
+    char *internal_name;
     double camera_to_world_matrix[12];
     uint8_t has_background_color;
     double background_color[3];

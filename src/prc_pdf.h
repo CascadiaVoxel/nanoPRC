@@ -16,6 +16,7 @@
 
 #include <stdint.h>
 #include "prc_context.h"
+#include "prc_api.h"  /* We populate the PRC API view structures to pass through the API */
 
 #ifndef PRC_PDF_H
 #define PRC_PDF_H
@@ -221,16 +222,8 @@
 #define PDF_Absolute_NAME "/Absolute"
 #define PDF_Absolute_NAME_LEN 9
 
-
 typedef struct prc_pdf_state_s prc_pdf_state;
-typedef struct prc_pdf_projection_s prc_pdf_projection;
-typedef struct prc_pdf_render_mode_s prc_pdf_render_mode;
-typedef struct prc_pdf_lighting_scheme_s prc_pdf_lighting_scheme;
-typedef struct prc_pdf_lighting_details_s prc_pdf_lighting_details;
-typedef struct prc_pdf_cross_section_s prc_pdf_cross_section;
-typedef struct prc_pdf_node_array_s prc_pdf_node_array;
 typedef struct prc_pdf_xref_s prc_pdf_xref;
-typedef struct prc_pdf_view_array_s prc_pdf_view_array;
 typedef struct prc_pdf_decode_params_s prc_pdf_decode_params;
 typedef struct prc_pdf_scanline_decoder_s prc_pdf_scanline_decoder;
 typedef struct prc_pdf_span_s prc_pdf_span;
@@ -247,7 +240,7 @@ typedef struct CRYPT_md5_context_s CRYPT_md5_context;
 typedef struct CRYPT_rc4_context_s CRYPT_rc4_context;
 
 int pdf_extract_prc(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_in,
-    uint8_t **buff_out, uint32_t *size_out, prc_pdf_view_array **views,
+    uint8_t **buff_out, uint32_t *size_out, prc_api_view **views,
     uint32_t *number_views);
 
 int pdf_tiff_predictor(prc_context *ctx, prc_pdf_decode_params decode_params,
@@ -365,64 +358,11 @@ int pdf_get_file_id(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_in,
 int pdf_get_file_id_from_object(prc_context *ctx, uint8_t *ptr_in, uint8_t *file_end,
     uint8_t *file_id, uint32_t *file_id_length);
 
-typedef enum {
-    PRC_PDF_PROJ_ORTHO = 0,
-    PRC_PDF_PROJ_PERSPECTIVE = 1
-} prc_pdf_projection_t;
-
-typedef enum {
-    PRC_PDF_PROJ_CLIP_ANF = 0, /* Automatic near far (default) */
-    PRC_PDF_PROJ_CLIP_XNF = 1  /* Explicit near far */
-} prc_pdf_projection_clip_t;
-
-typedef enum {
-    PRC_PDF_PROJ_SCALE_W = 0, /* Default */
-    PRC_PDF_PROJ_SCALE_H = 1,
-    PRC_PDF_PROJ_SCALE_MIN = 2,
-    PRC_PDF_PROJ_SCALE_MAX = 3,
-    PRC_PDF_PROJ_SCALE_ABSOLUTE = 4
-} prc_pdf_proj_scale_name_t;
-
 enum {
     PRC_PDF_XREF_FREE_TYPE = 0, /* Free object in the xref table */
     PRC_PDF_XREF_USED_TYPE = 1, /* Used object in the xref table */
     PRC_PDF_XREF_COMPRESSED_TYPE = 2, /* Compressed object in the xref table */
 };
-
-typedef enum {
-    PRC_PDF_RM_SOLID = 0,
-    PRC_PDF_RM_SOLID_WIREFRAME = 1,
-    PRC_PDF_RM_TRANSPARENT = 2,
-    PRC_PDF_RM_TRANSPARENT_WIREFRAME = 3,
-    PRC_PDF_RM_BOUNDING_BOX = 4,
-    PRC_PDF_RM_TRANSPARENT_BOUNDING_BOX = 5,
-    PRC_PDF_RM_TRANSPARENT_BOUNDING_BOX_OUTLINE = 6,
-    PRC_PDF_RM_WIREFRAME = 7,
-    PRC_PDF_RM_SHADED_WIREFRAME = 8,
-    PRC_PDF_RM_HIDDEN_WIREFRAME = 9,
-    PRC_PDF_RM_VERTICES = 10,
-    PRC_PDF_RM_SHADED_VERTICES = 11,
-    PRC_PDF_RM_ILLUSTRATION = 12,
-    PRC_PDF_RM_SOLID_OUTLINE = 13,
-    PRC_PDF_RM_SHADED_ILLUSTRATION = 14
-} prc_pdf_render_modes_t;
-
-typedef enum
-{
-    PRC_PDF_LIGHT_ARTWORK = 0,
-    PRC_PDF_LIGHT_NONE = 1,
-    PRC_PDF_LIGHT_WHITE = 2,
-    PRC_PDF_LIGHT_DAY = 3,
-    PRC_PDF_LIGHT_NIGHT = 4,
-    PRC_PDF_LIGHT_HARD = 5,
-    PRC_PDF_LIGHT_PRIMARY = 6,
-    PRC_PDF_LIGHT_BLUE = 7,
-    PRC_PDF_LIGHT_RED = 8,
-    PRC_PDF_LIGHT_GREEN = 9,
-    PRC_PDF_LIGHT_CUBE = 10,
-    PRC_PDF_LIGHT_CAD = 11,
-    PRC_PDF_LIGHT_HEADLAMP = 12
-} prc_pdf_lighting_scheme_t;
 
 typedef enum
 {
@@ -448,16 +388,6 @@ struct prc_pdf_decode_params_s
     int bits_per_component;
     int columns;
     int early_change;
-};
-
-struct prc_pdf_lighting_scheme_s
-{
-    prc_pdf_lighting_scheme_t subtype;
-    uint8_t has_ambient;
-    double ambient_color[3];
-    uint8_t num_sources;
-    double *source_color;
-    double *source_direction;
 };
 
 struct prc_pdf_span_s
@@ -497,79 +427,6 @@ typedef enum {
     PRC_PDF_TYPE_ENUM,
     PRC_PDF_TYPE_DOUBLE
 } prc_pdf_persepective_scale_t;
-
-struct prc_pdf_projection_s
-{
-    prc_pdf_projection_t projection_type; /* Required O for orthographic and P for perspective */
-    prc_pdf_projection_clip_t clip_style; /* Optional XNF explicit near/far ANF automatic near far (default) */
-    uint8_t has_far_clip_dist; /* Optional only if XNF above. If absent no far clipping occurs */
-    double far_clip_dist; /* Optional only if XNF above. If absent no far clipping occurs */
-    double near_clip_dist; /* If orthographic value must be non-negative and default is 0.  If persective must be positive and is required */
-    uint8_t has_fov; /* Required for perspective */
-    double fov; /* Required for perspective */
-    uint8_t has_ortho_scale; /* Optional only for orthographic. If absent default is 1 */
-    double ortho_scale; /* Default is 1 */
-    uint8_t has_perspec_scale; /* Optional only for perspective. If absent default is 1 */
-    prc_pdf_persepective_scale_t ps_type;
-    union
-    {
-        double dble_val; /* diameter of the circle at the intersection of the near plane and the FOV cone. Is either a positive number, or a name
-                                 of W (width), H (height), Min (min of W and H), Max (max of W and H) of the annotations 3D view box */
-        prc_pdf_proj_scale_name_t enum_val;
-    } perspec_scale;
-    uint8_t has_overall_binding; /* Optional. If absent default is no scaling */
-    prc_pdf_proj_scale_name_t overall_binding; /* W, H, Min, Max, Absolute (default) no scaling in that case */
-};
-
-struct prc_pdf_render_mode_s
-{
-    prc_pdf_render_modes_t subtype;
-    double auxillary_color[3];
-    uint8_t face_color_use_background; /* Default true */
-    double face_color[3]; /* If not using BG */
-    double opacity;  /* Default is 0.5?? */
-    double crease_value;  /* Default 45 degrees ?? */
-};
-
-struct prc_pdf_cross_section_s
-{
-    double center_of_rotation[3];
-    double orientation_of_cutting_plane[3];
-    uint8_t orientation_null_mask; /* To identify location of null in cutting plane */
-    double opacity;
-    double plane_color[3];
-    uint8_t visibility;
-    double intersection_color[3];
-};
-
-struct prc_pdf_node_array_s
-{
-    char *name;
-    double opacity;
-    uint8_t visible;
-    double transform[12];
-};
-
-struct prc_pdf_view_array_s
-{
-    char *external_name;
-    char *internal_name;
-    double camera_to_world_matrix[12];
-    uint8_t has_background_color;
-    double background_color[3];
-    double center_orbit_z;
-    uint8_t has_projection;
-    prc_pdf_projection projection;
-    uint8_t has_render_mode;
-    prc_pdf_render_mode render_mode;
-    uint8_t has_lighting;
-    prc_pdf_lighting_scheme lighting;
-    uint32_t num_cross_sections;
-    prc_pdf_cross_section *cross_sections;
-    uint32_t node_array_size;
-    prc_pdf_node_array *node_array;
-    uint8_t node_array_return;
-};
 
 struct prc_pdf_xref_s
 {

@@ -274,6 +274,20 @@ void Scene::render(Camera *camera)
         _groundModel = mutil::translate(_groundModel, Vector3(0.0f, _groundHeight, 0.0f));
     }
 
+    View *view = camera->getCurrentView();
+    prc_api_view *api_view = (view != nullptr) ? &view->view_details : nullptr;
+
+    if (!_overrideEmbeddedBackground && api_view != nullptr && api_view->has_background_color)
+    {
+        Vector3 background_color = {
+            (float)api_view->background_color[0],
+            (float)api_view->background_color[1],
+            (float)api_view->background_color[2]
+        };
+        _skybox->setHorizonColor(background_color);
+        _skybox->setZenithColor(background_color);
+    }
+
     //glDisable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
     glDepthMask(GL_TRUE);
@@ -667,8 +681,7 @@ void Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
     }
     *product_count += 1;
 
-    /* Special yoga pose if we have a part */
-    include_part = has_part &&
+    include_part = (has_part != 0) &&
         (api_product->part->num_rep_items > 0 || api_product->part->tess != NULL);
     start_index = include_part ? 1 : 0;
 
@@ -1233,7 +1246,7 @@ void Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
         double camera_z_orbit = distance;
         char default_name[] = "viewer default";
 
-        camera->addView(default_matrix, camera_z_orbit, static_cast<int>(num_views), default_name);
+        camera->addView(default_matrix, camera_z_orbit, static_cast<int>(num_views), default_name, NULL);
     };
 
     if (num_views > 0)
@@ -1255,7 +1268,7 @@ void Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
                 exit(1);
             }
 
-            camera->addView(view.camera_to_world_matrix, view.center_orbit_z, i, view.external_name);
+            camera->addView(view.camera_to_world_matrix, view.center_orbit_z, i, view.external_name, &view);
         }
 
         addDefaultView();
@@ -1386,7 +1399,8 @@ void Scene::resize(int width, int height, float renderScale, int shadowResolutio
 Scene::Scene() : _products(nullptr), _nproducts(0),
                  _meshShader(nullptr),
                  _skybox(nullptr), _skyboxShader(nullptr),
-                 _wireframe(false), _wireOverlay(false), _wireOverlayColor(Vector3(0.04f, 0.04f, 0.04f)),
+				 _wireframe(false), _wireOverlay(false), _wireOverlayColor(Vector3(0.04f, 0.04f, 0.04f)),
+                 _overrideEmbeddedBackground(false),
                  _groundPlane(nullptr),
                  _groundHeight(-10.0f), _groundSize(Vector2(100.0f, 100.0f)), _enableGround(false),
                  _shadowShader(nullptr), _shadowMap(nullptr),
@@ -1509,8 +1523,19 @@ void Scene::renderModels(Camera *camera, bool wireOverlay) const
     }
 }
 
+bool Scene::embeddedBackgroundAvailable(Camera *camera) const
+{
+    if (camera == nullptr)
+        return false;
+
+    View *view = camera->getCurrentView();
+    return view != nullptr && view->view_details.has_background_color;
+}
+
 void Scene::renderSkybox(Camera *camera) const
 {
+    bool usingEmbeddedBg = !_overrideEmbeddedBackground && embeddedBackgroundAvailable(camera);
+
     _skyboxShader->getShader().use();
 
     Matrix4 skyView = Matrix4(Matrix3(camera->view()));
@@ -1520,7 +1545,7 @@ void Scene::renderSkybox(Camera *camera) const
 
     _skyboxShader->setSunDir(_dirLight.direction);
     _skyboxShader->setSunColor(_dirLight.color);
-    _skyboxShader->setSunIntensity(_dirLight.intensity);
+    _skyboxShader->setSunIntensity(usingEmbeddedBg ? 0.0f : _dirLight.intensity);
 
     _skyboxShader->setSkyColorHorizon(_skybox->horizonColor());
     _skyboxShader->setSkyColorZenith(_skybox->zenithColor());

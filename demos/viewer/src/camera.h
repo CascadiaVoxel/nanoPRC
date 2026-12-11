@@ -70,9 +70,10 @@ public:
     constexpr void setNumViews(uint32_t numViews) { _numViews = numViews; }
     constexpr uint32_t &getNumViews() { return _numViews; }
     constexpr char* getViewName(int index) { return _views[index].name; }
+    constexpr View *getCurrentView() { return &_views[_currentViewIndex]; }
 
     void update();
-    void addView(double *in_matrix, double z_center, int index, char *name);
+    void addView(double *in_matrix, double z_center, int index, char *name, prc_api_view *view_details);
     void setView(int index);
     double getCurrentViewCenterOrbitZ(void);
     Matrix4 getCurrentViewCameraMatrix(void);

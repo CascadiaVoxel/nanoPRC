@@ -3968,7 +3968,7 @@ struct prc_data_s
     uint32_t file_structure_count;
     prc_filestructure *file_struct;
     uint32_t view_count;
-    prc_pdf_view_array *views;
+    prc_api_view *views;
     uint32_t unique_part_count;
     tess_style_file_part *part_details;
     uint32_t unique_markup_count;

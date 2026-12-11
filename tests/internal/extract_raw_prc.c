@@ -58,7 +58,7 @@ int main(int argc, char **argv)
     size_t read_size;
     uint8_t *prc_out = NULL;
     uint32_t prc_size = 0;
-    prc_pdf_view_array *views = NULL;
+    prc_api_view *views = NULL;
     uint32_t number_views = 0;
     int code;
     FILE *out_fid;

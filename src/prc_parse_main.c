@@ -777,7 +777,7 @@ prc_open_contents(prc_context *ctx, const char* infile)
     uint32_t type;
     prc_data *output;
     uint32_t prc_size;
-    prc_pdf_view_array *views = NULL;
+    prc_api_view *views = NULL;
     uint32_t number_views = 0;
 #if PRC_ENABLE_UNZIPPED_FUZZ
     uint32_t fuzz_seed = 0;

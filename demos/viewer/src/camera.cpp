@@ -140,7 +140,7 @@ Matrix4 Camera::getCurrentViewCameraMatrix(void)
     return _views[_currentViewIndex].cam_pos;
 }
 
-void Camera::addView(double *in_matrix, double z_center, int index, char *name)
+void Camera::addView(double *in_matrix, double z_center, int index, char *name, prc_api_view *view_details)
 {
     if (index < 0 || index >= _numViews)
     {
@@ -206,6 +206,53 @@ void Camera::addView(double *in_matrix, double z_center, int index, char *name)
     if (index == 0)
     {
         _modelWorldCenter = world_pivot;
+    }
+
+    /* Get all the details that exist in the PDF view information */
+    if (view_details != NULL)
+    {
+        memcpy(&_views[index].view_details, view_details, sizeof(prc_api_view));
+
+        /* Anything that is a reference we need to make a copy of */
+        if (view_details->external_name != NULL)
+        {
+            _views[index].view_details.external_name = new char[strlen(view_details->external_name) + 1];
+            if (_views[index].view_details.external_name != NULL)
+            {
+                strcpy(_views[index].view_details.external_name, view_details->external_name);
+            }
+        }
+
+        if (view_details->num_cross_sections > 0 && view_details->cross_sections != NULL)
+        {
+            _views[index].view_details.cross_sections = new prc_api_cross_section[view_details->num_cross_sections];
+            if (_views[index].view_details.cross_sections != NULL)
+            {
+                memcpy(_views[index].view_details.cross_sections, view_details->cross_sections, sizeof(prc_api_cross_section) * view_details->num_cross_sections);
+            }
+        }
+
+        if (view_details->node_array_size > 0 && view_details->node_array != NULL)
+        {
+            _views[index].view_details.node_array = new prc_api_node_array[view_details->node_array_size];
+            if (_views[index].view_details.node_array != NULL)
+            {
+                memcpy(_views[index].view_details.node_array, view_details->node_array, sizeof(prc_api_node_array) * view_details->node_array_size);
+
+                /* These have names in them that also need to be copied */
+                for (uint32_t i = 0; i < view_details->node_array_size; i++)
+                {
+                    if (view_details->node_array[i].name != NULL)
+                    {
+                        _views[index].view_details.node_array[i].name = new char[strlen(view_details->node_array[i].name) + 1];
+                        if (_views[index].view_details.node_array[i].name != NULL)
+                        {
+                            strcpy(_views[index].view_details.node_array[i].name, view_details->node_array[i].name);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

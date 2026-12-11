@@ -56,6 +56,14 @@ public:
     constexpr Skybox *skybox() { return _skybox; }
     constexpr const Skybox *skybox() const { return _skybox; }
 
+    /** When false (the default), a view's embedded background color, if present, wins over
+        the manually set atmosphere colors below each frame in renderModels(). When true, the
+        manual atmosphere colors are left alone instead. */
+    constexpr bool &overrideEmbeddedBackground() { return _overrideEmbeddedBackground; }
+
+    /** Whether the camera's current view carries an embedded background color to override. */
+    bool embeddedBackgroundAvailable(Camera *camera) const;
+
     constexpr bool &wireframe() { return _wireframe; }
     /** Solid surfaces with their triangle edges drawn over them. Only the edges of surfaces that can be seen are
         drawn: the lines are depth tested against the solid pass, which is drawn a little behind where it is. Ignored
@@ -133,6 +141,7 @@ private:
 
     SkyboxShader *_skyboxShader;
     Skybox *_skybox;
+    bool _overrideEmbeddedBackground;
 
     bool _wireframe;
     bool _wireOverlay;

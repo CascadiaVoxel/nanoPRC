@@ -647,7 +647,7 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
        locations from the root: the matrix is what the drawing composes down the tree (Product::update),
        and what the bounds must use, or everything below a placed sub-assembly is bounded where it is not
        drawn and the view centres on the wrong point. */
-    const uint8_t world_identity = parentIdentity && location.is_identity;
+    const uint8_t world_identity = (parentIdentity == 1) && (location.is_identity == 1);
     const Matrix4 world_matrix = world_identity ? Matrix4(1.0f) : parentMatrix * matrix;
 
     if (api_product->attributes.num_base_attributes > 0)
@@ -1169,6 +1169,11 @@ bool Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
     _products = new Product[_nproducts];
     uint32_t product_index = 0;
     uint8_t font_atlas_created = 0;
+
+    /* This is used to emit the vertices for the text drawing which are determined
+       during the tree conversion. */
+    _textRenderer = new Graphics2D();
+    _textRenderer->load();
 
     if (!convertTree(ctx, data, model_tree, &_products[0], _products,
         &product_index, &min_bound, &max_bound, &font_atlas_created))

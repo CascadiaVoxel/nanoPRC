@@ -133,6 +133,44 @@ test_damaged_refused(prc_context *ctx)
     }
 }
 
+/* Type 12, the line stipple, is described in two ways in the standard (table of block modes: 10 doubles,
+   no inner code; the entity's own table, "Line Style Mode": no doubles, 1 inner code to begin a block and
+   0 to end it). Both are read; anything else is refused. */
+static void
+test_line_stipple_forms(prc_context *ctx)
+{
+    double coords[16];
+    uint32_t prims = 0, verts = 0, i;
+
+    for (i = 0; i < 16; i++) coords[i] = (double)i;
+    printf("  sub-case: line stipple, both forms\n");
+    {   /* block-table form: 10 doubles, then a two-point polyline */
+        const uint32_t codes[] = { EXTRA(PRC_LINE_STIPPLE_ENTITY, 0), 10, 0, 6 };
+        PRC_ASSERT_EQ(decode(ctx, codes, 4, coords, 16, &prims, &verts), 0);
+        PRC_ASSERT_EQ(prims, 1);
+        PRC_ASSERT_EQ(verts, 2);
+    }
+    {   /* entity-table form: begin with an inner code (the style identifier), a polyline, end with none */
+        const uint32_t codes[] = { EXTRA(PRC_LINE_STIPPLE_ENTITY, 1), 0, 3, 0, 6,
+                                   EXTRA(PRC_LINE_STIPPLE_ENTITY, 0), 0 };
+        PRC_ASSERT_EQ(decode(ctx, codes, 7, coords, 6, &prims, &verts), 0);
+        PRC_ASSERT_EQ(prims, 1);
+        PRC_ASSERT_EQ(verts, 2);
+    }
+    {   /* the begin entity without its inner code */
+        const uint32_t codes[] = { EXTRA(PRC_LINE_STIPPLE_ENTITY, 1), 0 };
+        PRC_ASSERT(decode(ctx, codes, 2, coords, 0, NULL, NULL) != 0);
+    }
+    {   /* neither form: 4 doubles */
+        const uint32_t codes[] = { EXTRA(PRC_LINE_STIPPLE_ENTITY, 0), 4 };
+        PRC_ASSERT(decode(ctx, codes, 2, coords, 4, NULL, NULL) != 0);
+    }
+    {   /* neither form: no doubles and two inner codes */
+        const uint32_t codes[] = { EXTRA(PRC_LINE_STIPPLE_ENTITY, 2), 0, 3, 4 };
+        PRC_ASSERT(decode(ctx, codes, 4, coords, 0, NULL, NULL) != 0);
+    }
+}
+
 int
 main(void)
 {
@@ -144,6 +182,7 @@ main(void)
 
     test_wellformed(ctx);
     test_damaged_refused(ctx);
+    test_line_stipple_forms(ctx);
 
     prc_release_context(ctx);
     PRC_TEST_END;

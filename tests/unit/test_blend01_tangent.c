@@ -15,10 +15,12 @@
 */
 
 /* PRC_TYPE_SURF_Blend01: XYZ = center(v) + cos(u) R(v) + sin(u) (T(v) ^ R(v)), R = origin - center.
-   T is the tangent curve at v, or, with none, the first derivative of the ORIGIN curve at v (Adobe
-   Acrobat, on a Blend01 whose origin curve is not parallel to its centre curve, 10 December 2026: the
-   drawing matches the origin curve's derivative and not the centre curve's, and it has no rescaling of
-   T ^ R to |R|); in either case T is unitized, and T ^ R is used as it comes.
+   T is the tangent curve at v, or, with none, the first derivative of the CENTRE curve at v (Adobe
+   Acrobat, on Datalogics' blendtan files of 10 December 2026, tests/fixtures/datalogics: with an origin
+   curve that is not parallel to the centre curve the ends are level, so the drawing follows the centre
+   curve's derivative and not the origin curve's, and it has no rescaling of T ^ R to |R|); in either case
+   T is unitized, and T ^ R is used as it comes. The files themselves are checked in
+   test_datalogics_blend01_tangent_files.
 
    The spine is the x axis, centre(v) = (v, 0, 0). The origin curve is (v, 6, 0.2 v), so
    R = (0, 6, 0.2 v) and the origin curve leans away from the spine: its derivative is (1, 0, 0.2),
@@ -135,9 +137,10 @@ main(void)
     blend.origin_curve.crv_line = &origin;
     /* tangent_curve stays zero: no tangent curve */
 
-    /* No tangent curve: T is the unit derivative of the ORIGIN curve, (1, 0, 0.2) / |(1, 0, 0.2)|, and
-       T ^ R is not rescaled (it is shorter than |R| here: R is not perpendicular to T) */
-    check_surface(&blend, 1.0 / len, 0.0, RISE / len);
+    /* No tangent curve: T is the unit derivative of the CENTRE curve, (1, 0, 0), not that of the origin
+       curve, (1, 0, 0.2) / |(1, 0, 0.2)|; T ^ R is not rescaled (it is shorter than |R| here on the
+       origin reading, and R is perpendicular to T on this one) */
+    check_surface(&blend, 1.0, 0.0, 0.0);
 
     /* A tangent curve of length v along x: it is unitized, to (1, 0, 0) */
     set_line_interval(&tangent);

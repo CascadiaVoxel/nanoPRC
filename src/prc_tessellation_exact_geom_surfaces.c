@@ -842,30 +842,32 @@ prc_evaluate_surf_blend01(prc_context *ctx, void *params, double u, double v)
     }
     else
     {
-        /* No tangent curve: the first derivative of the origin curve at v */
-        double h = (origin_max_u - origin_min_u) * 1e-5;
+        /* No tangent curve: the first derivative of the CENTER curve at v (the cross-section plane is
+           normal to the center curve), as the clause reads since PR 94 / CR-46 */
+        double h = (center_max_u - center_min_u) * 1e-5;
         double v_plus, v_minus;
         prc_vec3 p_plus, p_minus;
 
         if (h < 1e-9) h = 1e-9;
         v_plus = v + h;
         v_minus = v - h;
-        if (v_plus > origin_max_u) v_plus = origin_max_u;
-        if (v_minus < origin_min_u) v_minus = origin_min_u;
+        if (v_plus > center_max_u) v_plus = center_max_u;
+        if (v_minus < center_min_u) v_minus = center_min_u;
 
-        p_plus = origin_eval_func(ctx, origin_params, v_plus);
-        p_minus = origin_eval_func(ctx, origin_params, v_minus);
+        p_plus = center_eval_func(ctx, center_params, v_plus);
+        p_minus = center_eval_func(ctx, center_params, v_minus);
 
         tangent_vec.x = (p_plus.x - p_minus.x) / (v_plus - v_minus);
         tangent_vec.y = (p_plus.y - p_minus.y) / (v_plus - v_minus);
         tangent_vec.z = (p_plus.z - p_minus.z) / (v_plus - v_minus);
     }
 
-    /* The tangent is unitized whichever of the two gave it, and T ^ R is used as it comes: where R is
-       not perpendicular to T the cross-section is then an ellipse, as the clause reads and as Adobe
-       Acrobat draws it (on a Blend01 whose origin curve is not parallel to its centre curve, 10 December
-       2026: the drawing matches the origin curve's derivative, not the centre curve's, and T ^ R without
-       the rescaling to |R| that this function used to do). */
+    /* The tangent is unitized whichever of the two gave it, and T ^ R is used as it comes, about the
+       centre curve: where R is not perpendicular to T the cross-section is then an ellipse. This is what
+       Adobe Acrobat draws (Datalogics' blendtan files, 10 December 2026, tests/fixtures/datalogics):
+       a Blend01 with no tangent curve and an origin curve that is not parallel to the centre curve has
+       level ends (so the centre curve's derivative, not the origin curve's), and seen from above a
+       circle where R is tilted against T (so no rescaling of T ^ R to the length of R). */
     tangent_len = sqrt(tangent_vec.x * tangent_vec.x + tangent_vec.y * tangent_vec.y + tangent_vec.z * tangent_vec.z);
     if (tangent_len > 1e-12)
     {

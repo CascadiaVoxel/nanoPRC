@@ -87,6 +87,8 @@ Font *Font::CreateFromData(const char *name, const void *data, size_t data_size,
 	input_texture.num_channels = 1;  // CHANGED: Single channel
 	input_texture.data = atlas_bitmap;  // Use the single-channel bitmap directly
 	input_texture.has_transform = 0;
+	input_texture.wrap_u = 1;  /* repeat, as before the wrapping modes were passed on */
+	input_texture.wrap_v = 1;
 	memset(input_texture.transform, 0, sizeof(input_texture.transform));
 	input_texture.transform[0] = 1.0;
 	input_texture.transform[4] = 1.0;

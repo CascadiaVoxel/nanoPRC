@@ -835,13 +835,12 @@ PRC_EXPORT int prc_api_get_local_coordinate_system(prc_context *ctx, prc_api_dat
 /**
  * @brief The whole placement of a part or representation item within its parent's frame.
  *
- * The item's geometry is given in the frame of its own local coordinate
- * system (biased_local_coordinate_index), which is placed within the frame
- * of the entity reference that refers to the item, when that reference has
- * a local coordinate system of its own (entity_ref.biased_local_coordinate_index).
- * The matrix is the two composed: a point in the item's frame is taken by
- * the item's own system first, then by the entity reference's. Either may
- * be absent; with neither, the transform is the identity. The product's
+ * The item's geometry is given in the frame of a local coordinate system.
+ * When an entity reference names the item and has a local coordinate system
+ * of its own (entity_ref.biased_local_coordinate_index), that system places
+ * the item and replaces the item's own (biased_local_coordinate_index); the
+ * two are not applied one after the other. Otherwise the item's own system
+ * places it. With neither, the transform is the identity. The product's
  * world transform applies after it. The vertices nanoPRC returns are not
  * transformed by it.
  *

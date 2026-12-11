@@ -149,7 +149,36 @@ prc_get_ptr_vertex(prc_context *ctx, prc_nano_brep_ref_data *brep_ref_data,
         topo = brep_ref_data->topo_refs[ptr_topo_in->topo_identifier - 1];
     }
 
-    /* I think this could be PRC_TYPE_TOPO_MultipleVertex also */
+    if (topo->tag == PRC_TYPE_TOPO_MultipleVertex)
+    {
+        /* ISO 14739-1, PRC_TYPE_TOPO_MultipleVertex: the position of the
+           vertex is the average of the extremity positions of the edges
+           that end at it, and those positions are the points stored here */
+        prc_topo_multiple_vertex *multiple = topo->topo_multiple_vertex;
+        prc_vec3 sum;
+        uint32_t k;
+
+        if (multiple == NULL || multiple->number_of_points == 0 ||
+            multiple->points == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_INTERNAL, "Multiple vertex with no points in prc_get_ptr_vertex\n");
+            return PRC_ERROR_INTERNAL;
+        }
+        sum.x = 0.0;
+        sum.y = 0.0;
+        sum.z = 0.0;
+        for (k = 0; k < multiple->number_of_points; k++)
+        {
+            sum.x += multiple->points[k].x;
+            sum.y += multiple->points[k].y;
+            sum.z += multiple->points[k].z;
+        }
+        vertex->x = sum.x / multiple->number_of_points;
+        vertex->y = sum.y / multiple->number_of_points;
+        vertex->z = sum.z / multiple->number_of_points;
+        return 0;
+    }
+
     if (topo->tag != PRC_TYPE_TOPO_UniqueVertex)
     {
         prc_error(ctx, PRC_ERROR_INTERNAL, "Invalid topo identifier in prc_get_ptr_vertex\n");

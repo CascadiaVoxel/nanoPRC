@@ -78,6 +78,13 @@
    which writes every object that is not marked removed, hidden or not. */
 static int g_skip_hidden = 0;
 
+/* --quality fast|medium|exact: how finely exact geometry is tessellated (prc_api_set_exact_geom_quality). Left at the
+   library's default (FAST) without the option. --exact-geom-only builds every part's triangles from its exact geometry
+   and ignores stored tessellations, to see what the exact geometry gives. */
+static int g_have_quality = 0;
+static prc_api_quality g_quality = PRC_API_QUALITY_FAST;
+static int g_exact_geom_only = 0;
+
 /* A representation item waiting to be visited, with the transform it is
    placed by (its product's, then the local coordinate systems of the sets
    that hold it), and whether it lies under something removed. */
@@ -278,6 +285,104 @@ static void process_and_write_triangle(FILE *out, prc_api_vertex v1, prc_api_ver
 }
 
 /**
+ * @brief Writes the triangles of one graphics primitive (triangles, strip or fan; lines and the rest write nothing)
+ * to the STL stream. An index outside the vertex array leaves its triangle out.
+ */
+static void write_primitive(FILE *stl_file, const prc_api_graphic_primitive *prim, const prc_api_vertex *vertices,
+    size_t num_vertices, const prc_api_transform *xform, uint32_t *triangles_exported)
+{
+    size_t idx;
+
+    if (prim->type == PRC_API_TRIANGLES)
+    {
+        for (idx = 0; idx + 2 < prim->num_indices; idx += 3)
+        {
+            uint32_t i0 = prim->indices[idx];
+            uint32_t i1 = prim->indices[idx + 1];
+            uint32_t i2 = prim->indices[idx + 2];
+
+            if (i0 < num_vertices && i1 < num_vertices && i2 < num_vertices)
+            {
+                process_and_write_triangle(stl_file, vertices[i0], vertices[i1], vertices[i2], xform, triangles_exported);
+            }
+        }
+    }
+    else if (prim->type == PRC_API_STRIP)
+    {
+        for (idx = 2; idx < prim->num_indices; idx++)
+        {
+            uint32_t i0, i1, i2;
+
+            if (idx % 2 == 0)
+            {
+                i0 = prim->indices[idx - 2];
+                i1 = prim->indices[idx - 1];
+                i2 = prim->indices[idx];
+            }
+            else
+            {
+                i0 = prim->indices[idx - 1];
+                i1 = prim->indices[idx - 2];
+                i2 = prim->indices[idx];
+            }
+
+            if (i0 < num_vertices && i1 < num_vertices && i2 < num_vertices)
+            {
+                process_and_write_triangle(stl_file, vertices[i0], vertices[i1], vertices[i2], xform, triangles_exported);
+            }
+        }
+    }
+    else if (prim->type == PRC_API_FAN)
+    {
+        for (idx = 2; idx < prim->num_indices; idx++)
+        {
+            uint32_t i0 = prim->indices[0];
+            uint32_t i1 = prim->indices[idx - 1];
+            uint32_t i2 = prim->indices[idx];
+
+            if (i0 < num_vertices && i1 < num_vertices && i2 < num_vertices)
+            {
+                process_and_write_triangle(stl_file, vertices[i0], vertices[i1], vertices[i2], xform, triangles_exported);
+            }
+        }
+    }
+}
+
+/**
+ * @brief Writes the triangles of one exact-geometry tessellation (PRC_API_EXACT_GEOM), which nanoPRC made from the
+ * body's exact geometry at the quality set for the context. Its faces are numbered across its shells, as
+ * prc_api_get_face_vertices and prc_api_get_graphics_primitive number them. Lines (the wire edges of a body) are not
+ * triangles and are not written.
+ */
+static void write_exact_geometry(prc_context *ctx, prc_api_data data, FILE *stl_file, prc_api_tess *tess,
+    const prc_api_transform *xform, uint32_t *triangles_exported)
+{
+    uint32_t total_faces = 0;
+    uint32_t f, s;
+
+    for (s = 0; s < tess->num_shells; s++)
+    {
+        total_faces += (uint32_t)tess->shells[s].num_faces;
+    }
+    for (f = 0; f < total_faces; f++)
+    {
+        prc_api_vertex *vertices = NULL;
+        uint32_t num_vertices = 0;
+        prc_api_graphic_primitive prim;
+
+        if (prc_api_get_face_vertices(ctx, tess, f, &num_vertices, &vertices) < 0 || vertices == NULL || num_vertices == 0)
+        {
+            continue;
+        }
+        if (prc_api_get_graphics_primitive(ctx, data, tess, f, 0, &prim) < 0)
+        {
+            continue;
+        }
+        write_primitive(stl_file, &prim, vertices, num_vertices, xform, triangles_exported);
+    }
+}
+
+/**
  * @brief Writes one tessellation's triangle geometry to the STL stream,
  * with a given world-space transform applied to every vertex (NULL/identity
  * for no-op). Body unchanged from this file's original single flat
@@ -326,59 +431,7 @@ static void write_tessellation_geometry(prc_context *ctx, prc_api_data data, FIL
                 continue;
             }
 
-            /* Simplified iteration patterns matching core graphic type definitions */
-            if (prim.type == PRC_API_TRIANGLES)
-            {
-                for (size_t idx = 0; idx + 2 < prim.num_indices; idx += 3)
-                {
-                    uint32_t i0 = prim.indices[idx];
-                    uint32_t i1 = prim.indices[idx + 1];
-                    uint32_t i2 = prim.indices[idx + 2];
-
-                    if (i0 < vertex_buf->num_vertices && i1 < vertex_buf->num_vertices && i2 < vertex_buf->num_vertices)
-                    {
-                        process_and_write_triangle(stl_file, vertex_buf->vertices[i0], vertex_buf->vertices[i1], vertex_buf->vertices[i2], xform, triangles_exported);
-                    }
-                }
-            }
-            else if (prim.type == PRC_API_STRIP)
-            {
-                for (size_t m = 2; m < prim.num_indices; m++)
-                {
-                    uint32_t i0, i1, i2;
-                    if (m % 2 == 0)
-                    {
-                        i0 = prim.indices[m - 2];
-                        i1 = prim.indices[m - 1];
-                        i2 = prim.indices[m];
-                    }
-                    else
-                    {
-                        i0 = prim.indices[m - 1];
-                        i1 = prim.indices[m - 2];
-                        i2 = prim.indices[m];
-                    }
-
-                    if (i0 < vertex_buf->num_vertices && i1 < vertex_buf->num_vertices && i2 < vertex_buf->num_vertices)
-                    {
-                        process_and_write_triangle(stl_file, vertex_buf->vertices[i0], vertex_buf->vertices[i1], vertex_buf->vertices[i2], xform, triangles_exported);
-                    }
-                }
-            }
-            else if (prim.type == PRC_API_FAN)
-            {
-                for (size_t m = 2; m < prim.num_indices; m++)
-                {
-                    uint32_t i0 = prim.indices[0];
-                    uint32_t i1 = prim.indices[m - 1];
-                    uint32_t i2 = prim.indices[m];
-
-                    if (i0 < vertex_buf->num_vertices && i1 < vertex_buf->num_vertices && i2 < vertex_buf->num_vertices)
-                    {
-                        process_and_write_triangle(stl_file, vertex_buf->vertices[i0], vertex_buf->vertices[i1], vertex_buf->vertices[i2], xform, triangles_exported);
-                    }
-                }
-            }
+            write_primitive(stl_file, &prim, vertex_buf->vertices, vertex_buf->num_vertices, xform, triangles_exported);
         }
     }
 }
@@ -480,6 +533,12 @@ static void export_node_recursive(prc_context *ctx, prc_api_data data, FILE *stl
                     tess_visited[tess_idx] = TESS_DRAWN;
                 }
             }
+            /* Exact geometry that nanoPRC tessellated for this item (the item has no stored tessellation, or
+               --exact-geom-only was given): the API points the item at it. */
+            if (item->tess != NULL && item->tess->type == PRC_API_EXACT_GEOM && !v.removed)
+            {
+                write_exact_geometry(ctx, data, stl_file, item->tess, &v.xform, triangles_exported);
+            }
             for (ri = item->num_rep_items; ri > 0; ri--)
             {
                 if (depth == capacity)
@@ -516,6 +575,18 @@ int main(int argc, char *argv[])
     {
         if (strcmp(argv[arg], "--skip-hidden") == 0)
             g_skip_hidden = 1;
+        else if (strcmp(argv[arg], "--exact-geom-only") == 0)
+            g_exact_geom_only = 1;
+        else if (strcmp(argv[arg], "--quality") == 0)
+        {
+            if (arg + 1 >= argc || prc_api_quality_from_string(argv[arg + 1], &g_quality) != 0)
+            {
+                fprintf(stderr, "Error: --quality takes fast, medium or exact\n");
+                return 1;
+            }
+            g_have_quality = 1;
+            arg++;
+        }
         else if (input_path == NULL)
             input_path = argv[arg];
         else if (output_path == NULL)
@@ -528,9 +599,13 @@ int main(int argc, char *argv[])
     }
     if (too_many || input_path == NULL || output_path == NULL)
     {
-        fprintf(stderr, "Usage: stl_export [--skip-hidden] <input_file.prc> <output_file.stl>\n"
-                        "  --skip-hidden  also leave out objects that are hidden (Show bit, Show inheritance,\n"
-                        "                 entity reference), not only those marked removed\n");
+        fprintf(stderr, "Usage: stl_export [--skip-hidden] [--quality fast|medium|exact] [--exact-geom-only]\n"
+                        "                  <input_file.prc> <output_file.stl>\n"
+                        "  --skip-hidden      also leave out objects that are hidden (Show bit, Show inheritance,\n"
+                        "                     entity reference), not only those marked removed\n"
+                        "  --quality LEVEL    how finely geometry stored only as exact geometry is tessellated;\n"
+                        "                     fast (the default), medium or exact\n"
+                        "  --exact-geom-only  tessellate every part from its exact geometry, ignoring stored tessellations\n");
         return 1;
     }
 
@@ -539,6 +614,8 @@ int main(int argc, char *argv[])
     prc_api_product *model_tree = NULL;
     prc_api_tess *tesses = NULL;
     uint8_t *tess_visited = NULL;
+    prc_api_tess *tesses_exact = NULL;
+    uint32_t exact_object_count = 0;
     FILE *stl_file = NULL;
     int ret = 0;
 
@@ -566,6 +643,15 @@ int main(int argc, char *argv[])
     }
     prc_api_print_error_stack(ctx);
 
+    if (g_have_quality && prc_api_set_exact_geom_quality(ctx, g_quality) < 0)
+    {
+        fprintf(stderr, "Error: Failed to set the exact geometry quality\n");
+        prc_api_print_error_stack(ctx);
+        prc_api_release_data(ctx, data, NULL, 0, NULL, 0, NULL, 0, NULL);
+        prc_api_release_context(ctx);
+        return 1;
+    }
+
     /* Construct assembly structural model tree using the simplified checking macro */
     PRC_CHECK_RC(prc_api_prep_model_tree(ctx, data, &num_parts, &num_products, &num_markups),
                  "prc_api_prep_model_tree failed");
@@ -573,7 +659,7 @@ int main(int argc, char *argv[])
     PRC_CHECK_RC(prc_api_create_model_tree(ctx, data, &model_tree, num_parts, num_products, num_markups),
                  "prc_api_create_model_tree failed");
 
-    PRC_CHECK_RC(prc_api_get_number_tessellations(ctx, data, model_tree, &total_tessellations, &total_line_tessellations, &num_extra_geom_tess, 0),
+    PRC_CHECK_RC(prc_api_get_number_tessellations(ctx, data, model_tree, &total_tessellations, &total_line_tessellations, &num_extra_geom_tess, (uint8_t)g_exact_geom_only),
                  "prc_api_get_number_tessellations failed");
 
     if (total_tessellations == 0)
@@ -620,6 +706,64 @@ int main(int argc, char *argv[])
         {
             PRC_CHECK_RC(prc_api_get_tessellation_vertices(ctx, data, k, j, tess->tess_faces + j, tess),
                          "prc_api_get_tessellation_vertices failed");
+        }
+    }
+
+    /* Tessellate the exact geometry: one object for each part that has some, with its shells and their faces. The
+       shell and face arrays are ours to allocate and free; the library fills them in and points each item at its
+       object (prc_api_part.tess). */
+    if (num_extra_geom_tess > 0)
+    {
+        exact_object_count = prc_api_get_number_exact_geom_objects(ctx, data);
+        tesses_exact = (prc_api_tess *)calloc(exact_object_count ? exact_object_count : 1, sizeof(prc_api_tess));
+        if (!tesses_exact)
+        {
+            fprintf(stderr, "Error: Memory allocation failed for exact geometry tessellations\n");
+            exact_object_count = 0;
+            ret = 1;
+            goto cleanup;
+        }
+        for (uint32_t k = 0; k < exact_object_count; k++)
+        {
+            uint32_t num_shells = prc_api_get_number_exact_geom_shells(ctx, data, k);
+
+            tesses_exact[k].num_shells = num_shells;
+            tesses_exact[k].shells = (prc_api_shell *)calloc(num_shells ? num_shells : 1, sizeof(prc_api_shell));
+            if (!tesses_exact[k].shells)
+            {
+                fprintf(stderr, "Error: Memory allocation failed for exact geometry shells\n");
+                ret = 1;
+                goto cleanup;
+            }
+            for (uint32_t j = 0; j < num_shells; j++)
+            {
+                uint32_t num_faces = prc_api_get_number_exact_geom_faces(ctx, data, k, j);
+
+                tesses_exact[k].shells[j].num_faces = num_faces;
+                tesses_exact[k].shells[j].shell_faces = (prc_api_face *)calloc(num_faces ? num_faces : 1, sizeof(prc_api_face));
+                if (!tesses_exact[k].shells[j].shell_faces)
+                {
+                    fprintf(stderr, "Error: Memory allocation failed for exact geometry faces\n");
+                    ret = 1;
+                    goto cleanup;
+                }
+            }
+        }
+        {
+            uint32_t tess_count = 0;
+
+            for (uint32_t k = 0; k < exact_object_count; k++)
+            {
+                for (uint32_t j = 0; j < (uint32_t)tesses_exact[k].num_shells; j++)
+                {
+                    for (uint32_t i = 0; i < (uint32_t)tesses_exact[k].shells[j].num_faces; i++)
+                    {
+                        PRC_CHECK_RC(prc_api_get_exact_geometry_tessellation_vertices(ctx, data, model_tree, k, j, i, tess_count, tesses_exact),
+                                     "prc_api_get_exact_geometry_tessellation_vertices failed");
+                        tess_count++;
+                    }
+                }
+            }
         }
     }
 
@@ -718,9 +862,25 @@ cleanup:
     {
         if (data)
         {
-            prc_api_release_data(ctx, data, tesses, total_tessellations, NULL, 0, NULL, 0, model_tree);
+            prc_api_release_data(ctx, data, tesses, total_tessellations, NULL, 0, tesses_exact, exact_object_count, model_tree);
         }
         prc_api_release_context(ctx);
+    }
+    /* The shell and face arrays of the exact geometry are ours as well */
+    if (tesses_exact)
+    {
+        for (uint32_t k = 0; k < exact_object_count; k++)
+        {
+            if (tesses_exact[k].shells)
+            {
+                for (uint32_t j = 0; j < (uint32_t)tesses_exact[k].num_shells; j++)
+                {
+                    free(tesses_exact[k].shells[j].shell_faces);
+                }
+                free(tesses_exact[k].shells);
+            }
+        }
+        free(tesses_exact);
     }
     /* The face arrays and the tessellation array were allocated here, not
        by the library, so prc_api_release_data leaves them to us. */

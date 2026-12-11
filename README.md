@@ -125,6 +125,17 @@ recomputing the checksum from the section layout to confirm it.
 This is documented provenance evidence, not a protection measure -- nanoPRC is free (AGPL) software and
 anyone may remove the mark from their own copy.
 
+### Exact Geometry Tessellation
+
+Some files store geometry only as exact geometry (B-rep with NURBS and other surfaces) and no
+tessellation for it. nanoPRC tessellates such geometry itself, at the quality set with
+`prc_api_set_exact_geom_quality` (FAST, MEDIUM or EXACT). This is on by
+default. To build without it, so that exact geometry with no stored tessellation is left out, configure with:
+
+```bash
+cmake -S . -B build -DPRC_ENABLE_EXACT_GEOM_TESS=OFF
+```
+
 ### Diagnostic Environment-Variable Hooks
 
 Various internal `PRC_DIAG_*`/`PRC_TRACE_*`/`PRC_FUZZ_*` environment variables gate development-only

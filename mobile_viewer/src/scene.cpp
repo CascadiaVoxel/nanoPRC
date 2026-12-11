@@ -1259,14 +1259,12 @@ bool Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
 
     if (num_views > 0)
     {
-        double *matrix;
-        double camera_z;
-        char *name;
+        prc_api_view view;
 
         camera->setNumViews(num_views + 1);
         for (uint32_t i = 0; i < num_views; i++)
         {
-            code = prc_api_get_view(ctx, data, i, &name, &matrix, &camera_z);
+            code = prc_api_get_view(ctx, data, i, &view);
             if (code < 0)
             {
                 printf("Scene::load: prc_api_get_view failed\n");
@@ -1274,7 +1272,10 @@ bool Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
                 unload();
                 return false;
             }
-            camera->addView(matrix, camera_z, i, name);
+            /* A view with no external name is given an empty one: addView copies the name with strlen */
+            static char no_name[] = "";
+            camera->addView(view.camera_to_world_matrix, view.center_orbit_z, i,
+                view.external_name != nullptr ? view.external_name : no_name);
         }
 
         addDefaultView();

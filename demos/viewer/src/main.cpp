@@ -1688,7 +1688,20 @@ static void debugMenu(float time, float deltaTime)
 
             ImGui::SeparatorText("Debug");
             ImGui::Checkbox("Backface Culling", &_scene.backfaceCull());
-            ImGui::Checkbox("Wireframe", &_scene.wireframe());
+            {
+                /* Solid, wireframe (every line, hidden or not), or solid with the lines of the visible surfaces
+                   drawn over it */
+                static const char *shadingNames[] = { "Solid", "Wireframe", "Solid + Wireframe" };
+                int shading = _scene.wireframe() ? 1 : (_scene.wireOverlay() ? 2 : 0);
+
+                if (ImGui::Combo("Shading", &shading, shadingNames, 3))
+                {
+                    _scene.wireframe() = (shading == 1);
+                    _scene.wireOverlay() = (shading == 2);
+                }
+                if (shading == 2)
+                    ImGui::ColorEdit3("Line Colour", _scene.wireOverlayColor().vec);
+            }
             bool showExtraWireOverlays = _scene.showExtraWireOverlays();
             if (ImGui::Checkbox("Extra Wire Overlays", &showExtraWireOverlays))
                 _scene.setShowExtraWireOverlays(showExtraWireOverlays);

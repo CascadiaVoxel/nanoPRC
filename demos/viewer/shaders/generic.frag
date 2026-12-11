@@ -84,6 +84,9 @@ uniform sampler2D uShadowMap;
 uniform bool uEnableShadows;
 
 uniform bool uWireframe;
+/* The colour a wireframe line is drawn in: red for the wireframe view, and the overlay's own colour when the lines
+   are drawn over the solid surfaces (solid + wireframe) */
+uniform vec3 uWireColor;
 uniform bool uFullbright;
 uniform float uAmbientWeight;
 uniform float uDiffuseWeight;
@@ -319,7 +322,7 @@ void main()
 
     if (uWireframe)
     {
-        FragColor = vec4(1.0, 0.0, 0.0, 1.0);
+        FragColor = vec4(uWireColor, 1.0);
         return;
     }
 	

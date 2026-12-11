@@ -141,20 +141,21 @@ void MeshShader::load()
     uEnableShadows = _shader.getUniformLocation("uEnableShadows");
 
     uWireframe = _shader.getUniformLocation("uWireframe");
+    uWireColor = _shader.getUniformLocation("uWireColor");
     uFullbright = _shader.getUniformLocation("uFullbright");
     uAmbientWeight = _shader.getUniformLocation("uAmbientWeight");
     uDiffuseWeight = _shader.getUniformLocation("uDiffuseWeight");
     uDebugMode = _shader.getUniformLocation("uDebugMode");
 }
 
-MeshShader::MeshShader() : uModel(-1), uView(-1), uProjection(-1), uViewport(-1),
+MeshShader::MeshShader() : _wireOverlayPass(false), uModel(-1), uView(-1), uProjection(-1), uViewport(-1),
                            uViewPos(-1),
                            uDirLight_direction(-1), uDirLight_color(-1), uDirLight_intensity(-1),
                            uPointLight_position(-1), uPointLight_color(-1), uPointLight_intensity(-1),
                            uFillDir(-1), uFillSpecDir(-1), uFillIntensity(-1),
                            uMaterial_diffuse(-1), uMaterial_specular(-1), uMaterial_shininess(-1), uMaterial_tint(-1),
                            uMaterial_diffuseMap(-1), uMaterial_hasDiffuseMap(-1), uMaterial_borderU(-1), uMaterial_borderV(-1), uIsLine(-1), uEnableShadows(-1),
-                           uWireframe(-1), uFullbright(-1), uAmbientWeight(-1), uDiffuseWeight(-1),
+                           uWireframe(-1), uWireColor(-1), uFullbright(-1), uAmbientWeight(-1), uDiffuseWeight(-1),
                            uDebugMode(-1), uVertexMaterial(-1), uHighlight(-1), uMaterial_alpha(-1)
 {
 }

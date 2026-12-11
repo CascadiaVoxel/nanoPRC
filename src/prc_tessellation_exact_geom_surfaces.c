@@ -842,7 +842,7 @@ prc_evaluate_surf_blend01(prc_context *ctx, void *params, double u, double v)
     }
     else
     {
-        /* No tangent curve: fall back to the unitized first derivative of the origin curve at v */
+        /* No tangent curve: the first derivative of the origin curve at v */
         double h = (origin_max_u - origin_min_u) * 1e-5;
         double v_plus, v_minus;
         prc_vec3 p_plus, p_minus;
@@ -859,29 +859,21 @@ prc_evaluate_surf_blend01(prc_context *ctx, void *params, double u, double v)
         tangent_vec.x = (p_plus.x - p_minus.x) / (v_plus - v_minus);
         tangent_vec.y = (p_plus.y - p_minus.y) / (v_plus - v_minus);
         tangent_vec.z = (p_plus.z - p_minus.z) / (v_plus - v_minus);
+    }
 
-        // ONLY unitize the derivative fallback
-        tangent_len = sqrt(tangent_vec.x * tangent_vec.x + tangent_vec.y * tangent_vec.y + tangent_vec.z * tangent_vec.z);
-        if (tangent_len > 1e-12)
-        {
-            tangent_vec.x /= tangent_len;
-            tangent_vec.y /= tangent_len;
-            tangent_vec.z /= tangent_len;
-        }
+    /* The tangent is unitized whichever of the two gave it, and T ^ R is used as it comes: where R is
+       not perpendicular to T the cross-section is then an ellipse, as the clause reads and as Adobe
+       Acrobat draws it (on a Blend01 whose origin curve is not parallel to its centre curve, 10 December
+       2026: the drawing matches the origin curve's derivative, not the centre curve's, and T ^ R without
+       the rescaling to |R| that this function used to do). */
+    tangent_len = sqrt(tangent_vec.x * tangent_vec.x + tangent_vec.y * tangent_vec.y + tangent_vec.z * tangent_vec.z);
+    if (tangent_len > 1e-12)
+    {
+        tangent_vec.x /= tangent_len;
+        tangent_vec.y /= tangent_len;
+        tangent_vec.z /= tangent_len;
     }
     prc_vec_cross(tangent_vec, r_vec, &cross_vec);
-
-    /*
-     * If cross_vec length is shrinking or your pipe looks oval,
-     * ensure cross_vec has the exact same scalar magnitude as r_vec:
-     */
-    double r_len = sqrt(r_vec.x * r_vec.x + r_vec.y * r_vec.y + r_vec.z * r_vec.z);
-    double c_len = sqrt(cross_vec.x * cross_vec.x + cross_vec.y * cross_vec.y + cross_vec.z * cross_vec.z);
-    if (c_len > 1e-12) {
-        cross_vec.x *= (r_len / c_len);
-        cross_vec.y *= (r_len / c_len);
-        cross_vec.z *= (r_len / c_len);
-    }
 
     output.x = center_pt.x + cos(u) * r_vec.x + sin(u) * cross_vec.x;
     output.y = center_pt.y + cos(u) * r_vec.y + sin(u) * cross_vec.y;

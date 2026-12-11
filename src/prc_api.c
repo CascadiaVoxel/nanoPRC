@@ -2800,6 +2800,13 @@ prc_api_helper_apply_entity_references(prc_context *ctx, prc_api_data data,
                         /* We have a match. Update the style information */
                         prc_representation_item_content *ri_item = (prc_representation_item_content*) ref_base->parent;
 
+                        /* When two references name the same item, the first one met is the one
+                           that applies, and the later ones are ignored (the standard does not
+                           say; Datalogics' reader does this, 9 December 2026). The occurrence's
+                           own references come before those of its prototypes. */
+                        if (ri_item->base.graphics_content.has_entity_ref)
+                            break;
+
                         ri_item->base.graphics_content.has_entity_ref = 1;
                         ri_item->base.graphics_content.entity_ref.biased_index_of_line_style =
                             eref->content_entity_ref.base.graphics_content.biased_index_of_line_style;

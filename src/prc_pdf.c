@@ -27,7 +27,7 @@ int prc_uncompress(prc_context *ctx, const unsigned char *src, size_t src_len,
 
 static int
 pdf_extract_prc_internal(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_in,
-    uint8_t **buff_out, uint32_t *size_out, prc_pdf_view_array **views,
+    uint8_t **buff_out, uint32_t *size_out, prc_api_view **views,
     uint32_t *number_views, uint32_t recursive_depth);
 
 static int
@@ -760,8 +760,7 @@ prc_pdf_get_hexstring(prc_context *ctx, prc_pdf_decrypt_params *decrypt_params,
 }
 
 static void
-pdf_free_view_array_partial(prc_context *ctx, prc_pdf_view_array *views,
-    uint32_t count)
+pdf_free_view_array_partial(prc_context *ctx, prc_api_view *views, uint32_t count)
 {
     uint32_t i;
 
@@ -780,7 +779,7 @@ pdf_free_view_array_partial(prc_context *ctx, prc_pdf_view_array *views,
 
 static int
 pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr_in,
-    uint8_t *boundary, prc_pdf_projection *projection)
+    uint8_t *boundary, prc_api_projection *projection)
 {
     uint8_t *dict_start = NULL;
     uint8_t *dict_bound = NULL;
@@ -809,7 +808,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
     body_end = dict_end - 2;
 
     /* Look for clipping style */
-    projection->clip_style = PRC_PDF_PROJ_CLIP_ANF;
+    projection->clip_style = PRC_API_PROJ_CLIP_ANF;
     code = pdf_search_for_tag(ctx, body_start, body_end,
         (uint8_t *)PDF_CS_NAME, PDF_CS_NAME_LEN, NULL, 0, &found);
     if (found)
@@ -822,7 +821,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
             (uint8_t *)PDF_ANF_NAME, PDF_ANF_NAME_LEN, NULL, 0, &found);
         if (found)
         {
-            projection->clip_style = PRC_PDF_PROJ_CLIP_ANF;
+            projection->clip_style = PRC_API_PROJ_CLIP_ANF;
         }
         else
         {
@@ -830,7 +829,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
                 (uint8_t *)PDF_XNF_NAME, PDF_XNF_NAME_LEN, NULL, 0, &found);
             if (found)
             {
-                projection->clip_style = PRC_PDF_PROJ_CLIP_XNF;
+                projection->clip_style = PRC_API_PROJ_CLIP_XNF;
             }
         }
     }
@@ -849,7 +848,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
         (uint8_t *)PDF_O_NAME, PDF_O_NAME_LEN, NULL, 0, &found);
     if (found)
     {
-        projection->projection_type = PRC_PDF_PROJ_ORTHO;
+        projection->projection_type = PRC_API_PROJ_ORTHO;
     }
     else
     {
@@ -857,7 +856,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
             (uint8_t *)PDF_P_NAME, PDF_P_NAME_LEN, NULL, 0, &found);
         if (found)
         {
-            projection->projection_type = PRC_PDF_PROJ_PERSPECTIVE;
+            projection->projection_type = PRC_API_PROJ_PERSPECTIVE;
         }
         else
         {
@@ -906,12 +905,12 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
         if (*ptr == '/')
         {
             /* We can have W, H, Min, or Max */
-            projection->perspec_scale.enum_val = PRC_PDF_PROJ_SCALE_W; /* Default */
+            projection->perspec_scale.enum_val = PRC_API_PROJ_SCALE_W; /* Default */
             code = pdf_search_for_tag(ctx, ptr, body_end,
                 (uint8_t *)PDF_W_NAME, PDF_W_NAME_LEN, NULL, 0, &found);
             if (found)
             {
-                projection->perspec_scale.enum_val = PRC_PDF_PROJ_SCALE_W;
+                projection->perspec_scale.enum_val = PRC_API_PROJ_SCALE_W;
                 projection->ps_type = PRC_PDF_TYPE_ENUM;
             }
             else
@@ -920,7 +919,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
                     (uint8_t *)PDF_H_NAME, PDF_H_NAME_LEN, NULL, 0, &found);
                 if (found)
                 {
-                    projection->perspec_scale.enum_val = PRC_PDF_PROJ_SCALE_H;
+                    projection->perspec_scale.enum_val = PRC_API_PROJ_SCALE_H;
                     projection->ps_type = PRC_PDF_TYPE_ENUM;
                 }
                 else
@@ -929,7 +928,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
                         (uint8_t *)PDF_Min_NAME, PDF_Min_NAME_LEN, NULL, 0, &found);
                     if (found)
                     {
-                        projection->perspec_scale.enum_val = PRC_PDF_PROJ_SCALE_MIN;
+                        projection->perspec_scale.enum_val = PRC_API_PROJ_SCALE_MIN;
                         projection->ps_type = PRC_PDF_TYPE_ENUM;
                     }
                     else
@@ -938,7 +937,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
                             (uint8_t *)PDF_Max_NAME, PDF_Max_NAME_LEN, NULL, 0, &found);
                         if (found)
                         {
-                            projection->perspec_scale.enum_val = PRC_PDF_PROJ_SCALE_MAX;
+                            projection->perspec_scale.enum_val = PRC_API_PROJ_SCALE_MAX;
                             projection->ps_type = PRC_PDF_TYPE_ENUM;
                         }
                     }
@@ -959,12 +958,12 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
     {
         projection->has_overall_binding = 1;
         /* We can have W, H, Min, Max, or Absolute (default) */
-        projection->overall_binding = PRC_PDF_PROJ_SCALE_ABSOLUTE; /* Default */
+        projection->overall_binding = PRC_API_PROJ_SCALE_ABSOLUTE; /* Default */
         code = pdf_search_for_tag(ctx, ptr, body_end,
             (uint8_t *)PDF_W_NAME, PDF_W_NAME_LEN, NULL, 0, &found);
         if (found)
         {
-            projection->overall_binding = PRC_PDF_PROJ_SCALE_W;
+            projection->overall_binding = PRC_API_PROJ_SCALE_W;
         }
         else
         {
@@ -972,7 +971,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
                 (uint8_t *)PDF_H_NAME, PDF_H_NAME_LEN, NULL, 0, &found);
             if (found)
             {
-                projection->overall_binding = PRC_PDF_PROJ_SCALE_H;
+                projection->overall_binding = PRC_API_PROJ_SCALE_H;
             }
             else
             {
@@ -980,7 +979,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
                     (uint8_t *)PDF_Min_NAME, PDF_Min_NAME_LEN, NULL, 0, &found);
                 if (found)
                 {
-                    projection->overall_binding = PRC_PDF_PROJ_SCALE_MIN;
+                    projection->overall_binding = PRC_API_PROJ_SCALE_MIN;
                 }
                 else
                 {
@@ -988,7 +987,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
                         (uint8_t *)PDF_Max_NAME, PDF_Max_NAME_LEN, NULL, 0, &found);
                     if (found)
                     {
-                        projection->overall_binding = PRC_PDF_PROJ_SCALE_MAX;
+                        projection->overall_binding = PRC_API_PROJ_SCALE_MAX;
                     }
                 }
             }
@@ -1069,7 +1068,7 @@ pdf_dict_get_double3_or_ref(prc_context *ctx, prc_pdf_state *pdf_state,
 
 static int
 pdf_parse_cross_section_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr_in,
-    uint8_t *boundary, prc_pdf_cross_section *cross_section)
+    uint8_t *boundary, prc_api_cross_section *cross_section)
 {
     uint8_t *dict_start = NULL;
     uint8_t *dict_bound = NULL;
@@ -1163,7 +1162,7 @@ pdf_parse_cross_section_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t
 
 static int
 pdf_parse_render_mode_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr_in,
-    uint8_t *boundary, prc_pdf_render_mode *render_mode)
+    uint8_t *boundary, prc_api_render_mode *render_mode)
 {
     uint8_t *dict_start = NULL;
     uint8_t *dict_bound = NULL;
@@ -1193,7 +1192,7 @@ pdf_parse_render_mode_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *
     body_end = dict_end - 2;
 
     /* Set PDF spec defaults (ISO 32000-1 Table 307) */
-    render_mode->subtype = PRC_PDF_RM_SOLID;
+    render_mode->subtype = PRC_API_RM_SOLID;
     render_mode->auxillary_color[0] = 0.0;
     render_mode->auxillary_color[1] = 0.0;
     render_mode->auxillary_color[2] = 0.0;
@@ -1214,35 +1213,35 @@ pdf_parse_render_mode_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *
     }
 
     if (strcmp(subtype_str, "Solid") == 0)
-        render_mode->subtype = PRC_PDF_RM_SOLID;
+        render_mode->subtype = PRC_API_RM_SOLID;
     else if (strcmp(subtype_str, "SolidWireframe") == 0)
-        render_mode->subtype = PRC_PDF_RM_SOLID_WIREFRAME;
+        render_mode->subtype = PRC_API_RM_SOLID_WIREFRAME;
     else if (strcmp(subtype_str, "Transparent") == 0)
-        render_mode->subtype = PRC_PDF_RM_TRANSPARENT;
+        render_mode->subtype = PRC_API_RM_TRANSPARENT;
     else if (strcmp(subtype_str, "TransparentWireframe") == 0)
-        render_mode->subtype = PRC_PDF_RM_TRANSPARENT_WIREFRAME;
+        render_mode->subtype = PRC_API_RM_TRANSPARENT_WIREFRAME;
     else if (strcmp(subtype_str, "BoundingBox") == 0)
-        render_mode->subtype = PRC_PDF_RM_BOUNDING_BOX;
+        render_mode->subtype = PRC_API_RM_BOUNDING_BOX;
     else if (strcmp(subtype_str, "TransparentBoundingBox") == 0)
-        render_mode->subtype = PRC_PDF_RM_TRANSPARENT_BOUNDING_BOX;
+        render_mode->subtype = PRC_API_RM_TRANSPARENT_BOUNDING_BOX;
     else if (strcmp(subtype_str, "TransparentBoundingBoxOutline") == 0)
-        render_mode->subtype = PRC_PDF_RM_TRANSPARENT_BOUNDING_BOX_OUTLINE;
+        render_mode->subtype = PRC_API_RM_TRANSPARENT_BOUNDING_BOX_OUTLINE;
     else if (strcmp(subtype_str, "Wireframe") == 0)
-        render_mode->subtype = PRC_PDF_RM_WIREFRAME;
+        render_mode->subtype = PRC_API_RM_WIREFRAME;
     else if (strcmp(subtype_str, "ShadedWireframe") == 0)
-        render_mode->subtype = PRC_PDF_RM_SHADED_WIREFRAME;
+        render_mode->subtype = PRC_API_RM_SHADED_WIREFRAME;
     else if (strcmp(subtype_str, "HiddenWireframe") == 0)
-        render_mode->subtype = PRC_PDF_RM_HIDDEN_WIREFRAME;
+        render_mode->subtype = PRC_API_RM_HIDDEN_WIREFRAME;
     else if (strcmp(subtype_str, "Vertices") == 0)
-        render_mode->subtype = PRC_PDF_RM_VERTICES;
+        render_mode->subtype = PRC_API_RM_VERTICES;
     else if (strcmp(subtype_str, "ShadedVertices") == 0)
-        render_mode->subtype = PRC_PDF_RM_SHADED_VERTICES;
+        render_mode->subtype = PRC_API_RM_SHADED_VERTICES;
     else if (strcmp(subtype_str, "Illustration") == 0)
-        render_mode->subtype = PRC_PDF_RM_ILLUSTRATION;
+        render_mode->subtype = PRC_API_RM_ILLUSTRATION;
     else if (strcmp(subtype_str, "SolidOutline") == 0)
-        render_mode->subtype = PRC_PDF_RM_SOLID_OUTLINE;
+        render_mode->subtype = PRC_API_RM_SOLID_OUTLINE;
     else if (strcmp(subtype_str, "ShadedIllustration") == 0)
-        render_mode->subtype = PRC_PDF_RM_SHADED_ILLUSTRATION;
+        render_mode->subtype = PRC_API_RM_SHADED_ILLUSTRATION;
     else
     {
         prc_error(ctx, PRC_ERROR_PARSE, "Unknown render mode /Subtype: %s\n", subtype_str);
@@ -1311,20 +1310,20 @@ pdf_parse_render_mode_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *
 }
 
 static int
-pdf_create_lighting_scheme(prc_context *ctx, prc_pdf_lighting_scheme *lighting_scheme)
+pdf_create_lighting_scheme(prc_context *ctx, prc_api_lighting_scheme *lighting_scheme)
 {
     int code;
 
     switch (lighting_scheme->subtype)
     {
-    case PRC_PDF_LIGHT_ARTWORK:
-    case PRC_PDF_LIGHT_NONE:
+    case PRC_API_LIGHT_ARTWORK:
+    case PRC_API_LIGHT_NONE:
         lighting_scheme->num_sources = 0;
         lighting_scheme->has_ambient = 0;
         lighting_scheme->source_color = NULL;
         return 0;
 
-    case PRC_PDF_LIGHT_WHITE:
+    case PRC_API_LIGHT_WHITE:
     {
         /* Three blue-grey infinite lights, no ambient term */
         lighting_scheme->num_sources = 3;
@@ -1367,7 +1366,7 @@ pdf_create_lighting_scheme(prc_context *ctx, prc_pdf_lighting_scheme *lighting_s
         return 0;
     }
 
-    case PRC_PDF_LIGHT_DAY:
+    case PRC_API_LIGHT_DAY:
     {
         /* Three light-grey infinite lights, no ambient term */
         lighting_scheme->num_sources = 3;
@@ -1410,7 +1409,7 @@ pdf_create_lighting_scheme(prc_context *ctx, prc_pdf_lighting_scheme *lighting_s
         return 0;
     }
 
-    case PRC_PDF_LIGHT_NIGHT:
+    case PRC_API_LIGHT_NIGHT:
     {
         /* One yellow, one aqua, and one blue infinite light, no ambient term */
         lighting_scheme->num_sources = 3;
@@ -1453,7 +1452,7 @@ pdf_create_lighting_scheme(prc_context *ctx, prc_pdf_lighting_scheme *lighting_s
         return 0;
     }
 
-    case PRC_PDF_LIGHT_HARD:
+    case PRC_API_LIGHT_HARD:
     {
         /* Three grey infinite lights, moderate ambient term */
         lighting_scheme->num_sources = 3;
@@ -1499,7 +1498,7 @@ pdf_create_lighting_scheme(prc_context *ctx, prc_pdf_lighting_scheme *lighting_s
         return 0;
     }
 
-    case PRC_PDF_LIGHT_PRIMARY:
+    case PRC_API_LIGHT_PRIMARY:
     {
         /* One red, one green, and one blue infinite light, no ambient term */
         lighting_scheme->num_sources = 3;
@@ -1542,7 +1541,7 @@ pdf_create_lighting_scheme(prc_context *ctx, prc_pdf_lighting_scheme *lighting_s
         return 0;
     }
 
-    case PRC_PDF_LIGHT_BLUE:
+    case PRC_API_LIGHT_BLUE:
     {
         /* Three blue infinite lights, no ambient term */
         lighting_scheme->num_sources = 3;
@@ -1585,7 +1584,7 @@ pdf_create_lighting_scheme(prc_context *ctx, prc_pdf_lighting_scheme *lighting_s
         return 0;
     }
 
-    case PRC_PDF_LIGHT_RED:
+    case PRC_API_LIGHT_RED:
     {
         /* Three red infinite lights, no ambient term */
         lighting_scheme->num_sources = 3;
@@ -1628,7 +1627,7 @@ pdf_create_lighting_scheme(prc_context *ctx, prc_pdf_lighting_scheme *lighting_s
         return 0;
     }
 
-    case PRC_PDF_LIGHT_GREEN:
+    case PRC_API_LIGHT_GREEN:
     {
         /* Three green infinite lights, no ambient term */
         lighting_scheme->num_sources = 3;
@@ -1671,7 +1670,7 @@ pdf_create_lighting_scheme(prc_context *ctx, prc_pdf_lighting_scheme *lighting_s
         return 0;
     }
 
-    case PRC_PDF_LIGHT_CUBE:
+    case PRC_API_LIGHT_CUBE:
     {
         /* Six grey infinite lights aligned with the major axes, no ambient term */
         lighting_scheme->num_sources = 6;
@@ -1733,7 +1732,7 @@ pdf_create_lighting_scheme(prc_context *ctx, prc_pdf_lighting_scheme *lighting_s
         return 0;
     }
 
-    case PRC_PDF_LIGHT_CAD:
+    case PRC_API_LIGHT_CAD:
     {
         /* Three grey infinite lights and one light attached to the camera, no ambient term */
         lighting_scheme->num_sources = 4;
@@ -1782,7 +1781,7 @@ pdf_create_lighting_scheme(prc_context *ctx, prc_pdf_lighting_scheme *lighting_s
         return 0;
     }
 
-    case PRC_PDF_LIGHT_HEADLAMP:
+    case PRC_API_LIGHT_HEADLAMP:
     {
         /* Single infinite light attached to the camera, low ambient term */
         lighting_scheme->num_sources = 1;
@@ -1821,7 +1820,7 @@ pdf_create_lighting_scheme(prc_context *ctx, prc_pdf_lighting_scheme *lighting_s
 
 static int
 pdf_parse_lighting_scheme_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr_in,
-    uint8_t *boundary, prc_pdf_lighting_scheme *lighting_scheme)
+    uint8_t *boundary, prc_api_lighting_scheme *lighting_scheme)
 {
     uint8_t *dict_start = NULL;
     uint8_t *dict_bound = NULL;
@@ -1867,7 +1866,7 @@ pdf_parse_lighting_scheme_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8
         (uint8_t *)PDF_Artwork_NAME, PDF_Artwork_NAME_LEN, NULL, 0, &found);
     if (found)
     {
-        lighting_scheme->subtype = PRC_PDF_LIGHT_ARTWORK;
+        lighting_scheme->subtype = PRC_API_LIGHT_ARTWORK;
         return 0;
     }
 
@@ -1875,7 +1874,7 @@ pdf_parse_lighting_scheme_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8
         (uint8_t *)PDF_None_NAME, PDF_None_NAME_LEN, NULL, 0, &found);
     if (found)
     {
-        lighting_scheme->subtype = PRC_PDF_LIGHT_NONE;
+        lighting_scheme->subtype = PRC_API_LIGHT_NONE;
         return 0;
     }
 
@@ -1883,7 +1882,7 @@ pdf_parse_lighting_scheme_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8
         (uint8_t *)PDF_White_NAME, PDF_White_NAME_LEN, NULL, 0, &found);
     if (found)
     {
-        lighting_scheme->subtype = PRC_PDF_LIGHT_WHITE;
+        lighting_scheme->subtype = PRC_API_LIGHT_WHITE;
         return 0;
     }
 
@@ -1891,7 +1890,7 @@ pdf_parse_lighting_scheme_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8
         (uint8_t *)PDF_Day_NAME, PDF_Day_NAME_LEN, NULL, 0, &found);
     if (found)
     {
-        lighting_scheme->subtype = PRC_PDF_LIGHT_DAY;
+        lighting_scheme->subtype = PRC_API_LIGHT_DAY;
         return 0;
     }
 
@@ -1899,7 +1898,7 @@ pdf_parse_lighting_scheme_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8
         (uint8_t *)PDF_Night_NAME, PDF_Night_NAME_LEN, NULL, 0, &found);
     if (found)
     {
-        lighting_scheme->subtype = PRC_PDF_LIGHT_NIGHT;
+        lighting_scheme->subtype = PRC_API_LIGHT_NIGHT;
         return 0;
     }
 
@@ -1907,7 +1906,7 @@ pdf_parse_lighting_scheme_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8
         (uint8_t *)PDF_Hard_NAME, PDF_Hard_NAME_LEN, NULL, 0, &found);
     if (found)
     {
-        lighting_scheme->subtype = PRC_PDF_LIGHT_HARD;
+        lighting_scheme->subtype = PRC_API_LIGHT_HARD;
         return 0;
     }
 
@@ -1915,7 +1914,7 @@ pdf_parse_lighting_scheme_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8
         (uint8_t *)PDF_Primary_NAME, PDF_Primary_NAME_LEN, NULL, 0, &found);
     if (found)
     {
-        lighting_scheme->subtype = PRC_PDF_LIGHT_PRIMARY;
+        lighting_scheme->subtype = PRC_API_LIGHT_PRIMARY;
         return 0;
     }
 
@@ -1923,7 +1922,7 @@ pdf_parse_lighting_scheme_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8
         (uint8_t *)PDF_Blue_NAME, PDF_Blue_NAME_LEN, NULL, 0, &found);
     if (found)
     {
-        lighting_scheme->subtype = PRC_PDF_LIGHT_BLUE;
+        lighting_scheme->subtype = PRC_API_LIGHT_BLUE;
         return 0;
     }
 
@@ -1931,7 +1930,7 @@ pdf_parse_lighting_scheme_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8
         (uint8_t *)PDF_Red_NAME, PDF_Red_NAME_LEN, NULL, 0, &found);
     if (found)
     {
-        lighting_scheme->subtype = PRC_PDF_LIGHT_RED;
+        lighting_scheme->subtype = PRC_API_LIGHT_RED;
         return 0;
     }
 
@@ -1939,7 +1938,7 @@ pdf_parse_lighting_scheme_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8
         (uint8_t *)PDF_Cube_NAME, PDF_Cube_NAME_LEN, NULL, 0, &found);
     if (found)
     {
-        lighting_scheme->subtype = PRC_PDF_LIGHT_CUBE;
+        lighting_scheme->subtype = PRC_API_LIGHT_CUBE;
         return 0;
     }
 
@@ -1947,7 +1946,7 @@ pdf_parse_lighting_scheme_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8
         (uint8_t *)PDF_CAD_NAME, PDF_CAD_NAME_LEN, NULL, 0, &found);
     if (found)
     {
-        lighting_scheme->subtype = PRC_PDF_LIGHT_CAD;
+        lighting_scheme->subtype = PRC_API_LIGHT_CAD;
         return 0;
     }
 
@@ -1955,7 +1954,7 @@ pdf_parse_lighting_scheme_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8
         (uint8_t *)PDF_Headlamp_NAME, PDF_Headlamp_NAME_LEN, NULL, 0, &found);
     if (found)
     {
-        lighting_scheme->subtype = PRC_PDF_LIGHT_HEADLAMP;
+        lighting_scheme->subtype = PRC_API_LIGHT_HEADLAMP;
         return 0;
     }
 
@@ -1963,7 +1962,7 @@ pdf_parse_lighting_scheme_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8
         (uint8_t *)PDF_Green_NAME, PDF_Green_NAME_LEN, NULL, 0, &found);
     if (found)
     {
-        lighting_scheme->subtype = PRC_PDF_LIGHT_GREEN;
+        lighting_scheme->subtype = PRC_API_LIGHT_GREEN;
         return 0;
     }
 
@@ -2038,7 +2037,7 @@ pdf_parse_background_color_dict(prc_context *ctx, prc_pdf_state *pdf_state,
 static int
 pdf_parse_single_node_dict(prc_context *ctx, prc_pdf_state *pdf_state,
     uint32_t obj_num, uint32_t gen_num, uint8_t *ptr_in, uint8_t *boundary,
-    prc_pdf_node_array *node)
+    prc_api_node_array *node)
 {
     uint8_t *dict_start = NULL;
     uint8_t *dict_bound = NULL;
@@ -2294,7 +2293,7 @@ fail:
 /* Parse the view object. */
 static int
 pdf_parse_view_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint32_t obj_num,
-    uint32_t gen_num, uint8_t *ptr_in, uint8_t *boundary, prc_pdf_view_array *view)
+    uint32_t gen_num, uint8_t *ptr_in, uint8_t *boundary, prc_api_view *view)
 {
     /* Look for PDF_C2W_NAME, PDF_CO_NAME, PDF_IN_NAME, PDF_XN_NAME before endobj */
     int code;
@@ -2539,8 +2538,8 @@ pdf_parse_view_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint32_t obj_num,
         view->num_cross_sections = num_cross_sections;
         if (code == 0 && num_cross_sections > 0)
         {
-            view->cross_sections = (prc_pdf_cross_section *)prc_calloc(ctx, num_cross_sections,
-                sizeof(prc_pdf_cross_section));
+            view->cross_sections = (prc_api_cross_section *)prc_calloc(ctx, num_cross_sections,
+                sizeof(prc_api_cross_section));
             if (view->cross_sections == NULL)
             {
                 prc_error(ctx, PRC_ERROR_MEMORY, "Did not allocate cross sections\n");
@@ -2626,8 +2625,8 @@ pdf_parse_view_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint32_t obj_num,
         view->node_array_size = num_na_entries;
         if (code == 0 && num_na_entries > 0)
         {
-            view->node_array = (prc_pdf_node_array *)prc_calloc(ctx, num_na_entries,
-                sizeof(prc_pdf_node_array));
+            view->node_array = (prc_api_node_array *)prc_calloc(ctx, num_na_entries,
+                sizeof(prc_api_node_array));
             if (view->node_array == NULL)
             {
                 prc_error(ctx, PRC_ERROR_MEMORY, "Did not allocate node array\n");
@@ -2692,7 +2691,7 @@ pdf_parse_view_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint32_t obj_num,
    the file when what followed was not an object reference. */
 static int
 pdf_get_view_array_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr,
-    const uint8_t *dict_end, uint32_t *num_views, prc_pdf_view_array **views)
+    const uint8_t *dict_end, uint32_t *num_views, prc_api_view **views)
 {
     int code;
     uint32_t object_ref_num = 0;
@@ -2702,7 +2701,7 @@ pdf_get_view_array_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr,
     uint32_t *dict_obj_num = NULL;
     uint32_t *dict_gen_num = NULL;
     uint8_t *ptr_temp;
-    prc_pdf_view_array *cam_views = NULL;
+    prc_api_view *cam_views = NULL;
     uint32_t k;
     uint8_t found_object = 0;
     uint32_t size_out;
@@ -2832,8 +2831,8 @@ pdf_get_view_array_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr,
         {
             uint32_t valid_count = 0;
 
-            cam_views = (prc_pdf_view_array *)prc_calloc(ctx, *num_views,
-                                                    sizeof(prc_pdf_view_array));
+            cam_views = (prc_api_view *)prc_calloc(ctx, *num_views,
+                                                    sizeof(prc_api_view));
             if (cam_views == NULL)
             {
                 prc_error(ctx, PRC_ERROR_MEMORY, "Did not allocate views\n");
@@ -2982,7 +2981,7 @@ pdf_try_extract_from_embedded_pdfs(prc_context *ctx, uint8_t *pdf_buff_in,
     prc_pdf_uncompressed_object_stream_list *stream_list,
     uint8_t streams_encrypted, prc_pdf_decrypt_params *decrypt_params,
     uint8_t **buff_out,
-    uint32_t *size_out, prc_pdf_view_array **views, uint32_t *number_views,
+    uint32_t *size_out, prc_api_view **views, uint32_t *number_views,
     uint32_t recursive_depth)
 {
     uint32_t j;
@@ -4373,7 +4372,7 @@ pdf_get_file_id(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_in,
    with free objects properly */
 int
 pdf_extract_prc_internal(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_in,
-                uint8_t **buff_out, uint32_t *size_out, prc_pdf_view_array **views,
+                uint8_t **buff_out, uint32_t *size_out, prc_api_view **views,
                 uint32_t *number_views, uint32_t recursive_depth)
 {
     /* Get us to the trailer in the PDF file */
@@ -4388,7 +4387,7 @@ pdf_extract_prc_internal(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_i
     uint8_t xref_predictor_present = 0;
     uint8_t *file_end = pdf_buff_in + size_in;
     uint8_t *xref_start = NULL;
-    prc_pdf_view_array *cam_views = NULL;
+    prc_api_view *cam_views = NULL;
     prc_pdf_head_xref head_xref = { 0 };
     uint32_t num_content_streams = 0;
     prc_pdf_uncompressed_object_stream_list stream_list = { 0 };
@@ -4771,7 +4770,7 @@ pdf_extract_prc_internal(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_i
         {
             /* One view for now, until I get a PDF 2.0 file that has multiple
                views */
-            cam_views = (prc_pdf_view_array *)prc_calloc(ctx, 1, sizeof(prc_pdf_view_array));
+            cam_views = (prc_api_view *)prc_calloc(ctx, 1, sizeof(prc_api_view));
             if (cam_views == NULL)
             {
                 prc_error(ctx, PRC_ERROR_MEMORY, "Did not allocate views\n");
@@ -4847,7 +4846,7 @@ fail:
 
 int
 pdf_extract_prc(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_in,
-                uint8_t **buff_out, uint32_t *size_out, prc_pdf_view_array **views,
+                uint8_t **buff_out, uint32_t *size_out, prc_api_view **views,
                 uint32_t *number_views)
 {
     return pdf_extract_prc_internal(ctx, pdf_buff_in, size_in, buff_out,

@@ -357,6 +357,33 @@ You will need to install Android studio and add the Cmake and NDK SDK options.
 3. Press `Ctrl + Shift + P`, select **`CMake: Select Configure Preset`**, and choose your local preset.
 4. Run **`CMake: Configure`**, then hit **`F7`** to build the mobile binaries.
 
+### Windows Native Testing (GLES 3.0 Emulation)
+
+You don't need an Android/iOS toolchain just to iterate on `mobile_viewer`'s rendering code -- a
+`windows-gles-testing` preset in `CMakePresets.json` compiles it into an ordinary native Windows
+executable (desktop demos/tests disabled) running against an OpenGL ES 3.0 emulation context, so you
+can build and debug it directly in Visual Studio/VS Code like any other desktop target.
+
+Command line:
+
+```powershell
+C
+cmake --build out/build/windows-gles --target mobile_viewer --config Debug
+```
+
+Or without the preset, invoking CMake directly from the repo root (never configure from inside
+`mobile_viewer/` itself -- it isn't a standalone project and relies on being pulled in via
+`add_subdirectory` from the root `CMakeLists.txt`):
+
+```powershell
+cmake -S . -B build-mobile -DNANOPRC_BUILD_MOBILE_VIEWER=ON -DNANOPRC_BUILD_DEMOS=OFF -DNANOPRC_BUILD_TESTS=OFF
+cmake --build build-mobile --target mobile_viewer
+```
+
+In VS Code: `Ctrl + Shift + P` -> **`CMake: Select Configure Preset`** -> **`Windows Desktop (GLES 3.0 Emulation)`** -> **`CMake: Configure`** -> **`F7`**.
+
+For the Web/WASM build (Emscripten), see [mobile_viewer/README.md](mobile_viewer/README.md) instead --
+it's driven by `scripts/build_wasm.ps1` rather than a CMake preset.
 
 ### macOS Configuration (For iOS Devices & Mac-based Android Builds)
 

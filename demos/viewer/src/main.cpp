@@ -95,6 +95,7 @@ static bool _revealSelected = false;
 
 static void run(Config &config, SDL_Window *window, const char *file, bool headless = false, const char *output_file = NULL, bool memoryLeakCheck = false, bool exactGeomOnly = false);
 static void debugMenu(float time, float deltaTime);
+static void applyAtmosphereToScene();
 
 struct PickResult
 {
@@ -889,6 +890,7 @@ static void run(Config &config, SDL_Window *window, const char *file, bool headl
     _atmosphere.skyColorHorizon = clamp(Vector3(config.getIntVector3("Atmosphere.horizon_color", IntVector3(56))) / 255.0f, 0.0f, 1.0f);
     _atmosphere.skyColorZenith = clamp(Vector3(config.getIntVector3("Atmosphere.zenith_color", IntVector3(26))) / 255.0f, 0.0f, 1.0f);
     _atmosphere.sunTightness = config.getFloat("Atmosphere.sun_tightness", 500.0f);
+    _scene.overrideEmbeddedBackground() = config.getBool("Atmosphere.override_embedded_background", false);
 
     _scene.fullbright() = config.getBool("Lighting.fullbright", false);
     _scene.setShowExtraWireOverlays(config.getBool("Display.extra_wire_overlays", false));
@@ -1347,6 +1349,10 @@ static void run(Config &config, SDL_Window *window, const char *file, bool headl
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
 
+        /* Resolve this frame's sun/sky colors (manual vs. a view's embedded background) before
+           rendering, so the skybox dome and the meshes' ambient tint agree within the frame. */
+        applyAtmosphereToScene();
+
         _scene.render(&_camera);
 
         glViewport(0, 0, _scene.width(), _scene.height());
@@ -1370,6 +1376,7 @@ static void run(Config &config, SDL_Window *window, const char *file, bool headl
     config.setIntVector3("Atmosphere.horizon_color", IntVector3(_atmosphere.skyColorHorizon * 255.0f));
     config.setFloat("Atmosphere.sun_tightness", _atmosphere.sunTightness);
     config.setIntVector3("Atmosphere.zenith_color", IntVector3(_atmosphere.skyColorZenith * 255.0f));
+    config.setBool("Atmosphere.override_embedded_background", _scene.overrideEmbeddedBackground());
 
     config.setFloat("Camera.far", _camera.far());
     config.setFloat("Camera.fov", _camera.fov());
@@ -1665,6 +1672,31 @@ static void DrawTree(Product &prod)
     ImGui::PopID();
 }
 
+/* Pushes _atmosphere's sun/sky settings into the scene's DirLight/Skybox. Called once per
+   frame before Scene::render() (not after, in debugMenu, as it used to be) so that whichever
+   color wins -- manual here, or a view's embedded background inside Scene::renderModels() --
+   is resolved before the skybox dome and mesh ambient tint are drawn, instead of the dome
+   showing last frame's color while meshes already show this frame's. */
+static void applyAtmosphereToScene()
+{
+    DirLight &sun = *_scene.dirLight();
+    Skybox *sky = _scene.skybox();
+
+    Quaternion q1 = mutil::rotateaxis(Vector3(0.0f, 1.0f, 0.0f), mutil::radians(_atmosphere.sunAzimuth));
+    Quaternion q2 = mutil::rotateaxis(Vector3(1.0f, 0.0f, 0.0f), mutil::radians(_atmosphere.sunAltitude));
+    Quaternion q = q1 * q2;
+
+    sun.direction = mutil::rotatevector(q, Vector3(0.0f, 0.0f, 1.0f));
+    sun.color = _atmosphere.sunColor;
+    sun.intensity = _atmosphere.sunIntensity;
+
+    /* Scene::renderModels() overwrites these with a view's embedded background color instead,
+       unless overrideEmbeddedBackground() is set -- see scene.cpp. */
+    sky->setHorizonColor(_atmosphere.skyColorHorizon);
+    sky->setZenithColor(_atmosphere.skyColorZenith);
+    sky->setSunTightness(_atmosphere.sunTightness);
+}
+
 static void debugMenu(float time, float deltaTime)
 {
     /* Debug menu */
@@ -1752,9 +1784,34 @@ static void debugMenu(float time, float deltaTime)
 
         if (ImGui::BeginTabItem("Atmosphere"))
         {
+            bool hasEmbeddedBackground = _scene.embeddedBackgroundAvailable(&_camera);
+
             ImGui::SeparatorText("Colors");
-            ImGui::ColorEdit3("Horizon Color", _atmosphere.skyColorHorizon.vec);
-            ImGui::ColorEdit3("Zenith Color", _atmosphere.skyColorZenith.vec);
+
+            ImGui::BeginDisabled(!hasEmbeddedBackground);
+            ImGui::Checkbox("Override Embedded Background", &_scene.overrideEmbeddedBackground());
+            ImGui::EndDisabled();
+
+            if (hasEmbeddedBackground && !_scene.overrideEmbeddedBackground())
+            {
+                /* The current view embeds its own background color and the override is off, so
+                   show (read-only) the color actually being rendered rather than the unrelated,
+                   stale manual slider values -- editing them here would silently do nothing. */
+                Vector3 horizon = _scene.skybox()->horizonColor();
+                Vector3 zenith = _scene.skybox()->zenithColor();
+                ImGui::BeginDisabled();
+                ImGui::ColorEdit3("Horizon Color", horizon.vec);
+                ImGui::ColorEdit3("Zenith Color", zenith.vec);
+                ImGui::EndDisabled();
+                ImGui::TextDisabled("(From the file's embedded background; check the box above to override)");
+            }
+            else
+            {
+                ImGui::ColorEdit3("Horizon Color", _atmosphere.skyColorHorizon.vec);
+                ImGui::ColorEdit3("Zenith Color", _atmosphere.skyColorZenith.vec);
+                if (!hasEmbeddedBackground)
+                    ImGui::TextDisabled("(This file has no embedded background color)");
+            }
 
             ImGui::SeparatorText("Diffusion");
             ImGui::SliderFloat("Sun Tightness", &_atmosphere.sunTightness, 0.0f, 1000.0f);

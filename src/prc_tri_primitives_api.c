@@ -2568,8 +2568,11 @@ prc_api_helper_get_style_index_from_leaf(prc_context *ctx, prc_data *data,
 
                         /* A reference's local coordinate system is not
                            applied, but its style is: failing here lost the
-                           whole tessellation for want of a placement */
-                        break;
+                           whole tessellation for want of a placement.
+                           The loop goes on: when two references on a node name the leaf,
+                           the last one is the one that applies (Adobe Acrobat,
+                           Datalogics' refdup files, 10 December 2026), so each match
+                           replaces the one before it. */
                     }
                 }
                 else

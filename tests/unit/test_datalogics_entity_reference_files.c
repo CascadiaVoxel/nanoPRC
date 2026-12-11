@@ -176,10 +176,65 @@ expect(const char *file, const char *item, float r, float g, float b)
     PRC_ASSERT_NEAR(c[2], b, 0.01);
 }
 
+/* Green in the refdup files: the green component leads */
+static void
+expect_green(const char *file)
+{
+    float c[3];
+
+    face_colour(file, "subject", c);
+    PRC_ASSERT(c[1] > c[0] + 0.3f && c[1] > c[2] + 0.2f);
+}
+
+/* Whether the item is drawn: the model tree's resolved visibility */
+static int
+item_visible(const char *file, const char *item_name)
+{
+    prc_context *ctx = prc_api_new_context(NULL);
+    prc_api_data data;
+    prc_api_product *tree = NULL;
+    uint32_t np = 0, npr = 0, nm = 0;
+    const prc_api_part *item;
+
+    PRC_ASSERT_NOT_NULL(ctx);
+    data = prc_api_open_contents(ctx, file);
+    PRC_ASSERT_NOT_NULL(data);
+    PRC_ASSERT(prc_api_prep_model_tree(ctx, data, &np, &npr, &nm) >= 0);
+    PRC_ASSERT(prc_api_create_model_tree(ctx, data, &tree, np, npr, nm) >= 0);
+    item = find_item(tree, item_name);
+    PRC_ASSERT_NOT_NULL(item);
+    return item->visible ? 1 : 0;
+}
+
+/* refdup-lcs: A translates (+40, 0, 0), B translates (0, +40, 0); the last (B) applies, not composed */
+static void
+check_lcs(const char *file)
+{
+    prc_context *ctx = prc_api_new_context(NULL);
+    prc_api_data data;
+    prc_api_product *tree = NULL;
+    uint32_t np = 0, npr = 0, nm = 0;
+    const prc_api_part *item;
+    double o3[3] = { 0.0, 0.0, 0.0 }, o[3];
+
+    PRC_ASSERT_NOT_NULL(ctx);
+    data = prc_api_open_contents(ctx, file);
+    PRC_ASSERT_NOT_NULL(data);
+    PRC_ASSERT(prc_api_prep_model_tree(ctx, data, &np, &npr, &nm) >= 0);
+    PRC_ASSERT(prc_api_create_model_tree(ctx, data, &tree, np, npr, nm) >= 0);
+    item = find_item(tree, "subject");
+    PRC_ASSERT_NOT_NULL(item);
+    placed(ctx, data, item, o3, o);
+    PRC_ASSERT_NEAR(o[0], 0.0, 1e-9);
+    PRC_ASSERT_NEAR(o[1], 40.0, 1e-9);
+    PRC_ASSERT_NEAR(o[2], 0.0, 1e-9);
+    prc_api_release_context(ctx);
+}
+
 int
 main(void)
 {
-    PRC_TEST_BEGIN("Datalogics entity reference files: csxfs, refstyle4");
+    PRC_TEST_BEGIN("Datalogics entity reference files: csxfs, refstyle4, refdup");
 
     printf("  csxfs-control: A\n");
     check_csxfs(DL "csxfs-control.prc", 0);
@@ -197,6 +252,29 @@ main(void)
     expect(DL "refstyle4-face-noflag.prc", "slab", 0.62f, 0.64f, 0.66f);
     expect(DL "refstyle4-face-childherit.prc", "slab", 0.62f, 0.64f, 0.66f);
     expect(DL "refstyle4-face-parentherit.prc", "slab", 0.62f, 0.64f, 0.66f);
+
+    /* refdup: two entity references that name the same item. Acrobat applies the LAST one (10 December
+       2026): in colour, in Removed (both orders) and in coordinate system, not composed, and a colour
+       flag on the earlier one does not outrank the order. When an occurrence and its prototype each
+       hold one, the occurrence's applies. Green is any colour whose green component leads. */
+    printf("  refdup-colour: the last reference, green\n");
+    expect_green(DL "refdup-colour.prc");
+    printf("  refdup-colour-flag: green\n");
+    expect_green(DL "refdup-colour-flag.prc");
+    printf("  refdup-flag-first: green, the flag on the first does not outrank the order\n");
+    expect_green(DL "refdup-flag-first.prc");
+    printf("  refdup-remove: the last reference has Removed, the cube is hidden\n");
+    PRC_ASSERT_EQ(item_visible(DL "refdup-remove.prc", "subject"), 0);
+    printf("  refdup-remove-rev: the last reference has no Removed, the cube is drawn\n");
+    PRC_ASSERT_EQ(item_visible(DL "refdup-remove-rev.prc", "subject"), 1);
+    printf("  refdup-lcs: system B, the last: pad 3\n");
+    check_lcs(DL "refdup-lcs.prc");
+    printf("  refdup-proto-occonly: blue\n");
+    expect(DL "refdup-proto-occonly.prc", "subject", 0.10f, 0.25f, 0.85f);
+    printf("  refdup-proto-protoonly: green\n");
+    expect_green(DL "refdup-proto-protoonly.prc");
+    printf("  refdup-proto: the occurrence's reference beats its prototype's, blue\n");
+    expect(DL "refdup-proto.prc", "subject", 0.10f, 0.25f, 0.85f);
 
     PRC_TEST_END;
 }

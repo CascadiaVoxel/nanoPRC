@@ -2053,6 +2053,19 @@ prc_api_helper_count_items(prc_context *ctx, prc_api_data data, uint32_t num_fil
             /* Include this part */
             *num_parts += 1;
 
+            /* Markup held by the part definition, which carries the same markup
+               data as an occurrence: it gets a 3D PMI node under the occurrence,
+               as the occurrence's own does. Counted whether or not the occurrence
+               has its own, so that the reserve is never short; the pass that
+               builds the tree takes the occurrence's own markup first and the
+               part's where it has none. In the Datalogics mkpstipple files
+               (10 December 2026) all the markup is on the part definition. */
+            if (part->markups.number_of_markups > 0)
+            {
+                *num_products += 1;
+                *num_markups += part->markups.number_of_markups;
+            }
+
             /* Do any inheritence */
             prc_api_helper_set_inheritance_data(ctx, &work_product->style_inheritance,
                 &work_product->base.graphics_content, &part->style_inheritance, file_index);
@@ -2894,7 +2907,7 @@ prc_api_helper_copy_product_details(prc_context *ctx, prc_api_data data,
 
 static int
 prc_api_helper_add_markups(prc_context *ctx, prc_api_data data, uint32_t num_files,
-    uint32_t curr_file_index, prc_asm_product_occurrence *product,
+    uint32_t curr_file_index, const prc_markup_data *markups,
     prc_api_child_reserve *reserve, prc_api_product *product_tree)
 {
     int code;
@@ -2902,7 +2915,7 @@ prc_api_helper_add_markups(prc_context *ctx, prc_api_data data, uint32_t num_fil
     char name_3d_pmi[] = "3D PMI";
     char name_markup[] = "Unnamed Markup";
     char *name;
-    uint32_t num_markups = product->markups.number_of_markups;
+    uint32_t num_markups = markups->number_of_markups;
     /* Grab the end */
     prc_api_product *pmi_3d_node = &product_tree->children[product_tree->num_children - 1];
 
@@ -2933,13 +2946,13 @@ prc_api_helper_add_markups(prc_context *ctx, prc_api_data data, uint32_t num_fil
     {
         prc_api_markup *markup = &pmi_3d_node->markup[k];
 
-        if (product->markups.markups[k].base.base.name.name.string == NULL)
+        if (markups->markups[k].base.base.name.name.string == NULL)
         {
             name = name_markup;
         }
         else
         {
-            name = (char*) product->markups.markups[k].base.base.name.name.string;
+            name = (char*) markups->markups[k].base.base.name.name.string;
         }
 
         markup->name = (char*)prc_calloc(ctx, strlen((const char*) name) + 1,
@@ -2952,16 +2965,16 @@ prc_api_helper_add_markups(prc_context *ctx, prc_api_data data, uint32_t num_fil
         memcpy(markup->name, name, strlen(name));
 
         markup->biased_style_index =
-            product->markups.markups[k].base.graphics_content.biased_index_of_line_style;
+            markups->markups[k].base.graphics_content.biased_index_of_line_style;
         markup->biased_tess_index =
-            product->markups.markups[k].biased_index_tessellation;
+            markups->markups[k].biased_index_tessellation;
         markup->tess = NULL;
         markup->file_index = curr_file_index;
         markup->behavior_bit_field1 =
-            product->markups.markups[k].base.graphics_content.behavior_bit_field1;
+            markups->markups[k].base.graphics_content.behavior_bit_field1;
         markup->behavior_bit_field2 =
-            product->markups.markups[k].base.graphics_content.behavior_bit_field2;
-        markup->behavior_is_set = product->markups.markups[k].base.graphics_content.is_set;
+            markups->markups[k].base.graphics_content.behavior_bit_field2;
+        markup->behavior_is_set = markups->markups[k].base.graphics_content.is_set;
         markup->visible = 1; /* prc_api_create_model_tree works the rest out */
     }
     return 0;
@@ -3253,6 +3266,8 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
             uint32_t biased_file_index;
             uint32_t file_index = work_curr_file_index;
             uint32_t part_file_index;
+            const prc_markup_data *pmi_markups;
+            uint32_t pmi_file_index;
             uint32_t biased_part_index;
             prc_asm_product_occurrence *prototype_product;
             prc_api_transform new_transform;
@@ -3476,6 +3491,12 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
                     biased_part_index = with_part->references_product_occurrence.biased_index_part;
             }
 
+            /* The markup that gets the 3D PMI node: the occurrence's own or, where
+               it has none, the part definition's (the tessellations of a part's
+               markup are in the part's file structure) */
+            pmi_markups = &work_product->markups;
+            pmi_file_index = work_curr_file_index;
+
             if (biased_part_index != 0)
             {
                 if (!prc_api_helper_tree_index_ok(data_in, part_file_index, biased_part_index, 1))
@@ -3485,6 +3506,11 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
                     goto cleanup;
                 }
                 part = &data_in->file_struct[part_file_index].tree->parts[biased_part_index - 1];
+                if (pmi_markups->number_of_markups == 0 && part->markups.number_of_markups > 0)
+                {
+                    pmi_markups = &part->markups;
+                    pmi_file_index = part_file_index;
+                }
                 work_product_tree->part = &reserve->parts[reserve->part_index];
 
                 /* We may want to avoid adding this part if its name is null.
@@ -3534,7 +3560,7 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
             {
                 /* Grab number_of_child_product_occurrences from the reserve. Also,
                    update the children count if we have any markups */
-                uint8_t has_markups = work_product->markups.number_of_markups > 0 ? 1 : 0;
+                uint8_t has_markups = pmi_markups->number_of_markups > 0 ? 1 : 0;
                 work_product_tree->num_children = number_of_child_product_occurrences + has_markups;
                 work_product_tree->children = &reserve->products[reserve->product_index];
                 reserve->product_index += number_of_child_product_occurrences + has_markups;
@@ -3573,7 +3599,7 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
             }
 
             /* Add the markups */
-            if (work_product->markups.number_of_markups > 0)
+            if (pmi_markups->number_of_markups > 0)
             {
                 if (number_of_child_product_occurrences == 0)
                 {
@@ -3587,8 +3613,8 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
 
                 /* Add the base 3D PMI product and then the markups. We already grabbed
                    an extra node for the 3D PMI entry. It goes as the end */
-                code = prc_api_helper_add_markups(ctx, data, num_files, work_curr_file_index,
-                    work_product, reserve, work_product_tree);
+                code = prc_api_helper_add_markups(ctx, data, num_files, pmi_file_index,
+                    pmi_markups, reserve, work_product_tree);
                 if (code < 0)
                 {
                     prc_error(ctx, code, "Failed in prc_api_helper_add_markups\n");

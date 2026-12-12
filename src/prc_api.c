@@ -2748,7 +2748,9 @@ prc_api_helper_apply_entity_references(prc_context *ctx, prc_api_data data,
        them that place an item all name an identity matrix. */
     if (product->entity_ref_count > 0 && product->entity_reference != NULL)
     {
-        for (k = 0; k < product->entity_ref_count; k++)
+        /* From the last reference to the first: when two name the same item, the
+           last one applies (see below). */
+        for (k = product->entity_ref_count; k-- > 0; )
         {
             prc_misc_entity_reference *eref = &product->entity_reference[k];
 
@@ -2787,10 +2789,14 @@ prc_api_helper_apply_entity_references(prc_context *ctx, prc_api_data data,
                         /* We have a match. Update the style information */
                         prc_representation_item_content *ri_item = (prc_representation_item_content*) ref_base->parent;
 
-                        /* When two references name the same item, the first one met is the one
-                           that applies, and the later ones are ignored (the standard does not
-                           say; Datalogics' reader does this, 9 December 2026). The occurrence's
-                           own references come before those of its prototypes. */
+                        /* When two references on one occurrence name the same item, the last
+                           one applies, and the earlier ones are ignored: its colour, its
+                           Removed bit and its coordinate system, not composed, and a colour
+                           flag on an earlier one does not outrank the order (the standard does
+                           not say; Datalogics' reader does this, 10 December 2026). This loop
+                           takes the last first, and the break below keeps the rest out. The
+                           occurrence's own references come before those of its prototypes, so
+                           an occurrence's reference beats its prototype's. */
                         if (ri_item->base.graphics_content.has_entity_ref)
                             break;
 

@@ -109,6 +109,9 @@ public:
         if (material.diffuseTexture)
             _shader.setTexture2d(uMaterial_diffuseMap, *material.diffuseTexture, 0);
 
+        _shader.setBool(uMaterial_borderU, material.diffuseTexture && material.diffuseTexture->borderU());
+        _shader.setBool(uMaterial_borderV, material.diffuseTexture && material.diffuseTexture->borderV());
+
         _shader.setBool(uMaterial_hasSpecularMap, material.specularTexture);
         if (material.specularTexture)
             _shader.setTexture2d(uMaterial_specularMap, *material.specularTexture, 1);
@@ -170,6 +173,8 @@ private:
     int uMaterial_tint;
     int uMaterial_diffuseMap;
     int uMaterial_hasDiffuseMap;
+    int uMaterial_borderU;
+    int uMaterial_borderV;
     int uMaterial_specularMap;
     int uMaterial_hasSpecularMap;
 

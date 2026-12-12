@@ -495,10 +495,8 @@ static bool placeByLocalCoordinateSystem(prc_context *ctx, prc_api_data data, co
     prc_api_transform own;
     Matrix4 m;
 
-    if (item->biased_local_coordinate_index == 0 ||
-        prc_api_get_local_coordinate_system(ctx, data, item->tess_file_index,
-            item->biased_local_coordinate_index, &own) != 0 ||
-        own.is_identity)
+    /* the entity reference's system, then the item's own */
+    if (prc_api_get_item_placement(ctx, data, item, &own) != 0 || own.is_identity)
         return false;
     m = toMatrix4(own);
     app_node->setModel(m);
@@ -647,7 +645,7 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
        locations from the root: the matrix is what the drawing composes down the tree (Product::update),
        and what the bounds must use, or everything below a placed sub-assembly is bounded where it is not
        drawn and the view centres on the wrong point. */
-    const uint8_t world_identity = parentIdentity && location.is_identity;
+    const uint8_t world_identity = (parentIdentity == 1) && (location.is_identity == 1);
     const Matrix4 world_matrix = world_identity ? Matrix4(1.0f) : parentMatrix * matrix;
 
     if (api_product->attributes.num_base_attributes > 0)
@@ -1170,6 +1168,11 @@ bool Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
     uint32_t product_index = 0;
     uint8_t font_atlas_created = 0;
 
+    /* This is used to emit the vertices for the text drawing which are determined
+       during the tree conversion. */
+    _textRenderer = new Graphics2D();
+    _textRenderer->load();
+
     if (!convertTree(ctx, data, model_tree, &_products[0], _products,
         &product_index, &min_bound, &max_bound, &font_atlas_created))
     {
@@ -1254,7 +1257,7 @@ bool Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
         double camera_z_orbit = distance;
         char default_name[] = "viewer default";
 
-        camera->addView(default_matrix, camera_z_orbit, static_cast<int>(num_views), default_name);
+        camera->addView(default_matrix, camera_z_orbit, static_cast<int>(num_views), default_name, NULL);
     };
 
     if (num_views > 0)
@@ -1275,7 +1278,7 @@ bool Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
             /* A view with no external name is given an empty one: addView copies the name with strlen */
             static char no_name[] = "";
             camera->addView(view.camera_to_world_matrix, view.center_orbit_z, i,
-                view.external_name != nullptr ? view.external_name : no_name);
+                view.external_name != nullptr ? view.external_name : no_name, &view);
         }
 
         addDefaultView();

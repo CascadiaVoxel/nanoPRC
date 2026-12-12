@@ -2,6 +2,24 @@
 #include <cstdio>
 #include <vector>
 
+/* The OpenGL wrapping for a stored texture wrapping mode. Clamp to border (2) is clamped to the edge and
+   finished in the fragment shader, which does not depend on the GL border colour. */
+static GLint
+wrapModeToGl(uint32_t mode)
+{
+    switch (mode)
+    {
+    case 2:
+    case 3:
+    case 4:
+        return GL_CLAMP_TO_EDGE;
+    case 5:
+        return GL_MIRRORED_REPEAT;
+    default:
+        return GL_REPEAT; /* 0 unknown, 1 repeat, and anything else */
+    }
+}
+
 void Texture::retain()
 {
     _refs++;
@@ -125,8 +143,13 @@ void Texture::load(const prc_api_texture &texture, bool isFontAtlas)
     }
     else
     {
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        /* The wrapping modes the file states (Table "Texture wrapping mode"): 0 unknown, 1 repeat,
+           2 clamp to border, 3 clamp, 4 clamp to edge, 5 mirrored repeat. Unknown repeats. A clamp to border
+           is clamped here, and the fragment shader shows the surface colour outside 0..1 (see borderU). */
+        _wrapU = texture.wrap_u;
+        _wrapV = texture.wrap_v;
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapModeToGl(_wrapU));
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapModeToGl(_wrapV));
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glGenerateMipmap(GL_TEXTURE_2D);

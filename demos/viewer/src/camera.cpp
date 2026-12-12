@@ -16,6 +16,7 @@
 
 #include <cmath>
 #include <string.h>
+#include <utility>
 #include "camera.h"
 
 static Quaternion matrixToQuaternion(const Matrix4 &m)
@@ -139,6 +140,32 @@ Matrix4 Camera::getCurrentViewCameraMatrix(void)
     }
     return _views[_currentViewIndex].cam_pos;
 }
+
+void Camera::clearViews()
+{
+    if (_views != nullptr)
+    {
+        for (uint32_t i = 0; i < _numViews; i++)
+        {
+            delete[] _views[i].name;
+            delete[] _views[i].view_details.external_name;
+            delete[] _views[i].view_details.cross_sections;
+
+            if (_views[i].view_details.node_array != nullptr)
+            {
+                for (uint32_t j = 0; j < _views[i].view_details.node_array_size; j++)
+                {
+                    delete[] _views[i].view_details.node_array[j].name;
+                }
+                delete[] _views[i].view_details.node_array;
+            }
+        }
+        delete[] _views;
+        _views = nullptr;
+    }
+    _numViews = 0;
+}
+
 
 void Camera::addView(double *in_matrix, double z_center, int index, char *name, prc_api_view *view_details)
 {
@@ -290,6 +317,17 @@ void Camera::upDateView(Product &product)
     float r1 = (v1.position - v1.orbitCenter).length();
     float radius = r0 * (1.0f - smoothT) + r1 * smoothT;
 
+    float targetOrthoSize = r1 * std::tan(mutil::radians(_fov) * 0.5f);
+    if (_isOrthographic)
+    {
+        // Smoothly transition from current _orthoSize to the new view's framing
+        _orthoSize = _orthoSize * (1.0f - smoothT) + targetOrthoSize * smoothT;
+    }
+    else
+    {
+        _orthoSize = targetOrthoSize;
+    }
+
     Vector3 forward = mutil::rotatevector(_orientation, Vector3(0.0f, 0.0f, 1.0f));
     _position = pivot - forward * radius;
 
@@ -329,6 +367,7 @@ void Camera::upDateView(Product &product)
         _yaw = v1.yaw;
         _roll = v1.roll;
         _productModel = Matrix4(1.0f);
+        _orthoSize = targetOrthoSize;
         product.setModel(_productModel);
     }
 
@@ -349,13 +388,71 @@ void Camera::setView(int index)
     _currentViewIndex = index;
     _newViewIndex = index;
     _viewConvexStep = 0.0;
+
+    float distToPivot = (_position - _views[index].orbitCenter).length();
+    if (distToPivot > 0.001f)
+    {
+        _orthoSize = distToPivot * std::tan(mutil::radians(_fov) * 0.5f);
+    }
+
     update();
 }
 
-Camera::Camera() : _pitch(0.0f), _yaw(0.0f), _roll(0.0f), _numViews(0), _views(nullptr),
-                   _fov(45.0f), _near(0.1f), _far(400.0f), _aspect(16.0f / 9.0f),
-                   _isOrthographic(false), _orthoSize(10.0f)
+Camera::Camera(Camera &&other) noexcept
+    : _views(nullptr), _numViews(0)
+{
+    *this = std::move(other);
+}
+
+Camera &Camera::operator=(Camera &&other) noexcept
+{
+    if (this != &other)
+    {
+        clearViews();
+
+        _position = other._position;
+        _pitch = other._pitch;
+        _yaw = other._yaw;
+        _roll = other._roll;
+        _orientation = other._orientation;
+        _productModel = other._productModel;
+        _fov = other._fov;
+        _near = other._near;
+        _far = other._far;
+        _aspect = other._aspect;
+        _front = other._front;
+        _up = other._up;
+        _right = other._right;
+        _view = other._view;
+        _projection = other._projection;
+        _perspectiveProjection = other._perspectiveProjection;
+        _currentViewIndex = other._currentViewIndex;
+        _newViewIndex = other._newViewIndex;
+        _isOrthographic = other._isOrthographic;
+        _orthoSize = other._orthoSize;
+        _viewConvexStep = other._viewConvexStep;
+        _modelWorldCenter = other._modelWorldCenter;
+
+        _views = other._views;
+        _numViews = other._numViews;
+        other._views = nullptr;
+        other._numViews = 0;
+    }
+    return *this;
+}
+
+Camera::Camera() : _pitch(0.0f), _yaw(0.0f), _roll(0.0f),
+_fov(45.0f), _near(0.1f), _far(400.0f), _aspect(16.0f / 9.0f),
+_views(nullptr), _numViews(0),
+_currentViewIndex(0), _newViewIndex(0),
+_isOrthographic(false), _orthoSize(10.0f),
+_viewConvexStep(0.0), _modelWorldCenter(0.0f, 0.0f, 0.0f, 1.0f)
 {
     _orientation = Quaternion();
     update();
+}
+
+Camera::~Camera()
+{
+    clearViews();
 }

@@ -24,6 +24,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include <mutex>
 
 #include <prc_api.h>
 
@@ -81,6 +82,23 @@ static struct ActiveTouch {
     float y = 0.0f;
     bool active = false;
 } activeFingers[2];
+
+static std::mutex g_fileDialogMutex;
+static std::string g_pendingFileOpenPath;
+
+static void SDLCALL OnFileDialogSelected(void *userdata, const char *const *filelist, int filter)
+{
+    std::lock_guard<std::mutex> lock(g_fileDialogMutex);
+    if (!filelist)
+    {
+        g_loadErrorMessage = std::string("File dialog error: ") + SDL_GetError();
+        return;
+    }
+    if (*filelist)
+    {
+        g_pendingFileOpenPath = *filelist;
+    }
+}
 
 /* Drag and drop support for Web */
 #if defined(__EMSCRIPTEN__)
@@ -273,7 +291,7 @@ static void DrawTree(Product &prod)
     ImGui::PopID();
 }
 
-static bool drawDebugMenu(Scene &scene, Camera &camera, float deltaTime, int shadowRes, bool enableShadows)
+static bool drawDebugMenu(SDL_Window *window, Scene &scene, Camera &camera, float deltaTime, int shadowRes, bool enableShadows)
 {
     ImGui::Begin("Viewer Controls");
 
@@ -281,6 +299,16 @@ static bool drawDebugMenu(Scene &scene, Camera &camera, float deltaTime, int sha
     {
         if (ImGui::BeginTabItem("Main"))
         {
+            if (ImGui::Button("Open File..."))
+            {
+                static const SDL_DialogFileFilter filters[] = {
+                    { "3D PDF & PRC Files", "pdf;prc" },
+                    { "All Files", "*" }
+                };
+                SDL_ShowOpenFileDialog(OnFileDialogSelected, nullptr, window, filters, SDL_arraysize(filters), nullptr, false);
+            }
+            ImGui::Separator();
+
             ImGui::Text("Framerate: %.1f fps", deltaTime > 0.0f ? (1.0f / deltaTime) : 0.0f);
             ImGui::Text("Resolution: %dx%d", scene.width(), scene.height());
 
@@ -331,7 +359,6 @@ static bool drawDebugMenu(Scene &scene, Camera &camera, float deltaTime, int sha
 
         if (ImGui::BeginTabItem("Views"))
         {
-            static int selectedValue = 0;
             uint32_t numViews = camera.getNumViews();
             bool isTransitioning = (camera.getCurrentViewIndex() != camera.getNewViewIndex());
             bool isOrtho = camera.isOrthographic();
@@ -364,16 +391,12 @@ static bool drawDebugMenu(Scene &scene, Camera &camera, float deltaTime, int sha
                     const char *name = camera.getViewName(i);
                     if (name)
                     {
-                        if (ImGui::RadioButton(name, &selectedValue, i))
+                        int activeView = static_cast<int>(camera.getNewViewIndex());
+                        if (ImGui::RadioButton(name, &activeView, i))
                         {
                             if (!isTransitioning && i != camera.getCurrentViewIndex())
                             {
                                 camera.setNewViewIndex(i);
-                            }
-                            else
-                            {
-                                // Keep the radio button highlight on the active/target view
-                                selectedValue = static_cast<int>(camera.getNewViewIndex());
                             }
                         }
                     }
@@ -400,11 +423,79 @@ static bool drawDebugMenu(Scene &scene, Camera &camera, float deltaTime, int sha
     sun.direction = mutil::rotatevector(q1 * q2, Vector3(0.0f, 0.0f, 1.0f));
     sun.color = g_atmosphere.sunColor;
     sun.intensity = g_atmosphere.sunIntensity;
-    sky->setHorizonColor(g_atmosphere.skyColorHorizon);
-    sky->setZenithColor(g_atmosphere.skyColorZenith);
+
+    View *view = camera.getCurrentView();
+    prc_api_view *api_view = (view != nullptr) ? &view->view_details : nullptr;
+
+    if (api_view != nullptr && api_view->has_background_color)
+    {
+        Vector3 background_color = {
+            (float)api_view->background_color[0],
+            (float)api_view->background_color[1],
+            (float)api_view->background_color[2]
+        };
+        sky->setHorizonColor(background_color);
+        sky->setZenithColor(background_color);
+    }
+    else
+    {
+        sky->setHorizonColor(g_atmosphere.skyColorHorizon);
+        sky->setZenithColor(g_atmosphere.skyColorZenith);
+    }
+
     sky->setSunTightness(g_atmosphere.sunTightness);
     return mouseUsed;
 }
+
+static void LoadNewModelFile(
+    const char *filePath,
+    MobileEngineContext &engine,
+    SDL_Window *window,
+    int &w,
+    int &h,
+    int shadowResolution,
+    bool enableShadows,
+    int32_t &viewIndex)
+{
+    // 1. Unload previous model and reset camera/UI state
+    releaseTextures();
+    engine.viewerScene.unload();
+    engine.viewerCamera = Camera();
+    g_selectedProduct = nullptr;
+    viewIndex = -1;
+    g_loadErrorMessage.clear();
+
+    // 2. Load the new file
+    bool loaded = engine.viewerScene.load(filePath, &engine.viewerCamera, false, false);
+    if (!loaded)
+    {
+        g_loadErrorMessage = "Could not load file: no valid 3D PRC data found.";
+        return;
+    }
+
+    // 3. Re-apply camera, lighting, post-processing, and FBO dimensions
+    engine.viewerScene.setCameraInitialPosition(&engine.viewerCamera);
+    engine.viewerScene.recommendLightingDefaults(
+        &engine.viewerScene.ambientWeight(),
+        &engine.viewerScene.diffuseWeight(),
+        &g_atmosphere.sunIntensity);
+
+    *engine.viewerScene.dirLight() = kDirLight;
+    *engine.viewerScene.pointLight() = kPointLight;
+    engine.viewerScene.enableBloom() = false;
+    engine.viewerScene.enableToneMapping() = true;
+    engine.viewerScene.compositor()->gamma() = 2.2f;
+    engine.viewerScene.compositor()->exposure() = 1.0f;
+
+    SDL_GetWindowSizeInPixels(window, &w, &h);
+    engine.viewerCamera.setAspect((float)w / (float)h);
+    engine.viewerCamera.update();
+    if (!engine.viewerScene.resize(w, h, g_renderScale, shadowResolution, enableShadows))
+    {
+        g_loadErrorMessage = "Graphics framebuffer allocation failed.";
+    }
+}
+
 int main(int argc, char *argv[])
 {
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS))
@@ -531,57 +622,50 @@ int main(int argc, char *argv[])
     while (running)
     {
 
-        /* Allow new files to be dropped into the webpag */
+        /* Allow new files to be dropped into the webpage */
 #if defined(__EMSCRIPTEN__)
         if (!g_pendingWebDropPath.empty())
         {
             std::string droppedPath = g_pendingWebDropPath;
             g_pendingWebDropPath.clear();
 
-            printf("Loading dropped web file: %s\n", droppedPath.c_str());
+            LoadNewModelFile(
+                droppedPath.c_str(),
+                engine,
+                window,
+                w, h,
+                shadowResolution,
+                enableShadows,
+                viewIndex
+            );
 
-            // 1. Unload triangle.pdf (or previous model) and reset camera/UI
-            releaseTextures();
-            engine.viewerScene.unload();
-            engine.viewerCamera = Camera();
-            g_selectedProduct = nullptr;
-            viewIndex = -1;
-
-            // 2. Load the newly dropped file from MEMFS
-            bool loaded = engine.viewerScene.load(droppedPath.c_str(), &engine.viewerCamera, false, false);
-            if (!loaded)
-            {
-                g_loadErrorMessage = "Could not load file: no valid 3D PRC data found.";
-            }
-            else
-            {
-                engine.viewerScene.setCameraInitialPosition(&engine.viewerCamera);
-
-                // 3. Re-apply lighting, post-processing, and FBO dimensions
-                engine.viewerScene.recommendLightingDefaults(
-                    &engine.viewerScene.ambientWeight(),
-                    &engine.viewerScene.diffuseWeight(),
-                    &g_atmosphere.sunIntensity);
-
-                *engine.viewerScene.dirLight() = kDirLight;
-                *engine.viewerScene.pointLight() = kPointLight;
-                engine.viewerScene.enableBloom() = false;
-                engine.viewerScene.enableToneMapping() = true;
-                engine.viewerScene.compositor()->gamma() = 2.2f;
-                engine.viewerScene.compositor()->exposure() = 1.0f;
-
-                SDL_GetWindowSizeInPixels(window, &w, &h);
-                engine.viewerCamera.setAspect((float)w / (float)h);
-                engine.viewerCamera.update();
-                if (!engine.viewerScene.resize(w, h, g_renderScale, shadowResolution, enableShadows))
-                {
-                    g_loadErrorMessage = "Graphics framebuffer allocation failed.";
-                }
-            }
-            // 4. Clean up temporary MEMFS file
+            // Clean up temporary MEMFS file
             std::remove(droppedPath.c_str());
         }
 #endif
+        /* Load file selected from native file dialog */
+        std::string selectedPath;
+        {
+            std::lock_guard<std::mutex> lock(g_fileDialogMutex);
+            if (!g_pendingFileOpenPath.empty())
+            {
+                selectedPath = std::move(g_pendingFileOpenPath);
+                g_pendingFileOpenPath.clear();
+            }
+        }
+        if (!selectedPath.empty())
+        {
+            engine.activeResolvedPath = std::move(selectedPath);
+            LoadNewModelFile(
+                engine.activeResolvedPath.c_str(),
+                engine,
+                window,
+                w, h,
+                shadowResolution,
+                enableShadows,
+                viewIndex
+            );
+        }
 
         float lastTime = time;
         time = SDL_GetTicks() / 1000.0f;
@@ -604,6 +688,22 @@ int main(int argc, char *argv[])
             if (event.type == SDL_EVENT_QUIT)
             {
                 running = false;
+            }
+            else if (event.type == SDL_EVENT_DROP_FILE)
+            {
+                if (event.drop.data && event.drop.data[0] != '\0')
+                {
+                    engine.activeResolvedPath = event.drop.data;
+                    LoadNewModelFile(
+                        engine.activeResolvedPath.c_str(),
+                        engine,
+                        window,
+                        w, h,
+                        shadowResolution,
+                        enableShadows,
+                        viewIndex
+                    );
+                }
             }
             else if (event.type == SDL_EVENT_WINDOW_RESIZED)
             {
@@ -752,7 +852,7 @@ int main(int argc, char *argv[])
         // Render ImGui overlay on top
         glDisable(GL_DEPTH_TEST);
         glViewport(0, 0, w, h);
-        mouseOverUI = drawDebugMenu(engine.viewerScene, engine.viewerCamera, deltaTime, shadowResolution, enableShadows);
+        mouseOverUI = drawDebugMenu(window,engine.viewerScene, engine.viewerCamera, deltaTime, shadowResolution, enableShadows);
 
         if (!g_loadErrorMessage.empty())
         {

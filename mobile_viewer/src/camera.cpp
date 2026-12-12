@@ -140,7 +140,32 @@ Matrix4 Camera::getCurrentViewCameraMatrix(void)
     return _views[_currentViewIndex].cam_pos;
 }
 
-void Camera::addView(double *in_matrix, double z_center, int index, char *name)
+void Camera::clearViews()
+{
+    if (_views != nullptr)
+    {
+        for (uint32_t i = 0; i < _numViews; i++)
+        {
+            delete[] _views[i].name;
+            delete[] _views[i].view_details.external_name;
+            delete[] _views[i].view_details.cross_sections;
+
+            if (_views[i].view_details.node_array != nullptr)
+            {
+                for (uint32_t j = 0; j < _views[i].view_details.node_array_size; j++)
+                {
+                    delete[] _views[i].view_details.node_array[j].name;
+                }
+                delete[] _views[i].view_details.node_array;
+            }
+        }
+        delete[] _views;
+        _views = nullptr;
+    }
+    _numViews = 0;
+}
+
+void Camera::addView(double *in_matrix, double z_center, int index, char *name, prc_api_view *view_details)
 {
     if (index < 0 || index >= _numViews)
     {
@@ -207,6 +232,53 @@ void Camera::addView(double *in_matrix, double z_center, int index, char *name)
     if (index == 0)
     {
         _modelWorldCenter = world_pivot;
+    }
+
+    /* Get all the details that exist in the PDF view information */
+    if (view_details != NULL)
+    {
+        memcpy(&_views[index].view_details, view_details, sizeof(prc_api_view));
+
+        /* Anything that is a reference we need to make a copy of */
+        if (view_details->external_name != NULL)
+        {
+            _views[index].view_details.external_name = new char[strlen(view_details->external_name) + 1];
+            if (_views[index].view_details.external_name != NULL)
+            {
+                strcpy(_views[index].view_details.external_name, view_details->external_name);
+            }
+        }
+
+        if (view_details->num_cross_sections > 0 && view_details->cross_sections != NULL)
+        {
+            _views[index].view_details.cross_sections = new prc_api_cross_section[view_details->num_cross_sections];
+            if (_views[index].view_details.cross_sections != NULL)
+            {
+                memcpy(_views[index].view_details.cross_sections, view_details->cross_sections, sizeof(prc_api_cross_section) * view_details->num_cross_sections);
+            }
+        }
+
+        if (view_details->node_array_size > 0 && view_details->node_array != NULL)
+        {
+            _views[index].view_details.node_array = new prc_api_node_array[view_details->node_array_size];
+            if (_views[index].view_details.node_array != NULL)
+            {
+                memcpy(_views[index].view_details.node_array, view_details->node_array, sizeof(prc_api_node_array) * view_details->node_array_size);
+
+                /* These have names in them that also need to be copied */
+                for (uint32_t i = 0; i < view_details->node_array_size; i++)
+                {
+                    if (view_details->node_array[i].name != NULL)
+                    {
+                        _views[index].view_details.node_array[i].name = new char[strlen(view_details->node_array[i].name) + 1];
+                        if (_views[index].view_details.node_array[i].name != NULL)
+                        {
+                            strcpy(_views[index].view_details.node_array[i].name, view_details->node_array[i].name);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -334,4 +406,52 @@ _isOrthographic(false), _orthoSize(10.0f)
 {
     _orientation = Quaternion();
     update();
+}
+
+Camera::~Camera()
+{
+    clearViews();
+}
+
+Camera::Camera(Camera &&other) noexcept
+    : _views(nullptr), _numViews(0)
+{
+    *this = std::move(other);
+}
+
+Camera &Camera::operator=(Camera &&other) noexcept
+{
+    if (this != &other)
+    {
+        clearViews();
+
+        _position = other._position;
+        _pitch = other._pitch;
+        _yaw = other._yaw;
+        _roll = other._roll;
+        _orientation = other._orientation;
+        _productModel = other._productModel;
+        _fov = other._fov;
+        _near = other._near;
+        _far = other._far;
+        _aspect = other._aspect;
+        _front = other._front;
+        _up = other._up;
+        _right = other._right;
+        _view = other._view;
+        _projection = other._projection;
+        _perspectiveProjection = other._perspectiveProjection;
+        _currentViewIndex = other._currentViewIndex;
+        _newViewIndex = other._newViewIndex;
+        _isOrthographic = other._isOrthographic;
+        _orthoSize = other._orthoSize;
+        _viewConvexStep = other._viewConvexStep;
+        _modelWorldCenter = other._modelWorldCenter;
+
+        _views = other._views;
+        _numViews = other._numViews;
+        other._views = nullptr;
+        other._numViews = 0;
+    }
+    return *this;
 }

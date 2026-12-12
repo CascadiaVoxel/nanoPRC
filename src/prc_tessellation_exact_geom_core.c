@@ -1365,7 +1365,25 @@ prc_tessellate_planar_face_from_loops(prc_context *ctx, prc_data *data, uint32_t
     prc_exact_geom_tess_data *tess_data;
     prc_vec3 normal;
     uint32_t v, t;
+    uint32_t k;
+    uint32_t loops_with_area = 0;
     int code;
+
+    /* A loop closed with its first point repeated bounds an area only with at least three distinct points.
+       A face whose every loop has fewer is a sliver that has collapsed to a line: a loop of two coedges
+       that are the same segment, from A to B and from B back to A. It has nothing to draw. Left alone,
+       it makes the triangulation fail, and one such face failed the whole part. Mark it as a face with
+       nothing to draw, as a face whose loops bound no area is marked elsewhere */
+    for (k = 0; k < num_loops; k++)
+    {
+        if (loop_samples[k].num_samples > 3)
+            loops_with_area++;
+    }
+    if (loops_with_area == 0)
+    {
+        data->exact_geom_tess_part[geom_count].shells[shell_index].faces[face_index].type = PRC_EXACT_GEOM_UNKNOWN;
+        return 0;
+    }
 
     code = prc_triangulate_planar_regions(ctx, num_loops, loop_samples,
         &poly_verts, &poly_num_verts, &poly_triangles, &poly_num_triangles);
@@ -2156,6 +2174,7 @@ prc_triangulate_planar_regions(prc_context *ctx, uint32_t num_loops, prc_loop_sa
     uint32_t **triangles_out, uint32_t *num_triangles_out)
 {
     uint32_t num_outer = 0;
+    uint32_t num_real_outer = 0;
     uint32_t o, k, r;
     prc_vec2 **region_verts;
     uint32_t *region_nv;
@@ -2168,7 +2187,11 @@ prc_triangulate_planar_regions(prc_context *ctx, uint32_t num_loops, prc_loop_sa
     for (k = 0; k < num_loops; k++)
     {
         if (loop_samples[k].is_outer_loop)
+        {
             num_outer++;
+            if (loop_samples[k].num_samples > 3)
+                num_real_outer++;
+        }
     }
     if (num_outer <= 1)
         return prc_triangulate_planar_loops(ctx, num_loops, loop_samples,
@@ -2207,6 +2230,12 @@ prc_triangulate_planar_regions(prc_context *ctx, uint32_t num_loops, prc_loop_sa
             if (prc_planar_hole_owner(num_loops, loop_samples, k) == o)
                 subset[n++] = loop_samples[k];
         }
+        /* A region that is a loop of fewer than three distinct points alone (a sliver that has collapsed to a
+           line: two coedges that are the same segment, from A to B and from B back to A) has no area and
+           nothing to draw. Left in, it fails the triangulation and with it the face and the part. It is
+           left out when another region of the face has area; a face with none keeps the failure */
+        if (n == 1 && loop_samples[o].num_samples <= 3 && num_real_outer > 0)
+            continue;
         code = prc_triangulate_planar_loops(ctx, n, subset,
             &region_verts[r], &region_nv[r], &region_tris[r], &region_nt[r]);
         if (code >= 0)

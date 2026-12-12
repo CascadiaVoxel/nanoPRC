@@ -85,6 +85,9 @@ typedef struct {
     uint8_t is_compressed;
     prc_nano_brep_compressed_data *nano_compressed_brep_ref_data;
     prc_nano_brep_ref_data *nano_brep_ref_data;
+    /* The referencing table of the body parsed just before, in the same topological context. The next body
+       starts from a copy of it (see prc_topo_push_ref_data) and clears it */
+    const prc_nano_brep_ref_data *nano_brep_ref_seed;
 } prc_internal;
 
 #if PRC_DEBUG_MEMORY

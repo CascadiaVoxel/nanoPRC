@@ -1257,7 +1257,7 @@ bool Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
         double camera_z_orbit = distance;
         char default_name[] = "viewer default";
 
-        camera->addView(default_matrix, camera_z_orbit, static_cast<int>(num_views), default_name);
+        camera->addView(default_matrix, camera_z_orbit, static_cast<int>(num_views), default_name, NULL);
     };
 
     if (num_views > 0)
@@ -1278,7 +1278,7 @@ bool Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
             /* A view with no external name is given an empty one: addView copies the name with strlen */
             static char no_name[] = "";
             camera->addView(view.camera_to_world_matrix, view.center_orbit_z, i,
-                view.external_name != nullptr ? view.external_name : no_name);
+                view.external_name != nullptr ? view.external_name : no_name, &view);
         }
 
         addDefaultView();

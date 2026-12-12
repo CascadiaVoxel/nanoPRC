@@ -30,13 +30,13 @@ typedef struct View_s View;
 struct View_s
 {
     Matrix4 cam_pos;
-    double center_orbit_z;
-    char *name;
+    double center_orbit_z = 0.0;
+    char *name = nullptr;
     Vector3 position;
-    float pitch, yaw, roll;
+    float pitch = 0.0f, yaw = 0.0f, roll = 0.0f;
     Quaternion orientation;
     Vector3 orbitCenter;
-    prc_api_view view_details;
+    prc_api_view view_details = {}; // Zero-initializes all nested pointers
 };
 
 class Camera
@@ -70,9 +70,15 @@ public:
     constexpr void setNumViews(uint32_t numViews) { _numViews = numViews; }
     constexpr uint32_t &getNumViews() { return _numViews; }
     constexpr char* getViewName(int index) { return _views[index].name; }
-    constexpr View *getCurrentView() { return &_views[_currentViewIndex]; }
+    constexpr View *getCurrentView()
+    {
+        if (_views == nullptr || _currentViewIndex >= _numViews)
+            return nullptr;
+        return &_views[_currentViewIndex];
+    }
 
     void update();
+    void clearViews();
     void addView(double *in_matrix, double z_center, int index, char *name, prc_api_view *view_details);
     void setView(int index);
     double getCurrentViewCenterOrbitZ(void);
@@ -99,6 +105,12 @@ public:
     }
 
     Camera();
+    ~Camera();
+    Camera(Camera &&other) noexcept;
+    Camera &operator=(Camera &&other) noexcept;
+
+    Camera(const Camera &) = delete;
+    Camera &operator=(const Camera &) = delete;
 
 private:
     Vector3 _position;

@@ -359,7 +359,6 @@ static bool drawDebugMenu(SDL_Window *window, Scene &scene, Camera &camera, floa
 
         if (ImGui::BeginTabItem("Views"))
         {
-            static int selectedValue = 0;
             uint32_t numViews = camera.getNumViews();
             bool isTransitioning = (camera.getCurrentViewIndex() != camera.getNewViewIndex());
             bool isOrtho = camera.isOrthographic();
@@ -392,16 +391,12 @@ static bool drawDebugMenu(SDL_Window *window, Scene &scene, Camera &camera, floa
                     const char *name = camera.getViewName(i);
                     if (name)
                     {
-                        if (ImGui::RadioButton(name, &selectedValue, i))
+                        int activeView = static_cast<int>(camera.getNewViewIndex());
+                        if (ImGui::RadioButton(name, &activeView, i))
                         {
                             if (!isTransitioning && i != camera.getCurrentViewIndex())
                             {
                                 camera.setNewViewIndex(i);
-                            }
-                            else
-                            {
-                                // Keep the radio button highlight on the active/target view
-                                selectedValue = static_cast<int>(camera.getNewViewIndex());
                             }
                         }
                     }
@@ -428,8 +423,26 @@ static bool drawDebugMenu(SDL_Window *window, Scene &scene, Camera &camera, floa
     sun.direction = mutil::rotatevector(q1 * q2, Vector3(0.0f, 0.0f, 1.0f));
     sun.color = g_atmosphere.sunColor;
     sun.intensity = g_atmosphere.sunIntensity;
-    sky->setHorizonColor(g_atmosphere.skyColorHorizon);
-    sky->setZenithColor(g_atmosphere.skyColorZenith);
+
+    View *view = camera.getCurrentView();
+    prc_api_view *api_view = (view != nullptr) ? &view->view_details : nullptr;
+
+    if (api_view != nullptr && api_view->has_background_color)
+    {
+        Vector3 background_color = {
+            (float)api_view->background_color[0],
+            (float)api_view->background_color[1],
+            (float)api_view->background_color[2]
+        };
+        sky->setHorizonColor(background_color);
+        sky->setZenithColor(background_color);
+    }
+    else
+    {
+        sky->setHorizonColor(g_atmosphere.skyColorHorizon);
+        sky->setZenithColor(g_atmosphere.skyColorZenith);
+    }
+
     sky->setSunTightness(g_atmosphere.sunTightness);
     return mouseUsed;
 }

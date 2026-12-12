@@ -227,6 +227,11 @@ int prc_triangulate_planar_regions(prc_context *ctx, uint32_t num_loops, prc_loo
     prc_vec2 **verts_out, uint32_t *num_verts_out,
     uint32_t **triangles_out, uint32_t *num_triangles_out);
 
+/* Whether the loops of a planar face, in uv, cross themselves or each other (a segment crossing another
+   inside both; touching and shared ends do not count). A face with such an outline cannot be triangulated as
+   given. Gives 0 without testing when the loops hold more than 20000 samples in all */
+int prc_planar_loops_cross(uint32_t num_loops, const prc_loop_samples *loop_samples);
+
 typedef struct prc_coedge_samples_s
 {
     uint32_t num_samples;

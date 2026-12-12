@@ -1348,6 +1348,77 @@ prc_triangulate_planar_loops(prc_context *ctx, uint32_t num_loops, prc_loop_samp
     return 0;
 }
 
+/* The most loop samples prc_planar_loops_cross will test. It compares every segment with every other, so
+   its cost grows with the square of the count; above this it answers "no" without testing */
+#define PRC_PLANAR_CROSS_MAX_SAMPLES 20000
+
+static double
+prc_planar_cross3(prc_vec2 o, prc_vec2 a, prc_vec2 b)
+{
+    return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+}
+
+/* Whether two segments cross at a point inside both. Segments that only touch, share an end or lie along
+   each other do not count */
+static int
+prc_planar_segments_cross(prc_vec2 p1, prc_vec2 p2, prc_vec2 p3, prc_vec2 p4)
+{
+    double d1 = prc_planar_cross3(p3, p4, p1);
+    double d2 = prc_planar_cross3(p3, p4, p2);
+    double d3 = prc_planar_cross3(p1, p2, p3);
+    double d4 = prc_planar_cross3(p1, p2, p4);
+
+    return d1 * d2 < 0.0 && d3 * d4 < 0.0;
+}
+
+/* Whether the boundary of a planar face, as its loops in uv, crosses itself: a segment of one loop crosses
+   another segment of the same loop or of another loop. Such an outline bounds no region that can be
+   triangulated as given. Each loop is closed (its last sample repeats the first). Loops with no uv samples
+   are ignored; more than PRC_PLANAR_CROSS_MAX_SAMPLES samples in all are not tested and give 0 */
+int
+prc_planar_loops_cross(uint32_t num_loops, const prc_loop_samples *loop_samples)
+{
+    uint64_t total = 0;
+    uint32_t a, b, i, j;
+
+    for (a = 0; a < num_loops; a++)
+    {
+        if (loop_samples[a].uv_samples != NULL)
+            total += loop_samples[a].num_samples;
+    }
+    if (total > PRC_PLANAR_CROSS_MAX_SAMPLES)
+        return 0;
+
+    for (a = 0; a < num_loops; a++)
+    {
+        const prc_loop_samples *la = &loop_samples[a];
+
+        if (la->uv_samples == NULL || la->num_samples < 3)
+            continue;
+        for (i = 0; i + 1 < la->num_samples; i++)
+        {
+            for (b = a; b < num_loops; b++)
+            {
+                const prc_loop_samples *lb = &loop_samples[b];
+
+                if (lb->uv_samples == NULL || lb->num_samples < 3)
+                    continue;
+                /* In its own loop a segment is compared with the ones after the next, and the last segment
+                   shares the closing point with the first */
+                for (j = (b == a) ? i + 2 : 0; j + 1 < lb->num_samples; j++)
+                {
+                    if (b == a && i == 0 && j + 2 == la->num_samples)
+                        continue;
+                    if (prc_planar_segments_cross(la->uv_samples[i], la->uv_samples[i + 1],
+                            lb->uv_samples[j], lb->uv_samples[j + 1]))
+                        return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 /* Tessellates a planar face directly from its loop boundaries instead of the
    regular parametric grid: the plane's own domain need not match the face at
    all, only the loops define its real outer edge and holes */
@@ -8313,9 +8384,28 @@ prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index,
     if ((surface.surface_type == PRC_TYPE_SURF_Plane || surface.surface_type == PRC_TYPE_SURF_Ruled) &&
         num_loops > 0 && loop_samples != NULL)
     {
+        prc_exception *saved_top = ctx->exception;
+        uint32_t saved_repeat = (saved_top != NULL) ? saved_top->repeat_count : 0;
+
         code = prc_tessellate_planar_face_from_loops(ctx, data, shell_index, face_index,
             geom_count, orientation, surface_eval_func, &surf_params, &sampling_info,
             num_loops, loop_samples);
+        /* A face whose outline crosses itself (for example the outline of a thread cut out of a plane, seen in
+           smallBMS of prc-db) cannot be triangulated as given, and one such face failed the exact geometry
+           of the whole part. When the triangulation fails before anything is stored for the face and the
+           loops are confirmed to cross, the face has nothing to draw: it is marked so, the errors of the
+           failed attempt are cleared, and the part keeps its other faces. Any other failure stays one */
+        if (code == PRC_ERROR_INTERNAL &&
+            data->exact_geom_tess_part[geom_count].shells[shell_index].faces[face_index].tess_data == NULL &&
+            prc_planar_loops_cross(num_loops, loop_samples))
+        {
+            while (ctx->exception != NULL && ctx->exception != saved_top)
+                prc_error_pop(ctx);
+            if (saved_top != NULL)
+                saved_top->repeat_count = saved_repeat;
+            data->exact_geom_tess_part[geom_count].shells[shell_index].faces[face_index].type = PRC_EXACT_GEOM_UNKNOWN;
+            code = 0;
+        }
         for (j = 0; j < num_loops; j++)
         {
             if (loop_samples[j].samples != NULL)

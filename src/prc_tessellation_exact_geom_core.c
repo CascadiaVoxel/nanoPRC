@@ -7800,6 +7800,25 @@ prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index,
         topo_context_behavior = topo_context->behavior;
     }
 
+    /* A face may name its surface instead of carrying it: the identifier is the
+       1-based position of an earlier surface in this body's table of surfaces
+       (the same numbering the topology references use). Without this the
+       surface read here is the empty one of the by-reference form and has
+       type 0 */
+    if (topo_face->surface_geometry.is_referenced)
+    {
+        uint32_t surface_id = topo_face->surface_geometry.surface_identifier;
+
+        if (brep_ref_data == NULL || surface_id == 0 ||
+            surface_id > brep_ref_data->number_of_surface_refs ||
+            brep_ref_data->surface_refs[surface_id - 1] == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_INTERNAL, "Invalid surface identifier in prc_tessellate_surface\n");
+            return PRC_ERROR_INTERNAL;
+        }
+        surface = *brep_ref_data->surface_refs[surface_id - 1];
+    }
+
     /* Orientation is either 0 (opposite direction), 1 (same direction), or 2 (unknown.
        If unknown it is needed to do geometric tests to determine the correct orientation.
        The normal should point outside the material of the shell if the shell is closed
@@ -8479,7 +8498,7 @@ prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index,
 
             if (surf_trace_on)
                 fprintf(stderr, "prc_tessellate_surface: surface_type=%u orientation=%u wrap_u=%u wrap_v=%u vertex_samples_u=%u vertex_samples_v=%u start_u=%f end_u=%f start_v=%f end_v=%f\n",
-                    topo_face->surface_geometry.surface.surface_type,
+                    surface.surface_type,
                     orientation,
                     grid.wrap_u,
                     grid.wrap_v,

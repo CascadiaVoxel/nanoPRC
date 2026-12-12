@@ -6862,7 +6862,51 @@ prc_topo_push_ref_data(prc_context *ctx, prc_nano_brep_ref_data **saved)
         prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_topo_push_ref_data\n");
         return PRC_ERROR_MEMORY;
     }
+
+    /* The identifiers of curves, surfaces and topological entities are assigned within a topological
+       context (ISO 14739-1, References), and a context holds several bodies: a body after the first
+       numbers its own entities from where the earlier bodies stopped, and names an earlier body's
+       entity by that body's identifier. Start this body's table as a copy of the previous body's, so
+       that an identifier indexes it as it does the context. Each element points at an entity that
+       its own body owns, so the copy owns nothing. The seed is used once */
+    if (ctx->internal.nano_brep_ref_seed != NULL)
+    {
+        const prc_nano_brep_ref_data *seed = ctx->internal.nano_brep_ref_seed;
+        prc_nano_brep_ref_data *table = ctx->internal.nano_brep_ref_data;
+
+        ctx->internal.nano_brep_ref_seed = NULL;
+        if (seed->number_of_topo_refs > 0)
+        {
+            table->topo_refs = (prc_topo **)prc_malloc(ctx, seed->number_of_topo_refs * sizeof(prc_topo *));
+            if (table->topo_refs == NULL)
+                goto seed_failed;
+            memcpy(table->topo_refs, seed->topo_refs, seed->number_of_topo_refs * sizeof(prc_topo *));
+            table->number_of_topo_refs = table->topo_ref_capacity = seed->number_of_topo_refs;
+        }
+        if (seed->number_of_surface_refs > 0)
+        {
+            table->surface_refs = (prc_type_surf **)prc_malloc(ctx, seed->number_of_surface_refs * sizeof(prc_type_surf *));
+            if (table->surface_refs == NULL)
+                goto seed_failed;
+            memcpy(table->surface_refs, seed->surface_refs, seed->number_of_surface_refs * sizeof(prc_type_surf *));
+            table->number_of_surface_refs = table->surface_ref_capacity = seed->number_of_surface_refs;
+        }
+        if (seed->number_of_curve_refs > 0)
+        {
+            table->curve_refs = (prc_ptr_curve **)prc_malloc(ctx, seed->number_of_curve_refs * sizeof(prc_ptr_curve *));
+            if (table->curve_refs == NULL)
+                goto seed_failed;
+            memcpy(table->curve_refs, seed->curve_refs, seed->number_of_curve_refs * sizeof(prc_ptr_curve *));
+            table->number_of_curve_refs = table->curve_ref_capacity = seed->number_of_curve_refs;
+        }
+    }
     return 0;
+
+seed_failed:
+    prc_release_nano_brep_ref_data(ctx, ctx->internal.nano_brep_ref_data);
+    ctx->internal.nano_brep_ref_data = *saved;
+    prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_topo_push_ref_data\n");
+    return PRC_ERROR_MEMORY;
 }
 
 /* Hand the table to the body and put back whatever the enclosing body was
@@ -7170,7 +7214,10 @@ prc_parse_topo_contexts(prc_context *ctx, prc_bit_state *bit_state,
                PRC_TYPE_TOPO_SingleWireBody did not, and that was the crash. Doing it
                per body also covers the ones this loop never sees: bodies nested
                through PRC_TYPE_TOPO_Body or reached by prc_parse_ptr_topology. */
+            /* Numbering carries on from the body before, in this context (see prc_topo_push_ref_data) */
+            ctx->internal.nano_brep_ref_seed = (k > 0) ? data->bodies[k - 1].brep_ref_data : NULL;
             code = prc_parse_topo(ctx, bit_state, &data->bodies[k], 0);
+            ctx->internal.nano_brep_ref_seed = NULL;
             if (code < 0)
             {
                 prc_error(ctx, code, "Failed in prc_parse_topo\n");

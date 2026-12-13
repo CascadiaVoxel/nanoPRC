@@ -935,7 +935,7 @@ prc_evaluate_blend02_boundary(prc_context *ctx, void *params, double input)
     }
     if (bb->parameterization.coeff_a != 0.0)
     {
-        implicit_parameter = (input - bb->parameterization.coeff_b) / bb->parameterization.coeff_a;
+        implicit_parameter = bb->parameterization.coeff_a * input + bb->parameterization.coeff_b;
     }
 
     wrap.surface_params = (void *)bb->surface.surface.surf_blend02;

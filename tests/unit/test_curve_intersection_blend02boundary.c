@@ -214,11 +214,14 @@ test_blend02_boundary(void)
             boundary.bound = bound_index;
             boundary.parameterization.interval.min_value = 0.0;
             boundary.parameterization.interval.max_value = 10.0;
-            boundary.parameterization.coeff_a = 1.0;
+            /* implicit parameter = coeff_a x parameter + coeff_b (6.3.4.3): the parameter 6 is the centre
+               point at x = 4, as it was before the reparameterization was added */
+            boundary.parameterization.coeff_a = 0.5;
+            boundary.parameterization.coeff_b = 1.0;
             boundary_curve.curve_type = PRC_TYPE_CRV_Blend02Boundary;
             boundary_curve.crv_blend02_boundary = &boundary;
 
-            p = eval_at(ctx, &boundary_curve, 4.0, &start, &end, &num);
+            p = eval_at(ctx, &boundary_curve, 6.0, &start, &end, &num);
             PRC_ASSERT_NEAR(start, 0.0, EPS);
             PRC_ASSERT_NEAR(end, 10.0, EPS);
             PRC_ASSERT(num >= 2u);

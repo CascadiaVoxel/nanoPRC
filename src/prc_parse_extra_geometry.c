@@ -4134,6 +4134,12 @@ prc_parse_ptr_curve(prc_context *ctx, prc_bit_state *bit_state, prc_ptr_curve *d
             prc_error(ctx, PRC_ERROR_PARSE, "Unknown curve type in prc_parse_ptr_curve: %u\n", data->curve_type);
             return PRC_ERROR_PARSE;
         }
+
+        /* A NULL pointer is not an entity and takes no identifier, as for a surface in prc_parse_ptr_surface */
+        if (data->curve_type == PRC_TYPE_ROOT)
+        {
+            ref_data->number_of_curve_refs--;
+        }
     }
     return 0;
 }
@@ -6672,6 +6678,16 @@ prc_parse_ptr_surface(prc_context *ctx, prc_bit_state *bit_state, prc_ptr_surfac
         {
             prc_error(ctx, code, "Parsing error in prc_parse_surf for surface\n");
             return code;
+        }
+
+        /* A NULL pointer (type PRC_TYPE_ROOT, no data stored) is not an entity and is given no identifier
+           (ISO 14739-1, References: only an entity generates one), as for a topological entity in
+           prc_parse_ptr_topology. A NULL has nothing nested in it, so it is the last one registered. A blend's
+           cliff surfaces are written as NULL when it has none, two to a blend, so counting them moved every
+           later identifier of the body. */
+        if (data->surface.surface_type == PRC_TYPE_ROOT)
+        {
+            ref_data->number_of_surface_refs--;
         }
     }
     return code;

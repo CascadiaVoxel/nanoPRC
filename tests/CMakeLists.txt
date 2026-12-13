@@ -455,3 +455,8 @@ add_executable(test_trim_stitch tests/unit/test_trim_stitch.c)
 target_link_libraries(test_trim_stitch prc_static)
 target_include_directories(test_trim_stitch PRIVATE tests)
 add_test(NAME test_trim_stitch COMMAND test_trim_stitch)
+
+add_executable(test_curve_reparameterization tests/unit/test_curve_reparameterization.c)
+target_link_libraries(test_curve_reparameterization prc_static)
+target_include_directories(test_curve_reparameterization PRIVATE tests)
+add_test(NAME test_curve_reparameterization COMMAND test_curve_reparameterization)

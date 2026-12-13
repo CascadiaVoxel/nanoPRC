@@ -88,6 +88,10 @@ typedef struct {
     /* The referencing table of the body parsed just before, in the same topological context. The next body
        starts from a copy of it (see prc_topo_push_ref_data) and clears it */
     const prc_nano_brep_ref_data *nano_brep_ref_seed;
+    /* The reference tables of the body being tessellated, so an evaluator that meets a by-reference
+       surface or curve inside another one (a Blend02's bounds) can look it up. Not owned; set only
+       while that body's faces are sampled */
+    const prc_nano_brep_ref_data *nano_brep_ref_current;
 } prc_internal;
 
 #if PRC_DEBUG_MEMORY

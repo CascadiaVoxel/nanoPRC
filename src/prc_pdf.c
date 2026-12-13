@@ -911,7 +911,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
             if (found)
             {
                 projection->perspec_scale.enum_val = PRC_API_PROJ_SCALE_W;
-                projection->ps_type = PRC_PDF_TYPE_ENUM;
+                projection->ps_type = PRC_API_TYPE_ENUM;
             }
             else
             {
@@ -920,7 +920,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
                 if (found)
                 {
                     projection->perspec_scale.enum_val = PRC_API_PROJ_SCALE_H;
-                    projection->ps_type = PRC_PDF_TYPE_ENUM;
+                    projection->ps_type = PRC_API_TYPE_ENUM;
                 }
                 else
                 {
@@ -929,7 +929,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
                     if (found)
                     {
                         projection->perspec_scale.enum_val = PRC_API_PROJ_SCALE_MIN;
-                        projection->ps_type = PRC_PDF_TYPE_ENUM;
+                        projection->ps_type = PRC_API_TYPE_ENUM;
                     }
                     else
                     {
@@ -938,7 +938,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
                         if (found)
                         {
                             projection->perspec_scale.enum_val = PRC_API_PROJ_SCALE_MAX;
-                            projection->ps_type = PRC_PDF_TYPE_ENUM;
+                            projection->ps_type = PRC_API_TYPE_ENUM;
                         }
                     }
                 }
@@ -947,7 +947,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
         else
         {
             code = sscanf((const char *)ptr, "%lf", &projection->perspec_scale.dble_val);
-            projection->ps_type = PRC_PDF_TYPE_DOUBLE;
+            projection->ps_type = PRC_API_TYPE_DOUBLE;
         }
     }
 

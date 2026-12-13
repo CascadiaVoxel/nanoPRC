@@ -263,7 +263,6 @@ void Product::render(MeshShader *shader) const
         }
 
         // PASS 2: Render all transparent meshes (only if this Product IS transparent)
-// PASS 2: Render all transparent meshes (only if this Product IS transparent)
         if (_hasTransparency)
         {
             // For text, we want depth testing ON but depth writing OFF
@@ -1426,7 +1425,8 @@ Product::Product() :
     _tessIndex(-1),
     _highlighted(false),
     _hasTransparency(false),
-    _isText(false)
+    _isText(false),
+    _nodePath{}, _parentNodePath{}
 {
 }
 

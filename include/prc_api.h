@@ -45,6 +45,8 @@
     and at least one allocation remains unfreed. */
 #define PRC_API_MEMORY_LEAK_DETECTED 100
 
+#define PRC_PDF_MAX_NODE_PATH 32
+
 #define prc_api_data void *
 
 #ifdef _WIN32
@@ -294,6 +296,14 @@ typedef struct prc_api_view_s
     prc_api_node_array *node_array;
     uint8_t node_array_return;
 } prc_api_view;
+
+typedef struct prc_pdf_node_path_s
+{
+    uint32_t fs_uid[4];
+    uint32_t entity_ids[PRC_PDF_MAX_NODE_PATH];
+    uint8_t  depth;
+    uint8_t  valid;
+} prc_pdf_node_path;
 
 /** @brief What a texture layer does, as prc_api_texture kind.
 
@@ -557,11 +567,13 @@ struct prc_api_part_s
         behaviour fields along its path from the root (see
         prc_api_product.visible). */
     uint8_t visible;
+    prc_pdf_node_path node_path; /* Used for associating object with PDF NA tag */
 };
 
 typedef struct prc_api_markup_s
 {
     char *name;
+    prc_pdf_node_path node_path; /* Used for associating markup with PDF NA tag */
     prc_api_tess *tess;
     uint32_t biased_tess_index;
     uint32_t biased_style_index;
@@ -646,6 +658,7 @@ struct prc_api_product_s
     prc_api_markup *markup;
     int32_t file_index;
     prc_api_attributes attributes;
+    prc_pdf_node_path node_path; /* Used for associating object with PDF NA tag */
     void *reserved;
 };
 
@@ -655,6 +668,30 @@ typedef struct prc_api_graphic_primitive_s
     size_t num_indices;
     uint32_t *indices;
 } prc_api_graphic_primitive;
+
+/**
+ * @brief Kind of model-tree node matched by prc_api_find_node_by_pdf_name.
+ */
+typedef enum
+{
+    PRC_API_PDF_MATCH_NONE = 0,
+    PRC_API_PDF_MATCH_PRODUCT = 1,
+    PRC_API_PDF_MATCH_PART = 2,
+    PRC_API_PDF_MATCH_MARKUP = 3
+} prc_api_pdf_match_kind_t;
+
+/**
+ * @brief Result of resolving a PDF 3DView /NA entry (/N string) against a
+ *        nanoPRC model tree.
+ */
+typedef struct prc_api_pdf_node_match_s
+{
+    prc_api_pdf_match_kind_t kind;
+    prc_api_product *product; /**< Matched product (or owning product for part/markup). */
+    prc_api_part *part;       /**< Matched representation item when kind == PRC_API_PDF_MATCH_PART. */
+    prc_api_markup *markup;   /**< Matched markup when kind == PRC_API_PDF_MATCH_MARKUP. */
+} prc_api_pdf_node_match;
+
 
 #ifdef __cplusplus
 extern "C"
@@ -1273,6 +1310,54 @@ PRC_EXPORT int prc_api_prep_model_tree(prc_context *ctx, prc_api_data data, uint
  * @return 0 on success, negative PRC_API_ERROR_* code on failure.
  */
 PRC_EXPORT int prc_api_create_model_tree(prc_context *ctx, prc_api_data data, prc_api_product **parent, uint32_t num_parts, uint32_t num_products, uint32_t num_markups);
+
+/**
+ * @brief Decode a PDF /3DNode /N string into its primary PRC node path and
+ *        optional parent product path (present for markups).
+ *
+ * @param ctx             Active API context.
+ * @param pdf_n_str       Full "/N" string from prc_api_node_array::name
+ *                        (e.g. "7261101_BODY.8173325f..." or raw hex).
+ * @param out_node_path   Receives the target entity's decoded path.
+ * @param out_parent_path Optional; receives the parent product's path for
+ *                        markups (valid == 0 for products and parts).
+ * @return 0 on success, negative PRC_API_ERROR_* code on failure.
+ */
+PRC_EXPORT int prc_api_decode_pdf_node_path(prc_context *ctx, const char *pdf_n_str, prc_pdf_node_path *out_node_path, prc_pdf_node_path *out_parent_path);
+
+/**
+ * @brief Compare two decoded PRC PDF node paths for exact equality.
+ *
+ * @return 1 if both paths are valid and identical, 0 otherwise.
+ */
+PRC_EXPORT int prc_api_pdf_node_path_equals(const prc_pdf_node_path *a, const prc_pdf_node_path *b);
+
+/* PDF /3DNode /N identifiers take the form "<Name>.<HexID>" (or "<HexID>" if
+   unnamed). The hex payload is 1 or 2 byte-aligned ISO 14739-1 MSB-first
+   bitstreams of WriteUnsignedInteger values:
+     - Block 1: FileStructure unique_id0..3 followed by (PRC_TYPE_*, unique_id)
+       pairs identifying the target entity, zero-padded to a byte boundary.
+     - Block 2 (leaf RepresentationItems & Markups): FileStructure unique_id0..3
+       followed by (PRC_TYPE_ASM_ProductOccurrence, unique_id) pairs for the
+       owning occurrence path (omitting top-level roots, PartDefinitions, and
+       intermediate RI_Sets). */
+
+/**
+ * @brief Resolve a PDF 3DView node-array name (/N) to the corresponding
+ *        product, representation item, or markup in `model_tree`.
+ *
+ * @param ctx        Active API context.
+ * @param model_tree Root returned by prc_api_create_model_tree.
+ * @param pdf_n_str  The prc_api_node_array::name string to resolve.
+ * @param out_match  Receives the matched node pointer(s); kind is set to
+ *                   PRC_API_PDF_MATCH_NONE if no node matches.
+ * @return 0 on success (including no match), negative PRC_API_ERROR_* on
+ *         invalid parameters or malformed hex.
+ */
+PRC_EXPORT int prc_api_find_node_by_pdf_name(prc_context *ctx,
+    prc_api_product *model_tree,
+    const char *pdf_n_str,
+    prc_api_pdf_node_match *out_match);
 
 /* ------------------------------------------------------------------ */
 /* Write facility: public types.                                       */

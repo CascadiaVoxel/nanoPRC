@@ -1514,6 +1514,26 @@ prc_get_compressed_curve_sample_info(prc_context *ctx, prc_compressed_curve *cur
     return 0;
 }
 
+/* The interval a curve is sampled over, as the implicit parameters of its ends: the standard (6.3.4.3
+   Parameterization) gives the implicit parameter of a curve as coeff_a x parameter + coeff_b, and the
+   interval is in the parameter. The evaluation functions take the implicit parameter, so sampling the
+   interval itself reads a curve with coeff_a of -1 (a line of the corpus's Component_View_2_23_17 has
+   interval [-0.02592, -0.01965], coeff_a -1, coeff_b -0.0456) backwards, and its coedge then does not meet the next.
+   A coeff_a of 0 can only come from a curve built by hand, with no parameterization set: it is taken as none. */
+static void
+prc_implicit_interval(const prc_parameterization *params, double *start, double *end)
+{
+    double a = params->coeff_a, b = params->coeff_b;
+
+    if (a == 0.0)
+    {
+        a = 1.0;
+        b = 0.0;
+    }
+    *start = a * params->interval.min_value + b;
+    *end = a * params->interval.max_value + b;
+}
+
 int
 prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
     prc_curve_sampling_info *sample_info)
@@ -1541,8 +1561,7 @@ prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
 
         sample_info->curve_params = (void *)parabola;
         sample_info->curve_eval_func = prc_evaluate_parabola;
-        sample_info->start = params.interval.min_value;
-        sample_info->end = params.interval.max_value;
+        prc_implicit_interval(&params, &sample_info->start, &sample_info->end);
         sample_info->num_samples = prc_exact_geom_params_for(ctx)->curve_samples;
         break;
     }
@@ -1554,8 +1573,7 @@ prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
 
         sample_info->curve_params = (void *)line;
         sample_info->curve_eval_func = prc_evaluate_line;
-        sample_info->start = params.interval.min_value;
-        sample_info->end = params.interval.max_value;
+        prc_implicit_interval(&params, &sample_info->start, &sample_info->end);
         sample_info->num_samples = 2;
         break;
     }
@@ -1567,8 +1585,7 @@ prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
 
         sample_info->curve_params = (void *)hyperbola;
         sample_info->curve_eval_func = prc_evaluate_hyperbola;
-        sample_info->start = params.interval.min_value;
-        sample_info->end = params.interval.max_value;
+        prc_implicit_interval(&params, &sample_info->start, &sample_info->end);
         sample_info->num_samples = prc_exact_geom_params_for(ctx)->curve_samples;
         break;
     }
@@ -1580,8 +1597,7 @@ prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
 
         sample_info->curve_params = (void *)circle;
         sample_info->curve_eval_func = prc_evaluate_circle;
-        sample_info->start = params.interval.min_value;
-        sample_info->end = params.interval.max_value;
+        prc_implicit_interval(&params, &sample_info->start, &sample_info->end);
         sample_info->num_samples = prc_exact_geom_params_for(ctx)->curve_samples;
         break;
     }
@@ -1593,8 +1609,7 @@ prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
 
         sample_info->curve_params = (void *)ellipse;
         sample_info->curve_eval_func = prc_evaluate_ellipse;
-        sample_info->start = params.interval.min_value;
-        sample_info->end = params.interval.max_value;
+        prc_implicit_interval(&params, &sample_info->start, &sample_info->end);
         sample_info->num_samples = prc_exact_geom_params_for(ctx)->curve_samples;
         break;
     }
@@ -1606,8 +1621,7 @@ prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
 
         sample_info->curve_params = (void *)helix;
         sample_info->curve_eval_func = prc_evaluate_helix;
-        sample_info->start = params.interval.min_value;
-        sample_info->end = params.interval.max_value;
+        prc_implicit_interval(&params, &sample_info->start, &sample_info->end);
         sample_info->num_samples = prc_exact_geom_params_for(ctx)->curve_samples;
         break;
     }

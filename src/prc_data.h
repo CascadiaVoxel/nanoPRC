@@ -2804,6 +2804,7 @@ struct prc_crv_blend02_boundary_s
     uint32_t start_limit_type;
     prc_vec3 end_limit_point;
     uint32_t end_limit_type;
+    double eval_v; /* Not read from the file: the blend's V at this bound, set before sampling */
 };
 
 /* Table 250 — ControlPointsNURBSCrv */

@@ -1051,7 +1051,9 @@ prc_approximate_objects_exact_geom_in_context(prc_context *ctx, prc_api_data dat
                 data->exact_geom_tess_part[geom_count].shells[i].faces[j].orientation = orientation;
                 prc_topo_face *topo_face = brep_data->connex[0].topo->topo_connex->shells[i].topo->topo_shell->faces[j].face.topo->topo_face;
                 prc_topo_context *topo_context = brep_data->connex[0].topo->topo_context; /* Not sure which topo context I should use for loop information */
+                ctx->internal.nano_brep_ref_current = topo->brep_ref_data;
                 code = prc_tessellate_surface(ctx, data, i, j, topo_face, orientation, topo->brep_ref_data, topo_context);
+                ctx->internal.nano_brep_ref_current = NULL;
                 if (code < 0)
                 {
                     prc_error(ctx, code, "Failed in prc_sample_curve\n");

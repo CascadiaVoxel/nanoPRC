@@ -914,6 +914,134 @@ prc_evaluate_polyline(prc_context *ctx, void *params, double input)
     return output;
 }
 
+/* Evaluate a Blend02Boundary curve: the V iso-parametric curve of its Blend02
+   surface at the surface's V minimum or maximum (the bound), the parameter
+   first mapped through this curve's Parameterization (ISO 14739-1,
+   PRC_TYPE_CRV_Blend02Boundary). eval_v holds that V, set when sampling began. */
+static prc_vec3
+prc_evaluate_blend02_boundary(prc_context *ctx, void *params, double input)
+{
+    prc_crv_blend02_boundary *bb = (prc_crv_blend02_boundary *)params;
+    prc_surface_params wrap = { 0 };
+    prc_vec3 output = { 0.0, 0.0, 0.0 };
+    double implicit_parameter = input;
+
+    if (bb == NULL || bb->surface.is_referenced ||
+        bb->surface.surface.surface_type != PRC_TYPE_SURF_Blend02 ||
+        bb->surface.surface.surf_blend02 == NULL)
+    {
+        prc_error(ctx, PRC_ERROR_INTERNAL, "Invalid blend surface in prc_evaluate_blend02_boundary\n");
+        return output;
+    }
+    if (bb->parameterization.coeff_a != 0.0)
+    {
+        implicit_parameter = bb->parameterization.coeff_a * input + bb->parameterization.coeff_b;
+    }
+
+    wrap.surface_params = (void *)bb->surface.surface.surf_blend02;
+    output = prc_evaluate_surf_blend02(ctx, &wrap, implicit_parameter, bb->eval_v);
+
+    if (bb->has_transform && !bb->exact_geom_transform.is_identity)
+    {
+        output = prc_exact_geom_apply_transform(ctx, &bb->exact_geom_transform, output);
+    }
+    return output;
+}
+
+/* The parameter range to sample: the curve's own interval, held inside the
+   range the crossing points cover (nothing is known outside it). */
+static void
+prc_intersection_range(const prc_crv_intersection *inter, double *lo, double *hi)
+{
+    double first = inter->crossing_points[0].parameter;
+    double last = inter->crossing_points[inter->number_of_crossings - 1].parameter;
+    double a = inter->parameterization.interval.min_value;
+    double b = inter->parameterization.interval.max_value;
+
+    if (!(b > a) || a < first || b > last)
+    {
+        if (!(b > a))
+        {
+            a = first;
+            b = last;
+        }
+        else
+        {
+            if (a < first) a = first;
+            if (b > last) b = last;
+            if (!(b > a)) { a = first; b = last; }
+        }
+    }
+    *lo = a;
+    *hi = b;
+}
+
+/* Evaluate an intersection curve at a single point.
+
+   The exact curve is the intersection of two surfaces and the plane through
+   P1 + s(P2-P1) with normal P2-P1 (ISO 14739-1, PRC_TYPE_CRV_Intersection),
+   found by an iteration. What the file stores is the ordered crossing points,
+   each lying on the true curve and carrying its parameter, and they are
+   chosen so the chord between neighbours stays within chord_error of it.
+   This walks that piecewise linear approximation: between two crossing
+   points whose parameters bracket the input, the point on the chord at the
+   same fraction. Outside the first and last parameter the end point is used. */
+static prc_vec3
+prc_evaluate_intersection(prc_context *ctx, void *params, double input)
+{
+    prc_vec3 output = { 0.0, 0.0, 0.0 };
+    prc_crv_intersection *inter = (prc_crv_intersection *)params;
+    const prc_crv_crossing_points_intersection *cp = inter->crossing_points;
+    uint32_t n = inter->number_of_crossings;
+    uint32_t lo = 0;
+    uint32_t hi;
+
+    if (cp == NULL || n < 1)
+    {
+        prc_error(ctx, PRC_ERROR_INTERNAL, "Intersection curve without crossing points in prc_evaluate_intersection\n");
+        return output;
+    }
+
+    if (n == 1 || input <= cp[0].parameter)
+    {
+        output = cp[0].position;
+    }
+    else if (input >= cp[n - 1].parameter)
+    {
+        output = cp[n - 1].position;
+    }
+    else
+    {
+        /* Binary search for the last crossing point with parameter <= input */
+        hi = n - 1;
+        while (hi - lo > 1)
+        {
+            uint32_t mid = lo + (hi - lo) / 2;
+            if (cp[mid].parameter <= input)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        {
+            double t0 = cp[lo].parameter;
+            double t1 = cp[lo + 1].parameter;
+            double s = (t1 > t0) ? (input - t0) / (t1 - t0) : 0.0;
+            prc_vec3 p0 = cp[lo].position;
+            prc_vec3 p1 = cp[lo + 1].position;
+
+            output.x = (1.0 - s) * p0.x + s * p1.x;
+            output.y = (1.0 - s) * p0.y + s * p1.y;
+            output.z = (1.0 - s) * p0.z + s * p1.z;
+        }
+    }
+
+    if (inter->has_transform && !inter->exact_geom_transform.is_identity)
+    {
+        output = prc_exact_geom_apply_transform(ctx, &inter->exact_geom_transform, output);
+    }
+    return output;
+}
+
 /* Evaluate an ellipse at a single point */
 static prc_vec3
 prc_evaluate_ellipse(prc_context *ctx, void *params, double input)
@@ -1497,6 +1625,51 @@ prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
         break;
     }
 
+    case PRC_TYPE_CRV_Blend02Boundary:
+    {
+        prc_crv_blend02_boundary *bb = ptr_curve->crv_blend02_boundary;
+        prc_surface_sampling_info blend_info;
+
+        if (bb->surface.is_referenced ||
+            bb->surface.surface.surface_type != PRC_TYPE_SURF_Blend02)
+        {
+            prc_error(ctx, PRC_ERROR_INTERNAL, "Blend02Boundary curve without a Blend02 surface in prc_get_curve_sample_info\n");
+            return PRC_ERROR_INTERNAL;
+        }
+        memset(&blend_info, 0, sizeof(blend_info));
+        code = prc_get_surface_data(ctx, &bb->surface.surface, &blend_info);
+        if (code < 0)
+        {
+            return code;
+        }
+        bb->eval_v = (bb->bound == 0) ? blend_info.start_v : blend_info.end_v;
+        sample_info->curve_params = (void *)bb;
+        sample_info->curve_eval_func = prc_evaluate_blend02_boundary;
+        sample_info->start = bb->parameterization.interval.min_value;
+        sample_info->end = bb->parameterization.interval.max_value;
+        sample_info->num_samples = prc_exact_geom_params_for(ctx)->curve_samples;
+        break;
+    }
+
+    case PRC_TYPE_CRV_Intersection:
+    {
+        prc_crv_intersection *inter = ptr_curve->crv_intersection;
+        double lo, hi;
+
+        if (inter->crossing_points == NULL || inter->number_of_crossings < 1)
+        {
+            prc_error(ctx, PRC_ERROR_INTERNAL, "Intersection curve without crossing points in prc_get_curve_sample_info\n");
+            return PRC_ERROR_INTERNAL;
+        }
+        prc_intersection_range(inter, &lo, &hi);
+        sample_info->curve_params = (void *)inter;
+        sample_info->curve_eval_func = prc_evaluate_intersection;
+        sample_info->start = lo;
+        sample_info->end = hi;
+        sample_info->num_samples = (inter->number_of_crossings < 2) ? 2 : inter->number_of_crossings;
+        break;
+    }
+
     case PRC_TYPE_CRV_Offset:
     {
         prc_crv_offset *offset = ptr_curve->crv_offset;
@@ -1576,7 +1749,8 @@ prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
 
     default:
     {
-        prc_error(ctx, PRC_ERROR_INTERNAL, "Invalid base base curve type in prc_get_curve_sample_info\n");
+        prc_error(ctx, PRC_ERROR_INTERNAL, "Unsupported curve type %u in prc_get_curve_sample_info\n",
+            (unsigned)ptr_curve->curve_type);
         return PRC_ERROR_INTERNAL;
     }
     }
@@ -1854,6 +2028,24 @@ prc_sample_curve(prc_context *ctx, prc_content_wire_edge *curve,
 
         exact_geom_trans = &polyline->exact_geom_transform;
         transform = &polyline->transform;
+        break;
+    }
+
+    case PRC_TYPE_CRV_Blend02Boundary:
+    {
+        prc_crv_blend02_boundary *bb = curve->ptr_curve.crv_blend02_boundary;
+
+        exact_geom_trans = &bb->exact_geom_transform;
+        transform = &bb->transform;
+        break;
+    }
+
+    case PRC_TYPE_CRV_Intersection:
+    {
+        prc_crv_intersection *inter = curve->ptr_curve.crv_intersection;
+
+        exact_geom_trans = &inter->exact_geom_transform;
+        transform = &inter->transform;
         break;
     }
 
@@ -2195,6 +2387,28 @@ prc_get_curve_eval_func(prc_context *ctx, prc_ptr_curve *curve,
             transform = &curve->crv_polyline->transform;
         }
         break;
+    case PRC_TYPE_CRV_Intersection:
+    {
+        prc_crv_intersection *inter = curve->crv_intersection;
+        double lo, hi;
+
+        if (inter->crossing_points == NULL || inter->number_of_crossings < 1)
+            return PRC_ERROR_INTERNAL;
+        *eval_func = prc_evaluate_intersection;
+        *params = (void *)inter;
+        if (inter->has_transform)
+        {
+            exact_geom_trans = &inter->exact_geom_transform;
+            transform = &inter->transform;
+            code = prc_exact_geom_set_transform(ctx, exact_geom_trans, transform);
+            if (code < 0)
+                return code;
+        }
+        prc_intersection_range(inter, &lo, &hi);
+        *min_u = lo;
+        *max_u = hi;
+        return 0;
+    }
     case PRC_TYPE_CRV_NURBS:
         /* prc_crv_nurbs_s has no transform fields and no parameterization interval;
            the valid domain comes directly from the clamped knot vector */

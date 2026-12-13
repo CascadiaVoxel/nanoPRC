@@ -497,25 +497,53 @@ prc_get_surface_eval_func(prc_context *ctx, prc_type_surf *surface,
 
 
 /* Projects center onto whichever of bound_surface/bound_curve is present (exactly one
-   shall be non-NULL per the spec). Referenced (shared) entities are not yet supported. */
+   shall be non-NULL per the spec). A bound given by reference is looked up in the body's tables. */
 static int
 prc_project_onto_blend_bound(prc_context *ctx, prc_ptr_surface *bound_surface,
     prc_ptr_curve *bound_curve, prc_vec3 center, prc_vec3 *out)
 {
     int code;
+    prc_type_surf *bound_surf = &bound_surface->surface;
+    prc_ptr_curve *bound_crv = bound_curve;
+    const prc_nano_brep_ref_data *refs = ctx->internal.nano_brep_ref_current;
 
-    if (!bound_surface->is_referenced && bound_surface->surface.surface_type != PRC_TYPE_ROOT)
+    /* A bound may name a surface or curve of the body's table instead of carrying it: the identifier is
+       the 1-based position in that table (as for a face's surface) */
+    if (bound_surface->is_referenced)
+    {
+        uint32_t id = bound_surface->surface_identifier;
+
+        if (refs != NULL && id > 0 && id <= refs->number_of_surface_refs && refs->surface_refs[id - 1] != NULL)
+            bound_surf = refs->surface_refs[id - 1];
+        else
+            bound_surf = NULL;
+    }
+    if (bound_curve->is_referenced)
+    {
+        uint32_t id = bound_curve->curve_identifier;
+
+        if (refs != NULL && id > 0 && id <= refs->number_of_curve_refs && refs->curve_refs[id - 1] != NULL)
+            bound_crv = refs->curve_refs[id - 1];
+        else
+            bound_crv = NULL;
+    }
+
+    if (bound_surf != NULL && bound_surf->surface_type != PRC_TYPE_ROOT)
     {
         surface_func eval_func = NULL;
         void *eval_params = NULL;
         prc_surface_sampling_info sampling_info = { 0 };
         prc_surface_params surf_params = { 0 };
 
-        code = prc_get_surface_eval_func(ctx, &bound_surface->surface, &eval_func, &eval_params);
+        code = prc_get_surface_eval_func(ctx, bound_surf, &eval_func, &eval_params);
         if (code < 0)
+        {
+            prc_error(ctx, code, "Blend bound surface type %u has no evaluator in prc_project_onto_blend_bound\n",
+                (unsigned)bound_surf->surface_type);
             return code;
+        }
 
-        code = prc_get_surface_data(ctx, &bound_surface->surface, &sampling_info);
+        code = prc_get_surface_data(ctx, bound_surf, &sampling_info);
         if (code < 0)
             return code;
 
@@ -526,13 +554,13 @@ prc_project_onto_blend_bound(prc_context *ctx, prc_ptr_surface *bound_surface,
         return 0;
     }
 
-    if (!bound_curve->is_referenced && bound_curve->curve_type != PRC_TYPE_ROOT)
+    if (bound_crv != NULL && bound_crv->curve_type != PRC_TYPE_ROOT)
     {
         curve_func eval_func = NULL;
         void *eval_params = NULL;
         double min_u, max_u;
 
-        code = prc_get_curve_eval_func(ctx, bound_curve, &eval_func, &eval_params, &min_u, &max_u);
+        code = prc_get_curve_eval_func(ctx, bound_crv, &eval_func, &eval_params, &min_u, &max_u);
         if (code < 0)
             return code;
 
@@ -540,6 +568,10 @@ prc_project_onto_blend_bound(prc_context *ctx, prc_ptr_surface *bound_surface,
         return 0;
     }
 
+    prc_error(ctx, PRC_ERROR_INTERNAL,
+        "Blend bound not usable (surface: type %u, referenced %d; curve: type %u, referenced %d) in prc_project_onto_blend_bound\n",
+        (unsigned)bound_surface->surface.surface_type, (int)bound_surface->is_referenced,
+        (unsigned)bound_curve->curve_type, (int)bound_curve->is_referenced);
     return PRC_ERROR_INTERNAL;
 }
 

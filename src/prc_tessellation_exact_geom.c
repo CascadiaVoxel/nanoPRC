@@ -252,10 +252,59 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
                 return code;
             }
 
-            domain.min_uv.x = 0.0;
-            domain.max_uv.x = 2.0 * PRC_PI;
-            domain.min_uv.y = center_min_u;
-            domain.max_uv.y = center_max_u;
+            /* The surface's own u and v domain is used as stored, whatever the curves' ranges are: where v
+               lies beyond a curve's range the evaluator holds that curve at its end point (this is what
+               Adobe Acrobat draws, Datalogics' blenddom files, 13 December 2026). Only a domain that is
+               empty or is not given in the order of the evaluator (swap_uv) falls back to a full turn in u
+               and the centre curve's range in v */
+            if (blend->parameterization.swap_uv == 0 &&
+                blend->parameterization.surface_domain.max_uv.x > blend->parameterization.surface_domain.min_uv.x &&
+                blend->parameterization.surface_domain.max_uv.y > blend->parameterization.surface_domain.min_uv.y)
+            {
+                domain = blend->parameterization.surface_domain;
+            }
+            else
+            {
+                domain.min_uv.x = 0.0;
+                domain.max_uv.x = 2.0 * PRC_PI;
+                domain.min_uv.y = center_min_u;
+                domain.max_uv.y = center_max_u;
+            }
+
+            /* Past the end of every one of its curves a section is held where it was at that end, so the
+               surface has no area there: v is kept to the range the curves cover together, which is the
+               picture of the whole stored domain without sampling the part that is empty */
+            {
+                curve_func range_eval_func = NULL;
+                void *range_params = NULL;
+                double v_lo = center_min_u, v_hi = center_max_u, c_min = 0.0, c_max = 0.0;
+
+                if (prc_get_curve_eval_func(ctx, &blend->origin_curve, &range_eval_func,
+                        &range_params, &c_min, &c_max) >= 0)
+                {
+                    if (c_min < v_lo) v_lo = c_min;
+                    if (c_max > v_hi) v_hi = c_max;
+                    if (!blend->tangent_curve.is_referenced && blend->tangent_curve.curve_type != PRC_TYPE_ROOT)
+                    {
+                        if (prc_get_curve_eval_func(ctx, &blend->tangent_curve, &range_eval_func,
+                                &range_params, &c_min, &c_max) >= 0)
+                        {
+                            if (c_min < v_lo) v_lo = c_min;
+                            if (c_max > v_hi) v_hi = c_max;
+                        }
+                        else
+                        {
+                            v_lo = -1e300;
+                            v_hi = 1e300;
+                        }
+                    }
+                    if (v_lo < v_hi && domain.min_uv.y < v_hi && domain.max_uv.y > v_lo)
+                    {
+                        if (domain.min_uv.y < v_lo) domain.min_uv.y = v_lo;
+                        if (domain.max_uv.y > v_hi) domain.max_uv.y = v_hi;
+                    }
+                }
+            }
 
             sampling_info->num_samples_u = qp->surface_samples;
             sampling_info->num_samples_v = qp->surface_samples;

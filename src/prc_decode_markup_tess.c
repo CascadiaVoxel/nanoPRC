@@ -176,6 +176,8 @@ prc_decode_markup_tess(prc_context *ctx, prc_tess_markup *data)
     uint32_t j;
     uint32_t biased_color_index = 0;
     uint32_t biased_pattern_index = 0;
+    uint8_t stipple_on = 0;
+    uint32_t stipple_code = 0;
     uint32_t biased_font_index = 0;
     uint32_t biased_string_index = 0;
     double text_height = 0;
@@ -419,15 +421,23 @@ prc_decode_markup_tess(prc_context *ctx, prc_tess_markup *data)
                 num_doubles = data->code_numbers[k + 1];
                 if (num_doubles == 10)
                 {
+                    /* Adobe Acrobat reads past this form and draws no dashes (Datalogics' mkpstip-table) */
                     doubles_count += num_doubles;
+                    stipple_on = 0;
                 }
                 else if (num_doubles == 0 && num_inner_codes <= 1)
                 {
                     if (num_inner_codes == 1)
                     {
                         MKP_NEED_CODES(3);
-                        k = k + 1; /* the line style identifier, data->code_numbers[k + 2] */
+                        /* The inner code is a line style, counted from 1; 0 is a dash and gap of equal
+                           length of Acrobat's own (see prc_api_markup_dash_pattern) */
+                        stipple_code = data->code_numbers[k + 2];
+                        stipple_on = 1;
+                        k = k + 1;
                     }
+                    else
+                        stipple_on = 0;
                 }
                 else
                     { code = PRC_ERROR_FILE; goto fail; }
@@ -514,6 +524,12 @@ prc_decode_markup_tess(prc_context *ctx, prc_tess_markup *data)
                     data->decode_primitives[num_primitives].text_width = text_width;
                     data->decode_primitives[num_primitives].face_frame_draw_origin = frame_draw_origin;
                     data->decode_primitives[num_primitives].line_width = markup_state->line_width;
+                    if (stipple_on && (extra_data_type == PRC_POLYLINE_ENTITY ||
+                        (extra_data_type == PRC_POLYGON_ENTITY && num_doubles / 3 != 3)))
+                    {
+                        data->decode_primitives[num_primitives].has_stipple = 1;
+                        data->decode_primitives[num_primitives].stipple_code = stipple_code;
+                    }
                     data->decode_primitives[num_primitives].number_indices = num_doubles / 3;
                     data->decode_primitives[num_primitives].indices = (uint32_t *)prc_calloc(ctx,
                         sizeof(uint32_t), data->decode_primitives[num_primitives].number_indices);

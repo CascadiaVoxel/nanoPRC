@@ -166,7 +166,9 @@ test_blend02_boundary(void)
     prc_surf_blend02 blend;
     prc_crv_blend02_boundary boundary;
     prc_ptr_curve boundary_curve;
-    prc_ptr_curve *curve_refs[1];
+    prc_ptr_curve *curve_refs[2];
+    prc_type_surf *surface_refs[1];
+    prc_type_surf blend_surf;
     prc_nano_brep_ref_data refs;
     prc_vec3 p;
     double start, end;
@@ -190,16 +192,28 @@ test_blend02_boundary(void)
 
     memset(&refs, 0, sizeof(refs));
     curve_refs[0] = &bound;
+    curve_refs[1] = &centre;
     refs.curve_refs = curve_refs;
-    refs.number_of_curve_refs = 1;
+    refs.number_of_curve_refs = 2;
+    memset(&blend_surf, 0, sizeof(blend_surf));
+    surface_refs[0] = &blend_surf;
+    refs.surface_refs = surface_refs;
+    refs.number_of_surface_refs = 1;
 
-    for (pass = 0; pass < 2; pass++)
+    for (pass = 0; pass < 3; pass++)
     {
         int bound_index;
 
         memset(&blend, 0, sizeof(blend));
         blend.tag = PRC_TYPE_SURF_Blend02;
         blend.center_curve = centre;
+        /* Pass 2: the centre curve is also named by its place in the table (number 2) */
+        if (pass == 2)
+        {
+            memset(&blend.center_curve, 0, sizeof(blend.center_curve));
+            blend.center_curve.is_referenced = 1;
+            blend.center_curve.curve_identifier = 2;
+        }
         blend.radius0 = 0.5;
         blend.radius1 = 0.5;
         blend.parameterization_type = 0;
@@ -224,8 +238,19 @@ test_blend02_boundary(void)
             memset(&boundary, 0, sizeof(boundary));
             memset(&boundary_curve, 0, sizeof(boundary_curve));
             boundary.tag = PRC_TYPE_CRV_Blend02Boundary;
-            boundary.surface.surface.surface_type = PRC_TYPE_SURF_Blend02;
-            boundary.surface.surface.surf_blend02 = &blend;
+            blend_surf.surface_type = PRC_TYPE_SURF_Blend02;
+            blend_surf.surf_blend02 = &blend;
+            if (pass == 2)
+            {
+                /* The blend itself is named by its place in the table (number 1) */
+                boundary.surface.is_referenced = 1;
+                boundary.surface.surface_identifier = 1;
+            }
+            else
+            {
+                boundary.surface.surface.surface_type = PRC_TYPE_SURF_Blend02;
+                boundary.surface.surface.surf_blend02 = &blend;
+            }
             boundary.bound = bound_index;
             boundary.parameterization.interval.min_value = 0.0;
             boundary.parameterization.interval.max_value = 10.0;

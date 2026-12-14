@@ -926,9 +926,9 @@ prc_evaluate_blend02_boundary(prc_context *ctx, void *params, double input)
     prc_vec3 output = { 0.0, 0.0, 0.0 };
     double implicit_parameter = input;
 
-    if (bb == NULL || bb->surface.is_referenced ||
-        bb->surface.surface.surface_type != PRC_TYPE_SURF_Blend02 ||
-        bb->surface.surface.surf_blend02 == NULL)
+    if (bb == NULL || bb->blend_resolved == NULL ||
+        bb->blend_resolved->surface_type != PRC_TYPE_SURF_Blend02 ||
+        bb->blend_resolved->surf_blend02 == NULL)
     {
         prc_error(ctx, PRC_ERROR_INTERNAL, "Invalid blend surface in prc_evaluate_blend02_boundary\n");
         return output;
@@ -938,7 +938,7 @@ prc_evaluate_blend02_boundary(prc_context *ctx, void *params, double input)
         implicit_parameter = bb->parameterization.coeff_a * input + bb->parameterization.coeff_b;
     }
 
-    wrap.surface_params = (void *)bb->surface.surface.surf_blend02;
+    wrap.surface_params = (void *)bb->blend_resolved->surf_blend02;
     output = prc_evaluate_surf_blend02(ctx, &wrap, implicit_parameter, bb->eval_v);
 
     if (bb->has_transform && !bb->exact_geom_transform.is_identity)
@@ -1548,10 +1548,36 @@ prc_implicit_interval(const prc_parameterization *params, double *start, double 
     *end = a * params->interval.max_value + b;
 }
 
+/* A curve given by reference is the one of that number in the table of the body being tessellated
+   (ctx->internal.nano_brep_ref_current, set around each face), which can itself be a reference. NULL when it is not
+   there, with the error given. Not by reference: the curve itself. */
+static prc_ptr_curve *
+prc_resolve_ptr_curve(prc_context *ctx, prc_ptr_curve *curve)
+{
+    uint32_t depth;
+
+    for (depth = 0; curve != NULL && curve->is_referenced; depth++)
+    {
+        const prc_nano_brep_ref_data *refs = ctx != NULL ? ctx->internal.nano_brep_ref_current : NULL;
+        uint32_t id = curve->curve_identifier;
+
+        if (depth >= 16 || refs == NULL || id == 0 || id > refs->number_of_curve_refs || refs->curve_refs[id - 1] == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_INTERNAL, "A curve given by reference is not in the body's table in prc_resolve_ptr_curve\n");
+            return NULL;
+        }
+        curve = refs->curve_refs[id - 1];
+    }
+    return curve;
+}
+
 int
 prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
     prc_curve_sampling_info *sample_info)
 {
+    ptr_curve = prc_resolve_ptr_curve(ctx, ptr_curve);
+    if (ptr_curve == NULL)
+        return PRC_ERROR_INTERNAL;
     int code;
 
     switch (ptr_curve->curve_type)
@@ -1658,14 +1684,29 @@ prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
         prc_crv_blend02_boundary *bb = ptr_curve->crv_blend02_boundary;
         prc_surface_sampling_info blend_info;
 
-        if (bb->surface.is_referenced ||
-            bb->surface.surface.surface_type != PRC_TYPE_SURF_Blend02)
+        const prc_type_surf *blend_surf = &bb->surface.surface;
+
+        /* The blend can be named by its place in the body's table, as a face's surface can */
+        if (bb->surface.is_referenced)
+        {
+            const prc_nano_brep_ref_data *refs = ctx != NULL ? ctx->internal.nano_brep_ref_current : NULL;
+            uint32_t id = bb->surface.surface_identifier;
+
+            if (refs == NULL || id == 0 || id > refs->number_of_surface_refs || refs->surface_refs[id - 1] == NULL)
+            {
+                prc_error(ctx, PRC_ERROR_INTERNAL, "Blend02Boundary curve names a surface that is not in the body's table in prc_get_curve_sample_info\n");
+                return PRC_ERROR_INTERNAL;
+            }
+            blend_surf = refs->surface_refs[id - 1];
+        }
+        if (blend_surf->surface_type != PRC_TYPE_SURF_Blend02 || blend_surf->surf_blend02 == NULL)
         {
             prc_error(ctx, PRC_ERROR_INTERNAL, "Blend02Boundary curve without a Blend02 surface in prc_get_curve_sample_info\n");
             return PRC_ERROR_INTERNAL;
         }
+        bb->blend_resolved = blend_surf;
         memset(&blend_info, 0, sizeof(blend_info));
-        code = prc_get_surface_data(ctx, &bb->surface.surface, &blend_info);
+        code = prc_get_surface_data(ctx, (prc_type_surf *)blend_surf, &blend_info);
         if (code < 0)
         {
             return code;
@@ -2336,6 +2377,9 @@ prc_get_curve_eval_func(prc_context *ctx, prc_ptr_curve *curve,
     curve_func *eval_func, void **params, double *min_u,
     double *max_u)
 {
+    curve = prc_resolve_ptr_curve(ctx, curve);
+    if (curve == NULL)
+        return PRC_ERROR_INTERNAL;
     prc_parameterization params_interval;
     prc_exact_geom_transform *exact_geom_trans = NULL;
     prc_trans_3d *transform = NULL;

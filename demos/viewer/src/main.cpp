@@ -1073,6 +1073,9 @@ static void run(Config &config, SDL_Window *window, const char *file, bool headl
             modelWorldCenter = cam2World * offset_vector;
             view_index = _camera.getCurrentViewIndex();
 
+            /* Apply the PDF NA settings for the view */
+            _scene.applyViewNodeOverrides(view_index);
+
             transToCenter = Matrix4(1.0f);
             transFromCenter = Matrix4(1.0f);
             transToCenter = mutil::translate(transToCenter,

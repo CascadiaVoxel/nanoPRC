@@ -423,11 +423,6 @@ struct prc_pdf_scanline_decoder_s
     uint32_t predict_raw_size;
 };
 
-typedef enum {
-    PRC_PDF_TYPE_ENUM,
-    PRC_PDF_TYPE_DOUBLE
-} prc_pdf_persepective_scale_t;
-
 struct prc_pdf_xref_s
 {
     uint32_t object_number;

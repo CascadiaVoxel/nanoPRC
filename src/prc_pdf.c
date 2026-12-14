@@ -911,7 +911,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
             if (found)
             {
                 projection->perspec_scale.enum_val = PRC_API_PROJ_SCALE_W;
-                projection->ps_type = PRC_PDF_TYPE_ENUM;
+                projection->ps_type = PRC_API_TYPE_ENUM;
             }
             else
             {
@@ -920,7 +920,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
                 if (found)
                 {
                     projection->perspec_scale.enum_val = PRC_API_PROJ_SCALE_H;
-                    projection->ps_type = PRC_PDF_TYPE_ENUM;
+                    projection->ps_type = PRC_API_TYPE_ENUM;
                 }
                 else
                 {
@@ -929,7 +929,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
                     if (found)
                     {
                         projection->perspec_scale.enum_val = PRC_API_PROJ_SCALE_MIN;
-                        projection->ps_type = PRC_PDF_TYPE_ENUM;
+                        projection->ps_type = PRC_API_TYPE_ENUM;
                     }
                     else
                     {
@@ -938,7 +938,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
                         if (found)
                         {
                             projection->perspec_scale.enum_val = PRC_API_PROJ_SCALE_MAX;
-                            projection->ps_type = PRC_PDF_TYPE_ENUM;
+                            projection->ps_type = PRC_API_TYPE_ENUM;
                         }
                     }
                 }
@@ -947,7 +947,7 @@ pdf_parse_projection_dict(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *p
         else
         {
             code = sscanf((const char *)ptr, "%lf", &projection->perspec_scale.dble_val);
-            projection->ps_type = PRC_PDF_TYPE_DOUBLE;
+            projection->ps_type = PRC_API_TYPE_DOUBLE;
         }
     }
 
@@ -2140,6 +2140,7 @@ pdf_parse_single_node_dict(prc_context *ctx, prc_pdf_state *pdf_state,
     /* 4. /M: 12-element transformation matrix (optional array or ref) */
     code = pdf_search_for_tag(ctx, body_start, body_end,
         (uint8_t *)PDF_M_NAME, PDF_M_NAME_LEN, NULL, 0, &found);
+    node->has_transform = 0;
     if (found)
     {
         uint8_t *mat_start = NULL;
@@ -2177,6 +2178,12 @@ pdf_parse_single_node_dict(prc_context *ctx, prc_pdf_state *pdf_state,
             }
             ptr = (uint8_t *)endptr;
         }
+        uint8_t is_identity =
+            (node->transform[0] == 1.0 && node->transform[1] == 0.0 && node->transform[2] == 0.0 &&
+                node->transform[3] == 0.0 && node->transform[4] == 1.0 && node->transform[5] == 0.0 &&
+                node->transform[6] == 0.0 && node->transform[7] == 0.0 && node->transform[8] == 1.0 &&
+                node->transform[9] == 0.0 && node->transform[10] == 0.0 && node->transform[11] == 0.0);
+        node->has_transform = !is_identity;
     }
     return 0;
 }

@@ -18,6 +18,7 @@
 #include "prc_api_debug.h"
 #include "prc_data.h"
 #include "prc_app_id.h"
+#include "prc_bit.h"
 #include <stdio.h>
 
 /* Whether exact geometry that has no stored tessellation is tessellated. CMake sets it from the option
@@ -935,6 +936,23 @@ prc_api_helper_ri_items_all_brep(prc_context *ctx, uint32_t num_refs,
             return 0;
     }
     return 1;
+}
+
+/* Used in creation of PDF node path name */
+static void
+prc_pdf_node_path_push(prc_context *ctx, prc_pdf_node_path *path,
+    uint32_t entity_type, uint32_t entity_id)
+{
+    if (!path->valid)
+        return;
+
+    if ((path->depth + 2) > PRC_PDF_MAX_NODE_PATH)
+    {
+        path->valid = 0;
+        return;
+    }
+    path->entity_ids[path->depth++] = entity_type;
+    path->entity_ids[path->depth++] = entity_id;
 }
 
 typedef struct
@@ -2540,13 +2558,15 @@ typedef struct
     uint32_t parent_biased_style_index;
     uint32_t parent_biased_style_file_index;
     prc_api_object_style *parent_style;
+    prc_pdf_node_path node_path;
 } prc_api_add_ri_work;
 
 static int
 prc_api_add_ri_push(prc_context *ctx, prc_api_add_ri_work **worklist,
     uint32_t *worklist_size, uint32_t *worklist_capacity, uint32_t file_index,
     prc_api_part *api_part, prc_ri *prc_ri, uint32_t parent_biased_style_index,
-    uint32_t parent_biased_style_file_index, prc_api_object_style *parent_style)
+    uint32_t parent_biased_style_file_index, prc_api_object_style *parent_style,
+    prc_pdf_node_path node_path)
 {
     if (*worklist_size >= *worklist_capacity)
     {
@@ -2565,6 +2585,7 @@ prc_api_add_ri_push(prc_context *ctx, prc_api_add_ri_work **worklist,
     (*worklist)[*worklist_size].parent_biased_style_index = parent_biased_style_index;
     (*worklist)[*worklist_size].parent_biased_style_file_index = parent_biased_style_file_index;
     (*worklist)[*worklist_size].parent_style = parent_style;
+    (*worklist)[*worklist_size].node_path = node_path;
     (*worklist_size)++;
     return 0;
 }
@@ -2581,9 +2602,8 @@ prc_api_add_ri_push(prc_context *ctx, prc_api_add_ri_work **worklist,
 static int
 prc_api_helper_add_ri(prc_context *ctx, uint32_t file_index, prc_api_part *api_part,
     prc_ri *prc_ri, uint32_t parent_biased_style_index,
-    uint32_t parent_biased_style_file_index,
-    prc_api_child_reserve *reserve,
-    prc_api_object_style *parent_style)
+    uint32_t parent_biased_style_file_index, prc_api_child_reserve *reserve,
+    prc_api_object_style *parent_style, prc_pdf_node_path incoming_node_path)
 {
     prc_api_add_ri_work *worklist;
     uint32_t worklist_size = 0;
@@ -2599,7 +2619,7 @@ prc_api_helper_add_ri(prc_context *ctx, uint32_t file_index, prc_api_part *api_p
     }
     if (prc_api_add_ri_push(ctx, &worklist, &worklist_size, &worklist_capacity, file_index,
             api_part, prc_ri, parent_biased_style_index, parent_biased_style_file_index,
-            parent_style) < 0)
+            parent_style, incoming_node_path) < 0)
     {
         prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_api_helper_add_ri\n");
         prc_free(ctx, worklist);
@@ -2612,6 +2632,12 @@ prc_api_helper_add_ri(prc_context *ctx, uint32_t file_index, prc_api_part *api_p
         char node_name[] = "node";
         char *name;
         prc_api_object_style *ri_style = NULL;
+
+        /* Record this RepresentationItem's (type, unique_id) pair in the PDF node path */
+        prc_pdf_node_path_push(ctx, &item.node_path, 
+            (uint32_t)item.prc_ri->representation_type,
+            item.prc_ri->item_content.base.base.unique_id);
+        item.api_part->node_path = item.node_path;
 
         if (item.prc_ri->item_content.base.base.name.name.string == NULL)
         {
@@ -2667,11 +2693,12 @@ prc_api_helper_add_ri(prc_context *ctx, uint32_t file_index, prc_api_part *api_p
             reserve->part_index += item.prc_ri->ri_set->number_of_items;
             for (k = 0; k < item.prc_ri->ri_set->number_of_items; k++)
             {
-                /* Pass ri_style as parent_style so nested RIs become children of this RI style */
+                /* Pass incoming_node_path (not item.node_path): It appears Adobe omits
+                   intermediate PRC_TYPE_RI_Set IDs from child RI node paths. */
                 if (prc_api_add_ri_push(ctx, &worklist, &worklist_size, &worklist_capacity,
-                        item.file_index, &item.api_part->rep_items[k],
-                        &item.prc_ri->ri_set->rep_items[k], item.parent_biased_style_index,
-                        item.parent_biased_style_file_index, ri_style) < 0)
+                    item.file_index, &item.api_part->rep_items[k],
+                    &item.prc_ri->ri_set->rep_items[k], item.parent_biased_style_index,
+                    item.parent_biased_style_file_index, ri_style, incoming_node_path) < 0)
                 {
                     prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_api_helper_add_ri\n");
                     result = PRC_ERROR_MEMORY;
@@ -2729,7 +2756,6 @@ cleanup:
     prc_free(ctx, worklist);
     return result;
 }
-
 
 /* Takes the entity references of one product occurrence to the representation items they name.
    A reference on an occurrence counts wherever that occurrence is in the chain of an
@@ -2914,7 +2940,8 @@ prc_api_helper_copy_product_details(prc_context *ctx, prc_api_data data,
 static int
 prc_api_helper_add_markups(prc_context *ctx, prc_api_data data, uint32_t num_files,
     uint32_t curr_file_index, const prc_markup_data *markups,
-    prc_api_child_reserve *reserve, prc_api_product *product_tree)
+    prc_api_child_reserve *reserve, prc_api_product *product_tree,
+    prc_pdf_node_path parent_node_path)
 {
     int code;
     uint32_t k;
@@ -2922,14 +2949,21 @@ prc_api_helper_add_markups(prc_context *ctx, prc_api_data data, uint32_t num_fil
     char name_markup[] = "Unnamed Markup";
     char *name;
     uint32_t num_markups = markups->number_of_markups;
+    prc_pdf_node_path markup_base_path = parent_node_path;
+
     /* Grab the end */
     prc_api_product *pmi_3d_node = &product_tree->children[product_tree->num_children - 1];
+
+    /* Top-level root ProductOccurrence is omitted from its own child paths */
+    if (markup_base_path.depth == 2)
+        markup_base_path.depth = 0;
 
     pmi_3d_node->type = PRC_API_NODE_MARKUP;
     pmi_3d_node->num_children = 0;
     pmi_3d_node->children = NULL;
     pmi_3d_node->part = NULL;
     pmi_3d_node->reserved = NULL;
+    pmi_3d_node->node_path = parent_node_path;
 
     /* Set the transformation to identity */
     code = prc_api_set_transform_to_identity(ctx, &pmi_3d_node->location);
@@ -2982,6 +3016,14 @@ prc_api_helper_add_markups(prc_context *ctx, prc_api_data data, uint32_t num_fil
             markups->markups[k].base.graphics_content.behavior_bit_field2;
         markup->behavior_is_set = markups->markups[k].base.graphics_content.is_set;
         markup->visible = 1; /* prc_api_create_model_tree works the rest out */
+
+        /* Record this Markup's (PRC_TYPE_MKP_Markup, unique_id) pair */
+        memset(&markup->node_path, 0, sizeof(prc_pdf_node_path));
+        memcpy(markup->node_path.fs_uid, parent_node_path.fs_uid, sizeof(uint32_t) * 4);
+        markup->node_path.valid = parent_node_path.valid;
+        prc_pdf_node_path_push(ctx, &markup->node_path,
+            PRC_TYPE_MKP_Markup,
+            markups->markups[k].base.base.unique_id);
     }
     return 0;
 }
@@ -3110,6 +3152,7 @@ typedef struct
     uint32_t parent_biased_style_file_index;
     prc_api_product *product_tree;
     prc_api_object_style *parent_style;
+    prc_pdf_node_path node_path;
 } prc_api_add_product_work;
 
 static int
@@ -3118,7 +3161,8 @@ prc_api_add_product_push(prc_context *ctx, prc_api_add_product_work **worklist,
     uint32_t curr_file_index, unsigned char *base_product_name,
     prc_api_transform incoming_transform, prc_asm_product_occurrence *product,
     uint32_t parent_biased_style_index, uint32_t parent_biased_style_file_index,
-    prc_api_product *product_tree, prc_api_object_style *parent_style)
+    prc_api_product *product_tree, prc_api_object_style *parent_style,
+    prc_pdf_node_path node_path)
 {
     if (*worklist_size >= *worklist_capacity)
     {
@@ -3152,6 +3196,7 @@ prc_api_add_product_push(prc_context *ctx, prc_api_add_product_work **worklist,
     (*worklist)[*worklist_size].parent_biased_style_file_index = parent_biased_style_file_index;
     (*worklist)[*worklist_size].product_tree = product_tree;
     (*worklist)[*worklist_size].parent_style = parent_style;
+    (*worklist)[*worklist_size].node_path = node_path;
     (*worklist_size)++;
     return 0;
 }
@@ -3220,7 +3265,7 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
     uint32_t parent_biased_style_index,
     uint32_t parent_biased_style_file_index,
     prc_api_product *product_tree, prc_api_child_reserve *reserve,
-    prc_api_object_style *parent_style)
+    prc_api_object_style *parent_style, prc_pdf_node_path incoming_node_path)
 {
     prc_data *data_in = (prc_data *)data;
     prc_api_add_product_work *worklist;
@@ -3238,7 +3283,7 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
     if (prc_api_add_product_push(ctx, &worklist, &worklist_size, &worklist_capacity,
             curr_file_index, base_product_name, incoming_transform, product,
             parent_biased_style_index, parent_biased_style_file_index,
-            product_tree, parent_style) < 0)
+            product_tree, parent_style, incoming_node_path) < 0)
     {
         prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_api_helper_add_product\n");
         prc_free(ctx, worklist);
@@ -3256,7 +3301,12 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
         uint32_t work_parent_biased_style_file_index = item.parent_biased_style_file_index;
         prc_api_product *work_product_tree = item.product_tree;
         prc_api_object_style *work_parent_style = item.parent_style;
+        prc_pdf_node_path work_node_path = item.node_path;
         uint8_t chain_located = 0;
+
+        /* Record only the actual ProductOccurrence in the assembly tree (not prototypes) */
+        prc_pdf_node_path_push(ctx, &work_node_path,
+            PRC_TYPE_ASM_ProductOccurrence, item.product->base.base.unique_id);
 
         for (;;)
         {
@@ -3462,6 +3512,9 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
                     result = code;
                     goto cleanup;
                 }
+
+                work_product_tree->node_path = work_node_path;
+
                 /* The behaviour is the occurrence's in the tree, not its last
                    prototype's: in 3D_PDF_Mounted_Airless_Sprayer_Maintenance.
                    stream-154 (prc-db) 206 prototypes are removed while the
@@ -3518,6 +3571,7 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
                     pmi_file_index = part_file_index;
                 }
                 work_product_tree->part = &reserve->parts[reserve->part_index];
+                memset(&work_product_tree->part->node_path, 0, sizeof(prc_pdf_node_path));
 
                 /* We may want to avoid adding this part if its name is null.
                    Capture the created part style so we can pass it to RIs. */
@@ -3533,10 +3587,22 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
                 }
                 reserve->part_index += 1;
 
-                /* Now add the rep items as children of the part.
-                    These effect the parts count */
+                /* Now add the rep items as children of the part. These effect the parts count */
                 if (part->num_rep_items > 0)
                 {
+                    prc_pdf_node_path part_base_path = work_node_path;
+
+                    if (part_base_path.depth == 2 || part_file_index != item.curr_file_index)
+                        part_base_path.depth = 0;
+
+                    if (data_in->file_struct[part_file_index].header != NULL)
+                    {
+                        part_base_path.fs_uid[0] = data_in->file_struct[part_file_index].header->unique_id_file.unique_id0;
+                        part_base_path.fs_uid[1] = data_in->file_struct[part_file_index].header->unique_id_file.unique_id1;
+                        part_base_path.fs_uid[2] = data_in->file_struct[part_file_index].header->unique_id_file.unique_id2;
+                        part_base_path.fs_uid[3] = data_in->file_struct[part_file_index].header->unique_id_file.unique_id3;
+                    }
+
                     work_product_tree->part->rep_items = &reserve->parts[reserve->part_index];
                     reserve->part_index += part->num_rep_items;
 
@@ -3545,7 +3611,8 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
                         code = prc_api_helper_add_ri(ctx, part_file_index,
                             &work_product_tree->part->rep_items[k],
                             &part->rep_items[k], work_parent_biased_style_index,
-                            work_parent_biased_style_file_index, reserve, part_style);
+                            work_parent_biased_style_file_index, reserve, part_style,
+                            part_base_path);
                         if (code < 0)
                         {
                             prc_error(ctx, code, "Failed in prc_api_helper_add_part\n");
@@ -3591,11 +3658,27 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
                     }
                     prc_api_helper_update_parent_style(ctx, child_product, file_index,
                         &work_parent_biased_style_index, &work_parent_biased_style_file_index);
+
+                    prc_pdf_node_path child_base_path = work_node_path;
+                    if (work_curr_file_index != item.curr_file_index &&
+                        data_in->file_struct[work_curr_file_index].header != NULL)
+                    {
+                        child_base_path.fs_uid[0] = data_in->file_struct[work_curr_file_index].header->unique_id_file.unique_id0;
+                        child_base_path.fs_uid[1] = data_in->file_struct[work_curr_file_index].header->unique_id_file.unique_id1;
+                        child_base_path.fs_uid[2] = data_in->file_struct[work_curr_file_index].header->unique_id_file.unique_id2;
+                        child_base_path.fs_uid[3] = data_in->file_struct[work_curr_file_index].header->unique_id_file.unique_id3;
+                        child_base_path.depth = 0;
+                    }
+                    else if (child_base_path.depth == 2)
+                    {
+                        child_base_path.depth = 0;
+                    }
+
                     /* pass product_style so child style nodes attach under this product's style */
                     if (prc_api_add_product_push(ctx, &worklist, &worklist_size, &worklist_capacity,
                             work_curr_file_index, NULL, new_transform, child_product,
                             work_parent_biased_style_index, work_parent_biased_style_file_index,
-                            &work_product_tree->children[k], product_style) < 0)
+                            &work_product_tree->children[k], product_style, child_base_path) < 0)
                     {
                         prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_api_helper_add_product\n");
                         result = PRC_ERROR_MEMORY;
@@ -3620,7 +3703,7 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
                 /* Add the base 3D PMI product and then the markups. We already grabbed
                    an extra node for the 3D PMI entry. It goes as the end */
                 code = prc_api_helper_add_markups(ctx, data, num_files, pmi_file_index,
-                    pmi_markups, reserve, work_product_tree);
+                    pmi_markups, reserve, work_product_tree, work_node_path);
                 if (code < 0)
                 {
                     prc_error(ctx, code, "Failed in prc_api_helper_add_markups\n");
@@ -3649,15 +3732,17 @@ prc_api_helper_first_node(prc_context *ctx, prc_api_data data, uint32_t num_file
     uint32_t root_files[PRC_API_MAX_MODEL_ROOTS];
     uint32_t num_roots, k;
     prc_api_transform product_transform; /* This keeps track of transforms through the prototypes */
+    prc_pdf_node_path root_path;
     int code;
 
-    /* Initialize our model node */
+    /* Initialize our model node (the top-level ModelFile wrapper has no PDF node path) */
     code = prc_api_helper_init_model_node(ctx, product_tree, files[last_file_index].model);
     if (code < 0)
     {
         prc_error(ctx, code, "Failed in prc_api_helper_init_model_node\n");
         return code;
     }
+    memset(&product_tree->node_path, 0, sizeof(prc_pdf_node_path));
 
     /* Special handling for the first case: the model node's children are
        the roots, side by side */
@@ -3669,6 +3754,8 @@ prc_api_helper_first_node(prc_context *ctx, prc_api_data data, uint32_t num_file
 
     for (k = 0; k < num_roots; k++)
     {
+        uint32_t rf = root_files[k];
+
         /* Start the recursion from each root */
         code = prc_api_set_transform_to_identity(ctx, &product_transform);
         if (code < 0)
@@ -3677,10 +3764,26 @@ prc_api_helper_first_node(prc_context *ctx, prc_api_data data, uint32_t num_file
             return code;
         }
 
+        /* Seed the PDF node path with this root's FileStructure unique_id_file */
+        memset(&root_path, 0, sizeof(prc_pdf_node_path));
+        if (files[rf].header != NULL)
+        {
+            root_path.fs_uid[0] = files[rf].header->unique_id_file.unique_id0;
+            root_path.fs_uid[1] = files[rf].header->unique_id_file.unique_id1;
+            root_path.fs_uid[2] = files[rf].header->unique_id_file.unique_id2;
+            root_path.fs_uid[3] = files[rf].header->unique_id_file.unique_id3;
+            root_path.valid = 1;
+        }
+
         /* pass NULL as parent_style for the top-level call */
-        prc_api_helper_add_product(ctx, data, num_files, root_files[k], NULL,
-            product_transform, root_products[k],
-            0, 0, &product_tree->children[k], reserve, NULL);
+        code = prc_api_helper_add_product(ctx, data, num_files, root_files[k], NULL,
+            product_transform, root_products[k], 0, 0, &product_tree->children[k],
+            reserve, NULL, root_path);
+        if (code != 0)
+        {
+            prc_error(ctx, code, "Failed in prc_api_helper_add_product\n");
+            return code;
+        }
     }
 
     return 0;
@@ -5198,3 +5301,310 @@ prc_api_written_by_nanoprc(prc_context *ctx, prc_api_data data_in)
        PRC_NANOPRC_FILE_MARK_TAG in prc_app_id.h). */
     return data->header->unique_id_file.unique_id0 == PRC_NANOPRC_FILE_MARK_TAG;
 }
+
+static int
+prc_pdf_hex_nibble(char c)
+{
+    if (c >= '0' && !(c > '9')) return c - '0';
+    if (c >= 'a' && !(c > 'f')) return c - 'a' + 10;
+    if (c >= 'A' && !(c > 'F')) return c - 'A' + 10;
+    return -1;
+}
+
+static int
+prc_pdf_read_single_node_block(prc_context *ctx, const uint8_t *byte_ptr,
+    size_t rem_bytes, prc_pdf_node_path *out_path, size_t *bytes_consumed)
+{
+    prc_bit_state rs;
+    uint8_t i;
+
+    memset(out_path, 0, sizeof(prc_pdf_node_path));
+    prc_init_bit_state(ctx, &rs, (uint8_t *)byte_ptr, rem_bytes);
+
+    for (i = 0; i != 4; i++)
+    {
+        out_path->fs_uid[i] = prc_bitread_uint32(ctx, &rs);
+        if (rs.overrun)
+            return -1;
+    }
+
+    while (rs.bit_count >= 16 && !((out_path->depth + 2) > PRC_PDF_MAX_NODE_PATH))
+    {
+        uint32_t entity_type = prc_bitread_uint32(ctx, &rs);
+        uint32_t entity_id;
+        if (rs.overrun)
+            break;
+
+        entity_id = prc_bitread_uint32(ctx, &rs);
+        if (rs.overrun)
+            break;
+
+        out_path->entity_ids[out_path->depth++] = entity_type;
+        out_path->entity_ids[out_path->depth++] = entity_id;
+
+        /* Only ProductOccurrence and RI_Set can have child steps in the same
+           block; any other entity type (BrepModel, PolyBrepModel, Markup, etc.)
+           is a leaf that terminates Block 1. */
+        if (entity_type != PRC_TYPE_ASM_ProductOccurrence &&
+            entity_type != PRC_TYPE_RI_Set)
+            break;
+    }
+
+    out_path->valid = (out_path->depth > 0) ? 1 : 0;
+
+    {
+        size_t total_bits = rem_bytes * 8;
+        size_t bits_read = total_bits - (size_t)rs.bit_count;
+        *bytes_consumed = (bits_read + 7) / 8;
+    }
+
+    return out_path->valid ? 0 : -1;
+}
+
+PRC_EXPORT int
+prc_api_pdf_node_path_equals(const prc_pdf_node_path *a, const prc_pdf_node_path *b)
+{
+    uint8_t i;
+
+    if (a == NULL || b == NULL)
+        return 0;
+    if (!a->valid || !b->valid)
+        return 0;
+    if (a->depth != b->depth)
+        return 0;
+
+    for (i = 0; i != 4; i++)
+    {
+        if (a->fs_uid[i] != b->fs_uid[i])
+            return 0;
+    }
+
+    for (i = 0; i != a->depth; i++)
+    {
+        if (a->entity_ids[i] != b->entity_ids[i])
+            return 0;
+    }
+
+    return 1;
+}
+
+PRC_EXPORT int
+prc_api_decode_pdf_node_path(prc_context *ctx, const char *pdf_n_str,
+    prc_pdf_node_path *out_node_path, prc_pdf_node_path *out_parent_path)
+{
+    const char *last_dot;
+    const char *hex_str;
+    size_t hex_len;
+    size_t byte_len;
+    uint8_t *buf;
+    size_t i;
+    size_t consumed = 0;
+
+    if (pdf_n_str == NULL || out_node_path == NULL)
+        return PRC_API_ERROR_PARAMETER;
+
+    memset(out_node_path, 0, sizeof(prc_pdf_node_path));
+    if (out_parent_path != NULL)
+        memset(out_parent_path, 0, sizeof(prc_pdf_node_path));
+
+    last_dot = strrchr(pdf_n_str, '.');
+    hex_str = (last_dot != NULL) ? (last_dot + 1) : pdf_n_str;
+
+    hex_len = strlen(hex_str);
+    if (hex_len == 0 || (hex_len % 2) != 0)
+        return PRC_API_ERROR_PARSER;
+
+    byte_len = hex_len / 2;
+    buf = (uint8_t *)prc_malloc(ctx, byte_len);
+    if (buf == NULL)
+        return PRC_API_ERROR_MEMORY;
+
+    for (i = 0; i != byte_len; i++)
+    {
+        int hi = prc_pdf_hex_nibble(hex_str[i * 2]);
+        int lo = prc_pdf_hex_nibble(hex_str[i * 2 + 1]);
+        if (hi == -1 || lo == -1)
+        {
+            prc_free(ctx, buf);
+            return PRC_API_ERROR_PARSER;
+        }
+        buf[i] = (uint8_t)((hi << 4) | lo);
+    }
+
+    if (prc_pdf_read_single_node_block(ctx, buf, byte_len, out_node_path, &consumed) != 0)
+    {
+        prc_free(ctx, buf);
+        return PRC_API_ERROR_PARSER;
+    }
+
+    if (consumed != byte_len && out_parent_path != NULL)
+    {
+        size_t consumed2 = 0;
+        if (prc_pdf_read_single_node_block(ctx, buf + consumed, byte_len - consumed,
+            out_parent_path, &consumed2) != 0)
+        {
+            prc_free(ctx, buf);
+            return PRC_API_ERROR_PARSER;
+        }
+    }
+
+    prc_free(ctx, buf);
+    return 0;
+}
+
+/* Iterative tree search matching decoded PDF paths against model_tree */
+PRC_EXPORT int
+prc_api_find_node_by_pdf_name(prc_context *ctx, prc_api_product *model_tree,
+    const char *pdf_n_str, prc_api_pdf_node_match *out_match)
+{
+    prc_pdf_node_path target_path;
+    prc_pdf_node_path parent_path;
+    prc_api_product **prod_stack;
+    size_t prod_size = 0;
+    size_t prod_cap = 64;
+    int code;
+
+    if (model_tree == NULL || pdf_n_str == NULL || out_match == NULL)
+        return PRC_API_ERROR_PARAMETER;
+
+    memset(out_match, 0, sizeof(prc_api_pdf_node_match));
+
+    code = prc_api_decode_pdf_node_path(ctx, pdf_n_str, &target_path, &parent_path);
+    if (code != 0)
+        return code;
+
+    prod_stack = (prc_api_product **)prc_malloc(ctx, prod_cap * sizeof(prc_api_product *));
+    if (prod_stack == NULL)
+        return PRC_API_ERROR_MEMORY;
+
+    prod_stack[prod_size++] = model_tree;
+
+    while (prod_size > 0)
+    {
+        prc_api_product *prod = prod_stack[--prod_size];
+        size_t k;
+
+        /* 1. Check product itself */
+        if (prc_api_pdf_node_path_equals(&prod->node_path, &target_path))
+        {
+            out_match->kind = PRC_API_PDF_MATCH_PRODUCT;
+            out_match->product = prod;
+            prc_free(ctx, prod_stack);
+            return 0;
+        }
+
+        /* 2. Check markups on this product / 3D PMI node */
+        if (prod->markup != NULL && prod->num_markups > 0)
+        {
+            uint32_t m;
+            for (m = 0; m != prod->num_markups; m++)
+            {
+                if (prc_api_pdf_node_path_equals(&prod->markup[m].node_path, &target_path))
+                {
+                    if (!parent_path.valid || prc_api_pdf_node_path_equals(&prod->node_path, &parent_path))
+                    {
+                        out_match->kind = PRC_API_PDF_MATCH_MARKUP;
+                        out_match->product = prod;
+                        out_match->markup = &prod->markup[m];
+                        prc_free(ctx, prod_stack);
+                        return 0;
+                    }
+                }
+            }
+        }
+
+        /* 3. Check representation items (including nested RI_Sets) under prod->part */
+        if (prod->part != NULL && prod->part->rep_items != NULL && prod->part->num_rep_items > 0)
+        {
+            prc_api_part **ri_stack;
+            size_t ri_size = 0;
+            size_t ri_cap = 32;
+
+            ri_stack = (prc_api_part **)prc_malloc(ctx, ri_cap * sizeof(prc_api_part *));
+            if (ri_stack == NULL)
+            {
+                prc_free(ctx, prod_stack);
+                return PRC_API_ERROR_MEMORY;
+            }
+
+            for (k = 0; k != prod->part->num_rep_items; k++)
+            {
+                if (ri_size == ri_cap)
+                {
+                    prc_api_part **grown;
+                    ri_cap *= 2;
+                    grown = (prc_api_part **)prc_realloc(ctx, ri_stack, ri_cap * sizeof(prc_api_part *));
+                    if (grown == NULL)
+                    {
+                        prc_free(ctx, ri_stack);
+                        prc_free(ctx, prod_stack);
+                        return PRC_API_ERROR_MEMORY;
+                    }
+                    ri_stack = grown;
+                }
+                ri_stack[ri_size++] = &prod->part->rep_items[k];
+            }
+
+            while (ri_size > 0)
+            {
+                prc_api_part *ri = ri_stack[--ri_size];
+                size_t r;
+
+                if (prc_api_pdf_node_path_equals(&ri->node_path, &target_path))
+                {
+                    if (!parent_path.valid || prc_api_pdf_node_path_equals(&prod->node_path, &parent_path))
+                    {
+                        out_match->kind = PRC_API_PDF_MATCH_PART;
+                        out_match->product = prod;
+                        out_match->part = ri;
+                        prc_free(ctx, ri_stack);
+                        prc_free(ctx, prod_stack);
+                        return 0;
+                    }
+                }
+
+                for (r = 0; r != ri->num_rep_items; r++)
+                {
+                    if (ri_size == ri_cap)
+                    {
+                        prc_api_part **grown;
+                        ri_cap *= 2;
+                        grown = (prc_api_part **)prc_realloc(ctx, ri_stack, ri_cap * sizeof(prc_api_part *));
+                        if (grown == NULL)
+                        {
+                            prc_free(ctx, ri_stack);
+                            prc_free(ctx, prod_stack);
+                            return PRC_API_ERROR_MEMORY;
+                        }
+                        ri_stack = grown;
+                    }
+                    ri_stack[ri_size++] = &ri->rep_items[r];
+                }
+            }
+
+            prc_free(ctx, ri_stack);
+        }
+
+        /* 4. Push child products */
+        for (k = 0; k != prod->num_children; k++)
+        {
+            if (prod_size == prod_cap)
+            {
+                prc_api_product **grown;
+                prod_cap *= 2;
+                grown = (prc_api_product **)prc_realloc(ctx, prod_stack, prod_cap * sizeof(prc_api_product *));
+                if (grown == NULL)
+                {
+                    prc_free(ctx, prod_stack);
+                    return PRC_API_ERROR_MEMORY;
+                }
+                prod_stack = grown;
+            }
+            prod_stack[prod_size++] = &prod->children[k];
+        }
+    }
+
+    prc_free(ctx, prod_stack);
+    return 0;
+}
+

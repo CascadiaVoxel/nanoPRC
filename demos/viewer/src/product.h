@@ -109,6 +109,11 @@ public:
      static uint64_t cpuPickStoredBytes();
      static uint32_t cpuPickSkippedProductCount();
 
+     void setPdfNodePath(const prc_pdf_node_path &p) { _nodePath = p; }
+     void setPdfParentNodePath(const prc_pdf_node_path &p) { _parentNodePath = p; }
+     const prc_pdf_node_path &pdfNodePath() const { return _nodePath; }
+     const prc_pdf_node_path &pdfParentNodePath() const { return _parentNodePath; }
+
     void attach(prc_context *ctx, prc_api_data data, const prc_api_tess *tess, Graphics2D &textRenderer);
     void attachTextContent(prc_context *ctx, prc_api_data data, const prc_api_tess *tess, Graphics2D &textRenderer);
     void setAttributes(prc_api_attributes *attributes);
@@ -124,6 +129,10 @@ public:
     constexpr void setHighlighted(bool highlighted) { _highlighted = highlighted; }
     constexpr bool highlighted() const { return _highlighted; }
     constexpr bool hasTransparency() const { return _hasTransparency; }
+
+    void captureBaseViewState();
+    void resetToBaseViewState();
+    void applyOpacityOverride(float opacity);
 
     constexpr void setModel(const Matrix4 &m)
     {
@@ -150,10 +159,9 @@ public:
     Product();
     Product(const Product &) = delete;
     ~Product();
-
+     
 private:
     bool _enabled;
-
     char *_name;
     Product *_parent;
     bool _isPartNode;
@@ -178,6 +186,11 @@ private:
     Material *_material;
     uint32_t _numMaterials; /* Each face can have its own material. */
 
+    bool _baseEnabled;
+    bool _baseHasTransparency;
+    Matrix4 _baseModel;
+    std::vector<float> _baseMaterialAlphas;
+
     Material *_textMaterial;
 
     /* CPU copies for debug picking/introspection. */
@@ -198,6 +211,9 @@ private:
     bool _isText;           // Markup text: drawn last, in front of everything, by renderText
 
     void uploadGPU(uint32_t num_vertices, prc_api_vertex *vertices_in, std::vector<unsigned int> &indices_in);
+
+    prc_pdf_node_path _nodePath;        /* the node's own node_path */
+    prc_pdf_node_path _parentNodePath;  /* populated for markups so two-block markup /NA entries verify their owning 3D PMI / ProductOccurrence too */
 
 };
 

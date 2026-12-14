@@ -263,6 +263,7 @@ typedef struct prc_api_node_array_s
     char *name;
     double opacity;
     uint8_t visible;
+    uint8_t has_transform;
     double transform[12];
 } prc_api_node_array;
 

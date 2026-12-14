@@ -3304,6 +3304,10 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
         prc_pdf_node_path work_node_path = item.node_path;
         uint8_t chain_located = 0;
 
+        /* Record only the actual ProductOccurrence in the assembly tree (not prototypes) */
+        prc_pdf_node_path_push(ctx, &work_node_path,
+            PRC_TYPE_ASM_ProductOccurrence, item.product->base.base.unique_id);
+
         for (;;)
         {
             uint32_t number_of_child_product_occurrences =
@@ -3326,10 +3330,6 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
             uint8_t wants_cross_file_ref = 0;
             char *base_name;
             prc_api_object_style *product_style;
-
-            /* Record this ProductOccurrence's (type, unique_id) pair in the PDF node path */
-            prc_pdf_node_path_push(ctx, &work_node_path,
-                PRC_TYPE_ASM_ProductOccurrence, work_product->base.base.unique_id);
 
             if (work_base_product_name != NULL)
             {
@@ -3491,15 +3491,6 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
                     goto cleanup;
                 }
 
-                /* If prototype crosses into a different FileStructure, update fs_uid */
-                if (file_index != work_curr_file_index && data_in->file_struct[file_index].header != NULL)
-                {
-                    work_node_path.fs_uid[0] = data_in->file_struct[file_index].header->unique_id_file.unique_id0;
-                    work_node_path.fs_uid[1] = data_in->file_struct[file_index].header->unique_id_file.unique_id1;
-                    work_node_path.fs_uid[2] = data_in->file_struct[file_index].header->unique_id_file.unique_id2;
-                    work_node_path.fs_uid[3] = data_in->file_struct[file_index].header->unique_id_file.unique_id3;
-                }
-
                 /* Tail case: same product_tree, follow the prototype chain
                    in place instead of recursing. */
                 work_curr_file_index = file_index;
@@ -3596,18 +3587,15 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
                 }
                 reserve->part_index += 1;
 
-                /* Now add the rep items as children of the part.
-                    These effect the parts count */
+                /* Now add the rep items as children of the part. These effect the parts count */
                 if (part->num_rep_items > 0)
                 {
                     prc_pdf_node_path part_base_path = work_node_path;
 
-                    /* Top-level root ProductOccurrence is omitted from its own RI paths */
-                    if (part_base_path.depth == 2)
+                    if (part_base_path.depth == 2 || part_file_index != item.curr_file_index)
                         part_base_path.depth = 0;
 
-                    if (part_file_index != work_curr_file_index &&
-                        data_in->file_struct[part_file_index].header != NULL)
+                    if (data_in->file_struct[part_file_index].header != NULL)
                     {
                         part_base_path.fs_uid[0] = data_in->file_struct[part_file_index].header->unique_id_file.unique_id0;
                         part_base_path.fs_uid[1] = data_in->file_struct[part_file_index].header->unique_id_file.unique_id1;
@@ -3670,11 +3658,27 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
                     }
                     prc_api_helper_update_parent_style(ctx, child_product, file_index,
                         &work_parent_biased_style_index, &work_parent_biased_style_file_index);
+
+                    prc_pdf_node_path child_base_path = work_node_path;
+                    if (work_curr_file_index != item.curr_file_index &&
+                        data_in->file_struct[work_curr_file_index].header != NULL)
+                    {
+                        child_base_path.fs_uid[0] = data_in->file_struct[work_curr_file_index].header->unique_id_file.unique_id0;
+                        child_base_path.fs_uid[1] = data_in->file_struct[work_curr_file_index].header->unique_id_file.unique_id1;
+                        child_base_path.fs_uid[2] = data_in->file_struct[work_curr_file_index].header->unique_id_file.unique_id2;
+                        child_base_path.fs_uid[3] = data_in->file_struct[work_curr_file_index].header->unique_id_file.unique_id3;
+                        child_base_path.depth = 0;
+                    }
+                    else if (child_base_path.depth == 2)
+                    {
+                        child_base_path.depth = 0;
+                    }
+
                     /* pass product_style so child style nodes attach under this product's style */
                     if (prc_api_add_product_push(ctx, &worklist, &worklist_size, &worklist_capacity,
                             work_curr_file_index, NULL, new_transform, child_product,
                             work_parent_biased_style_index, work_parent_biased_style_file_index,
-                            &work_product_tree->children[k], product_style, work_node_path) < 0)
+                            &work_product_tree->children[k], product_style, child_base_path) < 0)
                     {
                         prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_api_helper_add_product\n");
                         result = PRC_ERROR_MEMORY;

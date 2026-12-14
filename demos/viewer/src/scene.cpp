@@ -896,16 +896,41 @@ void Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
 
 void Scene::applyViewNodeOverrides(int viewIndex)
 {
+    for (uint32_t p = 0; p != _nproducts; p++)
+        _products[p].resetToBaseViewState();
+
     if (viewIndex < 0 || static_cast<size_t>(viewIndex) >= _viewNodeOverrides.size())
         return;
 
     const std::vector<ViewNodeOverride> &overrides = _viewNodeOverrides[viewIndex];
-    for (size_t i = 0; i < overrides.size(); i++)
+
+    /* Pass 1: apply transforms, opacities, and visible=0 hides */
+    for (size_t i = 0; i != overrides.size(); i++)
     {
         const ViewNodeOverride &ov = overrides[i];
-        if (ov.product != nullptr)
+        if (ov.product == nullptr)
+            continue;
+
+        if (ov.hasTransform)
+            ov.product->setModel(ov.transform);
+        if (ov.hasOpacity)
+            ov.product->applyOpacityOverride(ov.opacity);
+        if (!ov.visible)
+            ov.product->setEnabled(false);
+    }
+
+    /* Pass 2: apply visible=1 shows and keep ancestor chain enabled so
+       Product::render reaches visible children inside a hidden assembly */
+    for (size_t i = 0; i != overrides.size(); i++)
+    {
+        const ViewNodeOverride &ov = overrides[i];
+        if (ov.product == nullptr || !ov.visible)
+            continue;
+
+        ov.product->setEnabled(true);
+        for (Product *parent = ov.product->parent(); parent != nullptr; parent = parent->parent())
         {
-            ov.product->setEnabled(ov.visible);
+            parent->setEnabled(true);
         }
     }
 }
@@ -1332,16 +1357,15 @@ void Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
                                     break;
                                 }
                             }
-                            ov.hasTransform = anyNonZero;
+                            ov.hasTransform = (entry.has_transform != 0);
                             ov.transform = Matrix4(1.0f);
-                            if (anyNonZero)
+                            if (ov.hasTransform)
                             {
                                 ov.transform.columns[0] = Vector4((float)entry.transform[0], (float)entry.transform[1], (float)entry.transform[2], 0.0f);
                                 ov.transform.columns[1] = Vector4((float)entry.transform[3], (float)entry.transform[4], (float)entry.transform[5], 0.0f);
                                 ov.transform.columns[2] = Vector4((float)entry.transform[6], (float)entry.transform[7], (float)entry.transform[8], 0.0f);
                                 ov.transform.columns[3] = Vector4((float)entry.transform[9], (float)entry.transform[10], (float)entry.transform[11], 1.0f);
                             }
-
                             _viewNodeOverrides[i].push_back(ov);
                             break;
                         }

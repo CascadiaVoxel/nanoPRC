@@ -79,8 +79,9 @@ main(void)
 {
     PRC_TEST_BEGIN("Datalogics mkpstipple files: markup held by a part definition");
 
-    printf("  mkpgate-bare, mkpgate-annot: one markup\n");
-    check("mkpgate-bare.prc", 1);
+    printf("  mkpgate-bare: no markup, as in Acrobat (no MKP_AnnotationItem names it)\n");
+    check("mkpgate-bare.prc", 0);
+    printf("  mkpgate-annot: one markup\n");
     check("mkpgate-annot.prc", 1);
     printf("  mkpstip-control, -entity, -table: one markup\n");
     check("mkpstip-control.prc", 1);

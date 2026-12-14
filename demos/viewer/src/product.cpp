@@ -1410,8 +1410,64 @@ void Product::setAttributes(prc_api_attributes *attributes)
     _numAttributes = static_cast<uint32_t>(_attributes.size());
 }
 
+void Product::captureBaseViewState()
+{
+    _baseEnabled = _enabled;
+    _baseHasTransparency = _hasTransparency;
+    _baseModel = _model;
+    _baseMaterialAlphas.resize(_numMaterials);
+    for (uint32_t i = 0; i != _numMaterials; i++)
+    {
+        _baseMaterialAlphas[i] = _material[i].alpha;
+    }
+}
+
+void Product::resetToBaseViewState()
+{
+    _enabled = _baseEnabled;
+    _hasTransparency = _baseHasTransparency;
+    _model = _baseModel;
+    _dirty = true;
+
+    uint32_t count = static_cast<uint32_t>(_baseMaterialAlphas.size());
+    if (count > _numMaterials)
+        count = _numMaterials;
+
+    for (uint32_t i = 0; i != count; i++)
+    {
+        _material[i].alpha = _baseMaterialAlphas[i];
+    }
+}
+
+void Product::applyOpacityOverride(float opacity)
+{
+    if (opacity < 0.0f)
+        opacity = 0.0f;
+    if (opacity > 1.0f)
+        opacity = 1.0f;
+
+    if (_numMaterials > 0 && _material != nullptr)
+    {
+        for (uint32_t i = 0; i != _numMaterials; i++)
+        {
+            _material[i].alpha = opacity;
+        }
+        if (opacity < 0.999f)
+            _hasTransparency = true;
+    }
+
+    for (uint32_t i = 0; i != _nchildren; i++)
+    {
+        if (_children[i] != nullptr)
+            _children[i]->applyOpacityOverride(opacity);
+    }
+}
+
 Product::Product() :
     _enabled(true),
+    _baseEnabled(true),
+    _baseHasTransparency(false),
+    _baseModel(1.0f),
     _name(nullptr),
     _parent(nullptr),
     _isPartNode(false),

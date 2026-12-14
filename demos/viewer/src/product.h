@@ -130,6 +130,10 @@ public:
     constexpr bool highlighted() const { return _highlighted; }
     constexpr bool hasTransparency() const { return _hasTransparency; }
 
+    void captureBaseViewState();
+    void resetToBaseViewState();
+    void applyOpacityOverride(float opacity);
+
     constexpr void setModel(const Matrix4 &m)
     {
         _model = m;
@@ -155,10 +159,9 @@ public:
     Product();
     Product(const Product &) = delete;
     ~Product();
-
+     
 private:
     bool _enabled;
-
     char *_name;
     Product *_parent;
     bool _isPartNode;
@@ -182,6 +185,11 @@ private:
 
     Material *_material;
     uint32_t _numMaterials; /* Each face can have its own material. */
+
+    bool _baseEnabled;
+    bool _baseHasTransparency;
+    Matrix4 _baseModel;
+    std::vector<float> _baseMaterialAlphas;
 
     Material *_textMaterial;
 

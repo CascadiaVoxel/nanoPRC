@@ -1200,6 +1200,9 @@ void Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
     convertTree(ctx, data, model_tree, &_products[0], _products,
         &product_index, &min_bound, &max_bound, &font_atlas_created);
 
+    for (uint32_t p = 0; p != _nproducts; p++)
+        _products[p].captureBaseViewState();
+
     _bbox_min[0] = min_bound.x;
     _bbox_min[1] = min_bound.y;
     _bbox_min[2] = min_bound.z;
@@ -1316,8 +1319,29 @@ void Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
                             ViewNodeOverride ov;
                             ov.product = &_products[p];
                             ov.visible = (entry.visible != 0);
-                            ov.opacity = entry.opacity;
-                            memcpy(ov.transform, entry.transform, sizeof(double) * 12);
+
+                            ov.hasOpacity = (entry.opacity >= 0.0 && entry.opacity < 0.999);
+                            ov.opacity = static_cast<float>(entry.opacity);
+
+                            bool anyNonZero = false;
+                            for (int m = 0; m != 12; m++)
+                            {
+                                if (entry.transform[m] != 0.0)
+                                {
+                                    anyNonZero = true;
+                                    break;
+                                }
+                            }
+                            ov.hasTransform = anyNonZero;
+                            ov.transform = Matrix4(1.0f);
+                            if (anyNonZero)
+                            {
+                                ov.transform.columns[0] = Vector4((float)entry.transform[0], (float)entry.transform[1], (float)entry.transform[2], 0.0f);
+                                ov.transform.columns[1] = Vector4((float)entry.transform[3], (float)entry.transform[4], (float)entry.transform[5], 0.0f);
+                                ov.transform.columns[2] = Vector4((float)entry.transform[6], (float)entry.transform[7], (float)entry.transform[8], 0.0f);
+                                ov.transform.columns[3] = Vector4((float)entry.transform[9], (float)entry.transform[10], (float)entry.transform[11], 1.0f);
+                            }
+
                             _viewNodeOverrides[i].push_back(ov);
                             break;
                         }

@@ -136,8 +136,10 @@ private:
     {
         Product *product;
         bool visible;
-        double opacity;
-        double transform[12];
+        bool hasOpacity;
+        float opacity;
+        bool hasTransform;
+        Matrix4 transform;
     };
     std::vector<std::vector<ViewNodeOverride>> _viewNodeOverrides;
 

@@ -110,6 +110,21 @@ test_intersection(void)
     PRC_ASSERT_NEAR(start, 0.0, EPS);
     PRC_ASSERT_NEAR(end, 4.0, EPS);
 
+    /* A curve that runs the other way: implicit parameter = coeff_a x parameter + coeff_b (6.3.4.3), here
+       4 - parameter, so the curve starts at the last crossing point and ends at the first */
+    inter.parameterization.interval.min_value = 0.0;
+    inter.parameterization.interval.max_value = 4.0;
+    inter.parameterization.coeff_a = -1.0;
+    inter.parameterization.coeff_b = 4.0;
+    p = eval_at(NULL, &curve, 4.0, &start, &end, &num);
+    PRC_ASSERT_NEAR(start, 4.0, EPS);
+    PRC_ASSERT_NEAR(end, 0.0, EPS);
+    PRC_ASSERT_NEAR(p.z, 5.0, EPS);
+    p = eval_at(NULL, &curve, 0.0, NULL, NULL, NULL);
+    PRC_ASSERT_NEAR(p.x, 0.0, EPS);
+    inter.parameterization.coeff_a = 0.0;
+    inter.parameterization.coeff_b = 0.0;
+
     /* No crossing points: an error, not a crash */
     inter.number_of_crossings = 0;
     {

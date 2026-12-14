@@ -948,32 +948,46 @@ prc_evaluate_blend02_boundary(prc_context *ctx, void *params, double input)
     return output;
 }
 
-/* The parameter range to sample: the curve's own interval, held inside the
-   range the crossing points cover (nothing is known outside it). */
+/* The range to sample, as the implicit parameters the crossing points are given in: the curve's interval run
+   through its parameterization (implicit = coeff_a x parameter + coeff_b, ISO 14739-1 6.3.4.3), each end held inside
+   the range the crossing points cover (nothing is known outside it). With a negative coeff_a start is above end:
+   that is the direction the curve runs. A coeff_a of 0, or an interval that is empty, gives the crossing points' own
+   range. */
 static void
-prc_intersection_range(const prc_crv_intersection *inter, double *lo, double *hi)
+prc_intersection_range(const prc_crv_intersection *inter, double *start, double *end)
 {
     double first = inter->crossing_points[0].parameter;
     double last = inter->crossing_points[inter->number_of_crossings - 1].parameter;
     double a = inter->parameterization.interval.min_value;
     double b = inter->parameterization.interval.max_value;
+    double ca = inter->parameterization.coeff_a;
+    double cb = inter->parameterization.coeff_b;
+    double s0, s1;
 
-    if (!(b > a) || a < first || b > last)
+    if (ca == 0.0)
     {
-        if (!(b > a))
-        {
-            a = first;
-            b = last;
-        }
-        else
-        {
-            if (a < first) a = first;
-            if (b > last) b = last;
-            if (!(b > a)) { a = first; b = last; }
-        }
+        ca = 1.0;
+        cb = 0.0;
     }
-    *lo = a;
-    *hi = b;
+    if (!(b > a))
+    {
+        *start = first;
+        *end = last;
+        return;
+    }
+    s0 = ca * a + cb;
+    s1 = ca * b + cb;
+    if (s0 < first) s0 = first;
+    if (s0 > last) s0 = last;
+    if (s1 < first) s1 = first;
+    if (s1 > last) s1 = last;
+    if (s0 == s1)
+    {
+        s0 = first;
+        s1 = last;
+    }
+    *start = s0;
+    *end = s1;
 }
 
 /* Evaluate an intersection curve at a single point.
@@ -2419,8 +2433,9 @@ prc_get_curve_eval_func(prc_context *ctx, prc_ptr_curve *curve,
                 return code;
         }
         prc_intersection_range(inter, &lo, &hi);
-        *min_u = lo;
-        *max_u = hi;
+        /* The range of the implicit parameter, whichever way the curve runs through it */
+        *min_u = lo < hi ? lo : hi;
+        *max_u = lo < hi ? hi : lo;
         return 0;
     }
     case PRC_TYPE_CRV_NURBS:

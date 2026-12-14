@@ -398,6 +398,10 @@ void prc_get_curve_periodicity(prc_context *ctx, prc_ptr_curve *curve, uint8_t *
 prc_vec3 prc_exact_geom_apply_transform(prc_context *ctx, const prc_exact_geom_transform *exact_geom_trans, prc_vec3 point);
 int prc_exact_geom_set_transform(prc_context *ctx, prc_exact_geom_transform *exact_geom_trans, const prc_trans_3d *prc_trans);
 int prc_invert_exact_transform(prc_context *ctx, prc_exact_geom_transform *transform_in, prc_exact_geom_transform *inverse_transform_out);
+
+/* The closest point of a plane, cylinder, sphere or torus to a point, in closed form: 1 and *out set, or 0 when the surface is of
+   another type or the point is on its axis or at its centre (the closest point is then not unique) */
+int prc_project_onto_blend_bound_analytic(prc_context *ctx, prc_type_surf *surf, prc_vec3 point, prc_vec3 *out);
 int prc_apply_math_transform(prc_context *ctx, prc_math_fct_3d *function, prc_vec3 base_point, prc_vec3 *output);
 void prc_bspline_basis_funs(uint32_t span, double u, uint32_t degree, const double *knots, double *N);
 

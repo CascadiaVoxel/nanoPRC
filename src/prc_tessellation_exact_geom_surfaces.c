@@ -496,6 +496,107 @@ prc_get_surface_eval_func(prc_context *ctx, prc_type_surf *surface,
 }
 
 
+/* The closest point of a plane, cylinder, sphere or torus to a point, in closed form: the point taken into the
+   surface's own frame, moved onto the surface there, and taken back out. The blend evaluation asks for this twice
+   for every point it evaluates, and the numeric projection it replaces (a 32 x 32 search and a refinement, every
+   time) made a blend face cost minutes. These are the surfaces a blend runs between in practice. It gives the
+   closest point of the whole surface, where the numeric one searched the domain of the surface given, which a blend's
+   bound reaches past. Returns 0 when not done (another type, or a point on the axis or at the centre, where the
+   closest point is not unique), so the numeric projection is used. */
+int
+prc_project_onto_blend_bound_analytic(prc_context *ctx, prc_type_surf *surf, prc_vec3 point, prc_vec3 *out)
+{
+    prc_exact_geom_transform *xf = NULL;
+    prc_exact_geom_transform inverse;
+    prc_vec3 local, closest = { 0.0, 0.0, 0.0 };
+    double rho, len;
+
+    switch (surf->surface_type)
+    {
+    case PRC_TYPE_SURF_Plane:
+        if (surf->surf_plane == NULL)
+            return 0;
+        xf = &surf->surf_plane->exact_geom_transform;
+        break;
+    case PRC_TYPE_SURF_Cylinder:
+        if (surf->surf_cylinder == NULL)
+            return 0;
+        xf = surf->surf_cylinder->has_transform ? &surf->surf_cylinder->exact_geom_transform : NULL;
+        break;
+    case PRC_TYPE_SURF_Sphere:
+        if (surf->surf_sphere == NULL)
+            return 0;
+        xf = surf->surf_sphere->has_transform ? &surf->surf_sphere->exact_geom_transform : NULL;
+        break;
+    case PRC_TYPE_SURF_Torus:
+        if (surf->surf_torus == NULL)
+            return 0;
+        xf = surf->surf_torus->has_transform ? &surf->surf_torus->exact_geom_transform : NULL;
+        break;
+    default:
+        return 0;
+    }
+
+    local = point;
+    if (xf != NULL && !xf->is_identity)
+    {
+        if (prc_invert_exact_transform(ctx, xf, &inverse) < 0)
+            return 0;
+        local = prc_exact_geom_apply_transform(ctx, &inverse, point);
+    }
+
+    switch (surf->surface_type)
+    {
+    case PRC_TYPE_SURF_Plane:
+        closest.x = local.x;
+        closest.y = local.y;
+        closest.z = 0.0;
+        break;
+    case PRC_TYPE_SURF_Cylinder:
+        rho = sqrt(local.x * local.x + local.y * local.y);
+        if (rho < 1e-14)
+            return 0;
+        closest.x = surf->surf_cylinder->radius * local.x / rho;
+        closest.y = surf->surf_cylinder->radius * local.y / rho;
+        closest.z = local.z;
+        break;
+    case PRC_TYPE_SURF_Sphere:
+        len = sqrt(local.x * local.x + local.y * local.y + local.z * local.z);
+        if (len < 1e-14)
+            return 0;
+        closest.x = surf->surf_sphere->radius * local.x / len;
+        closest.y = surf->surf_sphere->radius * local.y / len;
+        closest.z = surf->surf_sphere->radius * local.z / len;
+        break;
+    default: /* torus */
+    {
+        prc_vec3 ring, w;
+
+        rho = sqrt(local.x * local.x + local.y * local.y);
+        if (rho < 1e-14)
+            return 0;
+        ring.x = surf->surf_torus->major_radius * local.x / rho;
+        ring.y = surf->surf_torus->major_radius * local.y / rho;
+        ring.z = 0.0;
+        w.x = local.x - ring.x;
+        w.y = local.y - ring.y;
+        w.z = local.z;
+        len = sqrt(w.x * w.x + w.y * w.y + w.z * w.z);
+        if (len < 1e-14)
+            return 0;
+        closest.x = ring.x + surf->surf_torus->minor_radius * w.x / len;
+        closest.y = ring.y + surf->surf_torus->minor_radius * w.y / len;
+        closest.z = ring.z + surf->surf_torus->minor_radius * w.z / len;
+        break;
+    }
+    }
+
+    if (xf != NULL && !xf->is_identity)
+        closest = prc_exact_geom_apply_transform(ctx, xf, closest);
+    *out = closest;
+    return 1;
+}
+
 /* Projects center onto whichever of bound_surface/bound_curve is present (exactly one
    shall be non-NULL per the spec). A bound given by reference is looked up in the body's tables. */
 static int
@@ -531,6 +632,10 @@ prc_project_onto_blend_bound(prc_context *ctx, prc_ptr_surface *bound_surface,
     if (bound_surf != NULL && bound_surf->surface_type != PRC_TYPE_ROOT)
     {
         surface_func eval_func = NULL;
+
+        if (prc_project_onto_blend_bound_analytic(ctx, bound_surf, center, out))
+            return 0;
+
         void *eval_params = NULL;
         prc_surface_sampling_info sampling_info = { 0 };
         prc_surface_params surf_params = { 0 };

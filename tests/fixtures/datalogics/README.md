@@ -22,12 +22,16 @@ about the line stipple (extra-data type 12) in markup tessellation. The README i
 
 In every file the markup (MKP_Markup entities, each with its own TESS_Markup) is held by the slab's PartDefinition and
 not by a product occurrence. `tests/unit/test_datalogics_markup_on_part_files.c` checks that nanoPRC gives each file a
-3D PMI node, with the number of markups below, each markup naming a tessellation. It does not check the dashes: the
-comparison with Acrobat's drawing of them has not been made.
+3D PMI node, with the number of markups below, each markup naming a tessellation. Acrobat draws the markup of a
+part definition only where an MKP_AnnotationItem names it, so `mkpgate-bare` has none.
+`tests/unit/test_datalogics_markup_stipple_files.c` checks the dashes against the README's account of what Acrobat
+draws: the stipple in the entity's own form, the style counted from 1, only the proportions of the line pattern, 29
+repeats on each segment. It counts dashes and checks no length: the picture itself has not been compared.
 
 | Files | Markups |
 |---|---|
-| `mkpgate-bare.prc`, `mkpgate-annot.prc`, `mkpstip-control.prc`, `mkpstip-entity.prc`, `mkpstip-table.prc` | 1 each |
+| `mkpgate-annot.prc`, `mkpstip-control.prc`, `mkpstip-entity.prc`, `mkpstip-table.prc` | 1 each |
+| `mkpgate-bare.prc` | none: no MKP_AnnotationItem names the markup |
 | `mkpstip-r5-index.prc`, `mkpstip-r5-nopat.prc` | 6 each |
 | `mkpstip-r6-seglen.prc` | 2 |
 

@@ -3633,6 +3633,102 @@ prc_api_style_names_texture(prc_data *data, uint32_t file_index, int32_t style_i
             PRC_texture_mapping_attributes_diffuse) ? 1 : 0;
 }
 
+/* Adobe Acrobat takes from the line pattern of a stipple only the proportions of its dashes and gaps, and fits
+   about 29 repeats of the pattern to each segment of a polyline whatever the segment's length (Datalogics'
+   mkpstip-r6-seglen files, 10 December 2026; the 29 was measured on screenshots) */
+#define PRC_MARKUP_DASH_REPEATS 29
+
+/* The dash and gap lengths, alternately, of the line pattern that the start of a line stipple names. The inner
+   code of the start is a line style counted from 1; code 0 gives a dash and a gap of equal length of Acrobat's
+   own, with or without line patterns in the file. A style that names no line pattern takes the first pattern of
+   the file, and where the file has none the line is solid (*count is 0), as it is for a style the file does
+   not have (Datalogics' mkpstip-r5-index and -r5-nopat files). */
+static const double *
+prc_api_markup_dash_pattern(const prc_file_struct_internal_global_data *global_data, uint32_t stipple_code,
+    uint32_t *count)
+{
+    static const double equal[2] = { 1.0, 1.0 };
+    const prc_graph_line_pattern *pattern;
+    uint32_t pattern_index, k;
+    double sum = 0.0;
+
+    *count = 0;
+    if (stipple_code == 0)
+    {
+        *count = 2;
+        return equal;
+    }
+    if (global_data->styles == NULL || stipple_code > global_data->style_count ||
+        global_data->line_patterns == NULL || global_data->line_pattern_count == 0)
+        return NULL;
+    pattern_index = global_data->styles[stipple_code - 1].biased_pattern_index;
+    if (pattern_index == 0 || pattern_index > global_data->line_pattern_count)
+        pattern_index = 1;
+    pattern = &global_data->line_patterns[pattern_index - 1];
+    if (pattern->lengths == NULL || pattern->number_of_elements < 2)
+        return NULL;
+    for (k = 0; k < pattern->number_of_elements; k++)
+        if (pattern->lengths[k] > 0.0)
+            sum += pattern->lengths[k];
+    if (!(sum > 0.0))
+        return NULL;
+    *count = pattern->number_of_elements;
+    return pattern->lengths;
+}
+
+/* The dashes of a polyline of n points (closed: its last point joins its first), as pairs of points. They are
+   written to out, or only counted where out is NULL. Returns the number of points. */
+static uint32_t
+prc_api_markup_dashes(const prc_vec3 *points, const uint32_t *indices, uint32_t n, int closed,
+    const double *lengths, uint32_t number_of_lengths, prc_api_vertex *out)
+{
+    double sum = 0.0;
+    uint32_t segments, s, r, e, emitted = 0;
+
+    for (e = 0; e < number_of_lengths; e++)
+        if (lengths[e] > 0.0)
+            sum += lengths[e];
+    if (!(sum > 0.0) || n < 2)
+        return 0;
+    segments = closed ? n : n - 1;
+    for (s = 0; s < segments; s++)
+    {
+        const prc_vec3 *a = &points[indices[s]];
+        const prc_vec3 *b = &points[indices[(s + 1) % n]];
+
+        if (a->x == b->x && a->y == b->y && a->z == b->z)
+            continue;
+        for (r = 0; r < PRC_MARKUP_DASH_REPEATS; r++)
+        {
+            double position = 0.0;
+
+            for (e = 0; e < number_of_lengths; e++)
+            {
+                double length = lengths[e] > 0.0 ? lengths[e] : 0.0;
+
+                if ((e & 1) == 0 && length > 0.0)
+                {
+                    if (out != NULL)
+                    {
+                        double t0 = ((double)r + position / sum) / PRC_MARKUP_DASH_REPEATS;
+                        double t1 = ((double)r + (position + length) / sum) / PRC_MARKUP_DASH_REPEATS;
+
+                        out[emitted].position[0] = (float)(a->x + (b->x - a->x) * t0);
+                        out[emitted].position[1] = (float)(a->y + (b->y - a->y) * t0);
+                        out[emitted].position[2] = (float)(a->z + (b->z - a->z) * t0);
+                        out[emitted + 1].position[0] = (float)(a->x + (b->x - a->x) * t1);
+                        out[emitted + 1].position[1] = (float)(a->y + (b->y - a->y) * t1);
+                        out[emitted + 1].position[2] = (float)(a->z + (b->z - a->z) * t1);
+                    }
+                    emitted += 2;
+                }
+                position += length;
+            }
+        }
+    }
+    return emitted;
+}
+
 static int
 prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
     uint32_t tess_index_in, uint32_t face_index,
@@ -6468,14 +6564,33 @@ wire_failure:
         uint32_t line_prim_count = 0;
         uint32_t text_prim_count = 0;
         float markup_color[4] = { 0.0, 0.0, 0.0, 1.0 };
+        uint32_t dash_vertices = 0, next_dash_vertex;
 
         if (num_vertices == 0)
         {
             return 0;
         }
 
+        /* The lines in a line stipple are drawn as dashes, which are vertices of their own after those of the
+           markup, so count them first */
+        for (k = 0; k < tess->decode_number_primitives; k++)
+        {
+            const prc_markup_primitive_decode *prim = &tess->decode_primitives[k];
+            uint32_t pattern_count;
+            const double *pattern;
+
+            if (!prim->has_stipple || prim->number_indices < 2 ||
+                (prim->primitive_type != MARKUP_LINE_STRIP && prim->primitive_type != MARKUP_LINE_LOOP))
+                continue;
+            pattern = prc_api_markup_dash_pattern(global_data, prim->stipple_code, &pattern_count);
+            if (pattern != NULL && pattern_count > 0)
+                dash_vertices += prc_api_markup_dashes(tess->decode_vertices, prim->indices, prim->number_indices,
+                    prim->primitive_type == MARKUP_LINE_LOOP, pattern, pattern_count, NULL);
+        }
+        next_dash_vertex = num_vertices;
+
         /* Lets allocate the space for the vertices */
-        vertex_out->vertices = (prc_api_vertex *)prc_calloc(ctx, num_vertices, sizeof(prc_api_vertex));
+        vertex_out->vertices = (prc_api_vertex *)prc_calloc(ctx, (size_t)num_vertices + dash_vertices, sizeof(prc_api_vertex));
         if (vertex_out->vertices == NULL)
         {
             prc_error(ctx, PRC_API_ERROR_MEMORY,
@@ -6484,8 +6599,8 @@ wire_failure:
             goto markup_failure;
         }
 
-        vertex_out->num_vertices = num_vertices;
-        vertex_out->capacity = num_vertices;
+        vertex_out->num_vertices = num_vertices + dash_vertices;
+        vertex_out->capacity = num_vertices + dash_vertices;
 
         api_tess->num_line_primitives = 0;
          /* We can have line primitives or a text */
@@ -6662,6 +6777,50 @@ wire_failure:
                     else
                     {
                         wire[line_prim_count].type = PRC_API_LINE_STRIP;
+                    }
+                }
+
+                /* A line in a line stipple becomes its dashes: independent segments, on vertices of their own */
+                if (tess->decode_primitives[k].has_stipple && tess->decode_primitives[k].number_indices >= 2 &&
+                    (tess->decode_primitives[k].primitive_type == MARKUP_LINE_STRIP ||
+                     tess->decode_primitives[k].primitive_type == MARKUP_LINE_LOOP))
+                {
+                    uint32_t pattern_count;
+                    const double *pattern = prc_api_markup_dash_pattern(global_data,
+                        tess->decode_primitives[k].stipple_code, &pattern_count);
+
+                    if (pattern != NULL && pattern_count > 0)
+                    {
+                        uint32_t emitted = prc_api_markup_dashes(tess->decode_vertices,
+                            tess->decode_primitives[k].indices, tess->decode_primitives[k].number_indices,
+                            tess->decode_primitives[k].primitive_type == MARKUP_LINE_LOOP, pattern, pattern_count,
+                            &vertex_out->vertices[next_dash_vertex]);
+
+                        prc_free(ctx, wire[line_prim_count].vertex_indices);
+                        wire[line_prim_count].vertex_indices = NULL;
+                        wire[line_prim_count].num_indices = 0;
+                        if (emitted > 0)
+                        {
+                            wire[line_prim_count].vertex_indices = (uint32_t *)prc_calloc(ctx, emitted, sizeof(uint32_t));
+                            if (wire[line_prim_count].vertex_indices == NULL)
+                            {
+                                prc_error(ctx, PRC_API_ERROR_MEMORY,
+                                    "Memory allocation failed for markup dash indices\n");
+                                code = PRC_API_ERROR_MEMORY;
+                                goto markup_failure;
+                            }
+                            for (j = 0; j < emitted; j++)
+                            {
+                                vertex_out->vertices[next_dash_vertex + j].color[0] = markup_color[0];
+                                vertex_out->vertices[next_dash_vertex + j].color[1] = markup_color[1];
+                                vertex_out->vertices[next_dash_vertex + j].color[2] = markup_color[2];
+                                vertex_out->vertices[next_dash_vertex + j].color[3] = 1.0;
+                                wire[line_prim_count].vertex_indices[j] = next_dash_vertex + j;
+                            }
+                            wire[line_prim_count].num_indices = emitted;
+                            next_dash_vertex += emitted;
+                        }
+                        wire[line_prim_count].type = PRC_API_LINE;
                     }
                 }
                 line_prim_count++;

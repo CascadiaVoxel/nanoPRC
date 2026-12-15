@@ -1550,6 +1550,11 @@ typedef struct prc_markup_primitive_decode_s
     double text_width;
     double text_height;
     double line_width;
+    /* The line stipple (extra-data type 12, in the entity's own form) in effect when the line was stored:
+       has_stipple is 1 and stipple_code is the inner code of its start. It is 0 for a line outside a stipple
+       and for one in the table's form, which Adobe Acrobat draws solid */
+    uint8_t has_stipple;
+    uint32_t stipple_code;
     prc_markup_block_mode_t block_mode;
     prc_vec3 face_frame_draw_origin;
     /* A text entity in a Frame Draw block: the block's matrix is a 2D transform of the screen (pixels), not

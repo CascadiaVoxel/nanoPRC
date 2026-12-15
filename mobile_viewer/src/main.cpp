@@ -676,6 +676,10 @@ int main(int argc, char *argv[])
             cam2World = engine.viewerCamera.getCurrentViewCameraMatrix();
             Vector4 modelWorldCenter = cam2World * Vector4(0.0, 0.0, camZCenter, 1.0);
             viewIndex = engine.viewerCamera.getCurrentViewIndex();
+
+            /* Apply the PDF NA settings for the view */
+            engine.viewerScene.applyViewNodeOverrides(viewIndex);
+
             transToCenter = mutil::translate(Matrix4(1.0f), Vector3(-modelWorldCenter.x, -modelWorldCenter.y, -modelWorldCenter.z));
             transFromCenter = mutil::translate(Matrix4(1.0f), Vector3(modelWorldCenter.x, modelWorldCenter.y, modelWorldCenter.z));
             cam2World.columns[3] = Vector4(0.0f, 0.0f, 0.0f, 1.0f);

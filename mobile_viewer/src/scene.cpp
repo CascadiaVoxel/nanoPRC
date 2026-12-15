@@ -507,7 +507,8 @@ static bool placeByLocalCoordinateSystem(prc_context *ctx, prc_api_data data, co
 
 bool Scene::addRepItems(prc_context *ctx, prc_api_data data, prc_api_part *api_part,
     Product *app_product, Product *heap, uint32_t *product_count,
-    Vector4 *minBound, Vector4 *maxBound, uint8_t is_identity, Matrix4 matrix)
+    Vector4 *minBound, Vector4 *maxBound, uint8_t is_identity, Matrix4 matrix,
+    const prc_pdf_node_path &ownerProductPath)
 {
     uint32_t k;
     prc_api_tess *tess;
@@ -536,6 +537,8 @@ bool Scene::addRepItems(prc_context *ctx, prc_api_data data, prc_api_part *api_p
         *product_count += 1;
         app_child->setParent(app_product);
         app_child->setName(api_part->rep_items[k].name);
+        app_child->setPdfNodePath(item->node_path);
+        app_child->setPdfParentNodePath(ownerProductPath);
         app_child->setModel(Matrix4(1.0f));
         placeByLocalCoordinateSystem(ctx, data, item, app_child, &item_matrix, &item_identity);
         if (removed)
@@ -584,7 +587,8 @@ bool Scene::addRepItems(prc_context *ctx, prc_api_data data, prc_api_part *api_p
         {
             /* This is a recursive case */
             if (!addRepItems(ctx, data, api_part->rep_items + k, app_child, heap,
-                product_count, itemMin, itemMax, item_identity, item_matrix))
+                    product_count, itemMin, itemMax, item_identity, item_matrix,
+                    ownerProductPath))
                 return false;
         }
     }
@@ -620,6 +624,7 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
     }
 
     app_product->setName(api_product->name);
+    app_product->setPdfNodePath(api_product->node_path);
     app_product->setIsPartNode(false);
     app_product->setPartNameSameAsProduct(false);
     if (!location.is_identity)
@@ -672,6 +677,7 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
             Product *app_child = app_product->getChildFromHeap(0, heap, product_count);
             app_child->setParent(app_product);
             app_child->setName(api_product->part->name);
+            app_child->setPdfNodePath(api_product->part->node_path);
             app_child->setIsPartNode(true);
             app_child->setPartNameSameAsProduct(api_product->part->name_same_as_product != 0);
             app_child->setModel(Matrix4(1.0f));
@@ -717,7 +723,7 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
             {
                 /* Add the RI items as children of the part child Product (app_child) */
                 if (!addRepItems(ctx, data, api_product->part, app_child, heap, product_count,
-                    partMin, partMax, part_identity, part_matrix))
+                    partMin, partMax, part_identity, part_matrix, api_product->node_path))
                     return false;
             }
         }
@@ -765,6 +771,8 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
                 *product_count += 1;
                 app_child->setParent(app_product);
                 app_child->setName(api_product->markup[k].name);
+                app_child->setPdfNodePath(api_product->markup[k].node_path);
+                app_child->setPdfParentNodePath(api_product->node_path);
                 if (hiddenMarkup)
                     app_child->setEnabled(false);
                 app_child->setModel(Matrix4(1.0f));
@@ -781,6 +789,8 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
                 app_markup_parent->createChildren(2);
                 app_markup_parent->setParent(app_product);
                 app_markup_parent->setName(api_product->markup[k].name);
+                app_markup_parent->setPdfNodePath(api_product->markup[k].node_path);
+                app_markup_parent->setPdfParentNodePath(api_product->node_path);
                 if (hiddenMarkup)
                     app_markup_parent->setEnabled(false);
                 app_markup_parent->setModel(Matrix4(1.0f));
@@ -829,6 +839,8 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
                 /* Get the tessellation for this model (part) */
                 tess = prc_api_get_markup_tessellation(ctx, api_product, k);
                 app_child->setName(api_product->markup[k].name);
+                app_child->setPdfNodePath(api_product->markup[k].node_path);
+                app_child->setPdfParentNodePath(api_product->node_path);
                 app_child->setModel(Matrix4(1.0f));
                 setBounds(ctx, app_child, tess, world_matrix, world_identity, markupMin,
                     markupMax);
@@ -851,6 +863,8 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
                 *product_count += 1;
                 app_child->setParent(app_product);
                 app_child->setName(api_product->markup[k].name);
+                app_child->setPdfNodePath(api_product->markup[k].node_path);
+                app_child->setPdfParentNodePath(api_product->node_path);
                 app_child->setModel(Matrix4(1.0f));
                 if (hiddenMarkup)
                     app_child->setEnabled(false);
@@ -861,6 +875,47 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
         }
     }
     return true;
+}
+
+void Scene::applyViewNodeOverrides(int viewIndex)
+{
+    for (uint32_t p = 0; p != _nproducts; p++)
+        _products[p].resetToBaseViewState();
+
+    if (viewIndex < 0 || static_cast<size_t>(viewIndex) >= _viewNodeOverrides.size())
+        return;
+
+    const std::vector<ViewNodeOverride> &overrides = _viewNodeOverrides[viewIndex];
+
+    /* Pass 1: apply transforms, opacities, and visible=0 hides */
+    for (size_t i = 0; i != overrides.size(); i++)
+    {
+        const ViewNodeOverride &ov = overrides[i];
+        if (ov.product == nullptr)
+            continue;
+
+        if (ov.hasTransform)
+            ov.product->setModel(ov.transform);
+        if (ov.hasOpacity)
+            ov.product->applyOpacityOverride(ov.opacity);
+        if (!ov.visible)
+            ov.product->setEnabled(false);
+    }
+
+    /* Pass 2: apply visible=1 shows and keep ancestor chain enabled so
+       Product::render reaches visible children inside a hidden assembly */
+    for (size_t i = 0; i != overrides.size(); i++)
+    {
+        const ViewNodeOverride &ov = overrides[i];
+        if (ov.product == nullptr || !ov.visible)
+            continue;
+
+        ov.product->setEnabled(true);
+        for (Product *parent = ov.product->parent(); parent != nullptr; parent = parent->parent())
+        {
+            parent->setEnabled(true);
+        }
+    }
 }
 
 bool Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool exactGeomOnly)
@@ -1181,6 +1236,9 @@ bool Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
         return false;
     }
 
+    for (uint32_t p = 0; p != _nproducts; p++)
+        _products[p].captureBaseViewState();
+
     _bbox_min[0] = min_bound.x;
     _bbox_min[1] = min_bound.y;
     _bbox_min[2] = min_bound.z;
@@ -1263,6 +1321,7 @@ bool Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
     if (num_views > 0)
     {
         prc_api_view view;
+        _viewNodeOverrides.resize(num_views);
 
         camera->setNumViews(num_views + 1);
         for (uint32_t i = 0; i < num_views; i++)
@@ -1275,6 +1334,53 @@ bool Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
                 unload();
                 return false;
             }
+
+            if (view.node_array != nullptr && view.node_array_size > 0)
+            {
+                for (uint32_t j = 0; j < view.node_array_size; j++)
+                {
+                    const prc_api_node_array &entry = view.node_array[j];
+                    prc_pdf_node_path target_path, parent_path;
+                    if (prc_api_decode_pdf_node_path(ctx, entry.name, &target_path, &parent_path) != 0)
+                        continue;
+
+                    for (uint32_t p = 0; p < _nproducts; p++)
+                    {
+                        if (prc_api_pdf_node_path_equals(&_products[p].pdfNodePath(), &target_path) &&
+                            (!parent_path.valid || prc_api_pdf_node_path_equals(&_products[p].pdfParentNodePath(), &parent_path)))
+                        {
+                            ViewNodeOverride ov;
+                            ov.product = &_products[p];
+                            ov.visible = (entry.visible != 0);
+
+                            ov.hasOpacity = (entry.opacity >= 0.0 && entry.opacity < 0.999);
+                            ov.opacity = static_cast<float>(entry.opacity);
+
+                            bool anyNonZero = false;
+                            for (int m = 0; m != 12; m++)
+                            {
+                                if (entry.transform[m] != 0.0)
+                                {
+                                    anyNonZero = true;
+                                    break;
+                                }
+                            }
+                            ov.hasTransform = (entry.has_transform != 0);
+                            ov.transform = Matrix4(1.0f);
+                            if (ov.hasTransform)
+                            {
+                                ov.transform.columns[0] = Vector4((float)entry.transform[0], (float)entry.transform[1], (float)entry.transform[2], 0.0f);
+                                ov.transform.columns[1] = Vector4((float)entry.transform[3], (float)entry.transform[4], (float)entry.transform[5], 0.0f);
+                                ov.transform.columns[2] = Vector4((float)entry.transform[6], (float)entry.transform[7], (float)entry.transform[8], 0.0f);
+                                ov.transform.columns[3] = Vector4((float)entry.transform[9], (float)entry.transform[10], (float)entry.transform[11], 1.0f);
+                            }
+                            _viewNodeOverrides[i].push_back(ov);
+                            break;
+                        }
+                    }
+                }
+            }
+
             /* A view with no external name is given an empty one: addView copies the name with strlen */
             static char no_name[] = "";
             camera->addView(view.camera_to_world_matrix, view.center_orbit_z, i,

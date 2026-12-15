@@ -18,6 +18,7 @@
 #define _SCENE_H_
 
 #include <cstdint>
+#include <vector>
 #include "shader.h"
 #include "mutil/mutil.h"
 
@@ -44,6 +45,7 @@ public:
     void recommendLightingDefaults(float *ambientWeight, float *diffuseWeight,
         float *sunIntensity) const;
 
+    void applyViewNodeOverrides(int viewIndex);
     bool load(const char *infile, Camera *camera, bool memoryLeakCheck = false, bool exactGeomOnly = false);
     void unload();
 
@@ -118,6 +120,18 @@ public:
     ~Scene();
 
 private:
+
+    struct ViewNodeOverride
+    {
+        Product *product;
+        bool visible;
+        bool hasOpacity;
+        float opacity;
+        bool hasTransform;
+        Matrix4 transform;
+    };
+    std::vector<std::vector<ViewNodeOverride>> _viewNodeOverrides;
+
     //Model *_models;
     //uint32_t _nModels;
 
@@ -185,7 +199,8 @@ private:
 
     bool addRepItems(prc_context *ctx, prc_api_data data, prc_api_part *api_part,
         Product *app_product, Product *heap, uint32_t *product_count,
-        Vector4 *minBound, Vector4 *maxBound, uint8_t is_identity, Matrix4 matrix);
+        Vector4 *minBound, Vector4 *maxBound, uint8_t is_identity, Matrix4 matrix,
+        const prc_pdf_node_path &ownerProductPath);
 };
 
 #endif // _SCENE_H_

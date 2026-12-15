@@ -941,7 +941,7 @@ prc_evaluate_surf_blend01(prc_context *ctx, void *params, double u, double v)
     void *center_params = NULL, *origin_params = NULL, *tangent_params = NULL;
     double center_min_u, center_max_u, origin_min_u, origin_max_u, tangent_min_u, tangent_max_u;
     prc_vec3 center_pt, origin_pt, r_vec, tangent_vec, cross_vec;
-    double tangent_len;
+    double tangent_len, center_v;
     int code;
 
     code = prc_get_curve_eval_func(ctx, &blend->center_curve, &center_eval_func,
@@ -959,8 +959,13 @@ prc_evaluate_surf_blend01(prc_context *ctx, void *params, double u, double v)
         return output;
     }
 
-    center_pt = center_eval_func(ctx, center_params, v);
-    origin_pt = origin_eval_func(ctx, origin_params, v);
+    /* Each curve is held at its end point where v lies beyond its own parameter range (Adobe Acrobat,
+       Datalogics' blenddom files, 13 December 2026), so a face whose domain passes a curve's range has
+       a section that stays where the curve ends */
+    center_v = v < center_min_u ? center_min_u : (v > center_max_u ? center_max_u : v);
+    center_pt = center_eval_func(ctx, center_params, center_v);
+    origin_pt = origin_eval_func(ctx, origin_params,
+        v < origin_min_u ? origin_min_u : (v > origin_max_u ? origin_max_u : v));
 
     r_vec.x = origin_pt.x - center_pt.x;
     r_vec.y = origin_pt.y - center_pt.y;
@@ -975,7 +980,8 @@ prc_evaluate_surf_blend01(prc_context *ctx, void *params, double u, double v)
             prc_error(ctx, PRC_ERROR_INTERNAL, "Invalid tangent curve type in prc_evaluate_surf_blend01\n");
             return output;
         }
-        tangent_vec = tangent_eval_func(ctx, tangent_params, v);
+        tangent_vec = tangent_eval_func(ctx, tangent_params,
+            v < tangent_min_u ? tangent_min_u : (v > tangent_max_u ? tangent_max_u : v));
     }
     else
     {
@@ -986,8 +992,8 @@ prc_evaluate_surf_blend01(prc_context *ctx, void *params, double u, double v)
         prc_vec3 p_plus, p_minus;
 
         if (h < 1e-9) h = 1e-9;
-        v_plus = v + h;
-        v_minus = v - h;
+        v_plus = center_v + h;
+        v_minus = center_v - h;
         if (v_plus > center_max_u) v_plus = center_max_u;
         if (v_minus < center_min_u) v_minus = center_min_u;
 

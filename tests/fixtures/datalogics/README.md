@@ -30,3 +30,16 @@ comparison with Acrobat's drawing of them has not been made.
 | `mkpgate-bare.prc`, `mkpgate-annot.prc`, `mkpstip-control.prc`, `mkpstip-entity.prc`, `mkpstip-table.prc` | 1 each |
 | `mkpstip-r5-index.prc`, `mkpstip-r5-nopat.prc` | 6 each |
 | `mkpstip-r6-seglen.prc` | 2 |
+
+## The blenddom files (11 and 13 December 2026)
+
+Nine files made by Datalogics, used here with the same permission and credit, to ask Acrobat what a Blend01 face
+does when its own u and v domain does not match the parameter ranges of its curves. The README is Datalogics' own,
+unchanged: `blenddom-README.md`; it gives the SHA-256 of each file and the picture Acrobat gives.
+
+Acrobat uses the face's domain as stored and holds each curve at its end point where v lies beyond that curve's
+range. `tests/unit/test_datalogics_blenddom_files.c` checks that nanoPRC gives the same extents: the face's v and u
+ranges (`blenddom-vnarrow`, `blenddom-uhalf`), nothing above the curves (`blenddom-vwide`, `blenddom-unit`), the
+sections that lean where one curve ends before the other (`blenddom-r2-oshort`, `blenddom-r2-cshort`), and one
+surface for a NULL tangent curve written inline or as a reference with identifier 0 (`blenddom-r2-tannull`,
+`blenddom-r2-tanref0`). It checks heights and widths of the face, not the picture.

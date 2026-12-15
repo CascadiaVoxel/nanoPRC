@@ -2805,6 +2805,7 @@ struct prc_crv_blend02_boundary_s
     prc_vec3 end_limit_point;
     uint32_t end_limit_type;
     double eval_v; /* Not read from the file: the blend's V at this bound, set before sampling */
+    const prc_type_surf *blend_resolved; /* Not read from the file: the Blend02 surface, found when sampling began (it can be by reference) */
 };
 
 /* Table 250 — ControlPointsNURBSCrv */

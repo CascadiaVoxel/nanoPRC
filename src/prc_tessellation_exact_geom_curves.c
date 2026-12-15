@@ -926,9 +926,9 @@ prc_evaluate_blend02_boundary(prc_context *ctx, void *params, double input)
     prc_vec3 output = { 0.0, 0.0, 0.0 };
     double implicit_parameter = input;
 
-    if (bb == NULL || bb->surface.is_referenced ||
-        bb->surface.surface.surface_type != PRC_TYPE_SURF_Blend02 ||
-        bb->surface.surface.surf_blend02 == NULL)
+    if (bb == NULL || bb->blend_resolved == NULL ||
+        bb->blend_resolved->surface_type != PRC_TYPE_SURF_Blend02 ||
+        bb->blend_resolved->surf_blend02 == NULL)
     {
         prc_error(ctx, PRC_ERROR_INTERNAL, "Invalid blend surface in prc_evaluate_blend02_boundary\n");
         return output;
@@ -938,7 +938,7 @@ prc_evaluate_blend02_boundary(prc_context *ctx, void *params, double input)
         implicit_parameter = bb->parameterization.coeff_a * input + bb->parameterization.coeff_b;
     }
 
-    wrap.surface_params = (void *)bb->surface.surface.surf_blend02;
+    wrap.surface_params = (void *)bb->blend_resolved->surf_blend02;
     output = prc_evaluate_surf_blend02(ctx, &wrap, implicit_parameter, bb->eval_v);
 
     if (bb->has_transform && !bb->exact_geom_transform.is_identity)
@@ -948,32 +948,46 @@ prc_evaluate_blend02_boundary(prc_context *ctx, void *params, double input)
     return output;
 }
 
-/* The parameter range to sample: the curve's own interval, held inside the
-   range the crossing points cover (nothing is known outside it). */
+/* The range to sample, as the implicit parameters the crossing points are given in: the curve's interval run
+   through its parameterization (implicit = coeff_a x parameter + coeff_b, ISO 14739-1 6.3.4.3), each end held inside
+   the range the crossing points cover (nothing is known outside it). With a negative coeff_a start is above end:
+   that is the direction the curve runs. A coeff_a of 0, or an interval that is empty, gives the crossing points' own
+   range. */
 static void
-prc_intersection_range(const prc_crv_intersection *inter, double *lo, double *hi)
+prc_intersection_range(const prc_crv_intersection *inter, double *start, double *end)
 {
     double first = inter->crossing_points[0].parameter;
     double last = inter->crossing_points[inter->number_of_crossings - 1].parameter;
     double a = inter->parameterization.interval.min_value;
     double b = inter->parameterization.interval.max_value;
+    double ca = inter->parameterization.coeff_a;
+    double cb = inter->parameterization.coeff_b;
+    double s0, s1;
 
-    if (!(b > a) || a < first || b > last)
+    if (ca == 0.0)
     {
-        if (!(b > a))
-        {
-            a = first;
-            b = last;
-        }
-        else
-        {
-            if (a < first) a = first;
-            if (b > last) b = last;
-            if (!(b > a)) { a = first; b = last; }
-        }
+        ca = 1.0;
+        cb = 0.0;
     }
-    *lo = a;
-    *hi = b;
+    if (!(b > a))
+    {
+        *start = first;
+        *end = last;
+        return;
+    }
+    s0 = ca * a + cb;
+    s1 = ca * b + cb;
+    if (s0 < first) s0 = first;
+    if (s0 > last) s0 = last;
+    if (s1 < first) s1 = first;
+    if (s1 > last) s1 = last;
+    if (s0 == s1)
+    {
+        s0 = first;
+        s1 = last;
+    }
+    *start = s0;
+    *end = s1;
 }
 
 /* Evaluate an intersection curve at a single point.
@@ -1534,10 +1548,36 @@ prc_implicit_interval(const prc_parameterization *params, double *start, double 
     *end = a * params->interval.max_value + b;
 }
 
+/* A curve given by reference is the one of that number in the table of the body being tessellated
+   (ctx->internal.nano_brep_ref_current, set around each face), which can itself be a reference. NULL when it is not
+   there, with the error given. Not by reference: the curve itself. */
+static prc_ptr_curve *
+prc_resolve_ptr_curve(prc_context *ctx, prc_ptr_curve *curve)
+{
+    uint32_t depth;
+
+    for (depth = 0; curve != NULL && curve->is_referenced; depth++)
+    {
+        const prc_nano_brep_ref_data *refs = ctx != NULL ? ctx->internal.nano_brep_ref_current : NULL;
+        uint32_t id = curve->curve_identifier;
+
+        if (depth >= 16 || refs == NULL || id == 0 || id > refs->number_of_curve_refs || refs->curve_refs[id - 1] == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_INTERNAL, "A curve given by reference is not in the body's table in prc_resolve_ptr_curve\n");
+            return NULL;
+        }
+        curve = refs->curve_refs[id - 1];
+    }
+    return curve;
+}
+
 int
 prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
     prc_curve_sampling_info *sample_info)
 {
+    ptr_curve = prc_resolve_ptr_curve(ctx, ptr_curve);
+    if (ptr_curve == NULL)
+        return PRC_ERROR_INTERNAL;
     int code;
 
     switch (ptr_curve->curve_type)
@@ -1644,14 +1684,29 @@ prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
         prc_crv_blend02_boundary *bb = ptr_curve->crv_blend02_boundary;
         prc_surface_sampling_info blend_info;
 
-        if (bb->surface.is_referenced ||
-            bb->surface.surface.surface_type != PRC_TYPE_SURF_Blend02)
+        const prc_type_surf *blend_surf = &bb->surface.surface;
+
+        /* The blend can be named by its place in the body's table, as a face's surface can */
+        if (bb->surface.is_referenced)
+        {
+            const prc_nano_brep_ref_data *refs = ctx != NULL ? ctx->internal.nano_brep_ref_current : NULL;
+            uint32_t id = bb->surface.surface_identifier;
+
+            if (refs == NULL || id == 0 || id > refs->number_of_surface_refs || refs->surface_refs[id - 1] == NULL)
+            {
+                prc_error(ctx, PRC_ERROR_INTERNAL, "Blend02Boundary curve names a surface that is not in the body's table in prc_get_curve_sample_info\n");
+                return PRC_ERROR_INTERNAL;
+            }
+            blend_surf = refs->surface_refs[id - 1];
+        }
+        if (blend_surf->surface_type != PRC_TYPE_SURF_Blend02 || blend_surf->surf_blend02 == NULL)
         {
             prc_error(ctx, PRC_ERROR_INTERNAL, "Blend02Boundary curve without a Blend02 surface in prc_get_curve_sample_info\n");
             return PRC_ERROR_INTERNAL;
         }
+        bb->blend_resolved = blend_surf;
         memset(&blend_info, 0, sizeof(blend_info));
-        code = prc_get_surface_data(ctx, &bb->surface.surface, &blend_info);
+        code = prc_get_surface_data(ctx, (prc_type_surf *)blend_surf, &blend_info);
         if (code < 0)
         {
             return code;
@@ -2322,6 +2377,9 @@ prc_get_curve_eval_func(prc_context *ctx, prc_ptr_curve *curve,
     curve_func *eval_func, void **params, double *min_u,
     double *max_u)
 {
+    curve = prc_resolve_ptr_curve(ctx, curve);
+    if (curve == NULL)
+        return PRC_ERROR_INTERNAL;
     prc_parameterization params_interval;
     prc_exact_geom_transform *exact_geom_trans = NULL;
     prc_trans_3d *transform = NULL;
@@ -2419,8 +2477,9 @@ prc_get_curve_eval_func(prc_context *ctx, prc_ptr_curve *curve,
                 return code;
         }
         prc_intersection_range(inter, &lo, &hi);
-        *min_u = lo;
-        *max_u = hi;
+        /* The range of the implicit parameter, whichever way the curve runs through it */
+        *min_u = lo < hi ? lo : hi;
+        *max_u = lo < hi ? hi : lo;
         return 0;
     }
     case PRC_TYPE_CRV_NURBS:

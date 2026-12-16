@@ -268,6 +268,20 @@ void Scene::render(Camera *camera)
         _groundModel = mutil::translate(_groundModel, Vector3(0.0f, _groundHeight, 0.0f));
     }
 
+    View *view = camera->getCurrentView();
+    prc_api_view *api_view = (view != nullptr) ? &view->view_details : nullptr;
+
+    if (api_view != nullptr && api_view->has_background_color)
+    {
+        Vector3 background_color = {
+            (float)api_view->background_color[0],
+            (float)api_view->background_color[1],
+            (float)api_view->background_color[2]
+        };
+        _skybox->setHorizonColor(background_color);
+        _skybox->setZenithColor(background_color);
+    }
+
     //glDisable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
     glDepthMask(GL_TRUE);

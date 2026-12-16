@@ -227,6 +227,13 @@ int prc_assign_outer_loop_by_nesting(prc_context *ctx, uint32_t num_loops, prc_l
    loop by a whole period of u or v (0 = that axis does not close) when that puts it inside */
 void prc_shift_loops_into_largest(uint32_t num_loops, prc_loop_samples *loop_samples, double period_u,
     double period_v);
+/* Carries the displacement of boundary vertices that were moved onto a loop that lies off the surface over
+   the vertices within one grid step of them (grid vertices, then fringe vertices, in verts; surface_pos is
+   the surface position of each fringe vertex; moved marks the boundary vertices). Does nothing unless some
+   boundary vertex moved by more than near_distance */
+void prc_warp_trim_boundary(prc_context *ctx, const prc_vec2 *grid_uv, uint32_t grid_n, const prc_vec2 *fringe_uv,
+    uint32_t fringe_n, prc_exact_geom_vertex *verts, const float *surface_pos, const uint8_t *moved,
+    double near_distance, double step_u, double step_v);
 void prc_mark_loops_by_nesting_depth(uint32_t num_loops, prc_loop_samples *loop_samples);
 int prc_triangulate_planar_regions(prc_context *ctx, uint32_t num_loops, prc_loop_samples *loop_samples,
     prc_vec2 **verts_out, uint32_t *num_verts_out,

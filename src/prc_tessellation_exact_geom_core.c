@@ -4604,6 +4604,157 @@ prc_stitch_max_distance(const prc_context *ctx, uint32_t num_loops, const prc_lo
     return 1e-3 * sqrt(d);
 }
 
+/* A boundary vertex that the stitch moved onto its loop by more than the stitch distance (a loop that lies off
+   its surface by a few millimetres) up to this many times the stitch distance is moved all the same, and the
+   vertices round it follow (prc_warp_trim_boundary), so the face's edge meets its neighbour's. */
+#define PRC_TRIM_WARP_FAR 30.0
+/* The reach of that, in grid cells */
+#define PRC_TRIM_WARP_CELLS 1.0
+
+/* Carries the displacement of the boundary vertices over the vertices round them. The vertices are the grid's
+   (grid_n, uv grid_uv) followed by the fringe's (fringe_n, uv fringe_uv), in one array; surface_pos holds the
+   position each fringe vertex had on the surface, and moved says which of them were moved onto a loop (their
+   displacement is their position less that). A vertex that is not itself on the boundary is displaced by the
+   average displacement of the boundary vertices within reach, fading to nothing at the reach, so a triangle
+   beside the boundary is sheared and not folded. Nothing is done unless some boundary vertex moved by more than
+   near_distance, so a face whose loops lie on its surface is left as it was. */
+void
+prc_warp_trim_boundary(prc_context *ctx, const prc_vec2 *grid_uv, uint32_t grid_n, const prc_vec2 *fringe_uv,
+    uint32_t fringe_n, prc_exact_geom_vertex *verts, const float *surface_pos, const uint8_t *moved,
+    double near_distance, double step_u, double step_v)
+{
+    uint32_t v, ns = 0, nx, ny, cells, *start = NULL, *order = NULL, *src = NULL, i;
+    double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300, cu, cv, reach_u, reach_v;
+    float (*disp)[3] = NULL;
+    uint8_t big = 0;
+
+    if (!(step_u > 0.0) || !(step_v > 0.0))
+        return;
+    for (v = 0; v < fringe_n; v++)
+    {
+        if (!moved[v])
+            continue;
+        {
+            double dx = (double)verts[grid_n + v].position[0] - surface_pos[(size_t)v * 3 + 0];
+            double dy = (double)verts[grid_n + v].position[1] - surface_pos[(size_t)v * 3 + 1];
+            double dz = (double)verts[grid_n + v].position[2] - surface_pos[(size_t)v * 3 + 2];
+
+            if (sqrt(dx * dx + dy * dy + dz * dz) > near_distance)
+                big = 1;
+        }
+        ns++;
+        if (fringe_uv[v].x < minx) minx = fringe_uv[v].x;
+        if (fringe_uv[v].x > maxx) maxx = fringe_uv[v].x;
+        if (fringe_uv[v].y < miny) miny = fringe_uv[v].y;
+        if (fringe_uv[v].y > maxy) maxy = fringe_uv[v].y;
+    }
+    if (!big || ns == 0)
+        return;
+
+    reach_u = PRC_TRIM_WARP_CELLS * step_u;
+    reach_v = PRC_TRIM_WARP_CELLS * step_v;
+    cu = reach_u;
+    cv = reach_v;
+    /* the bucket grid has cells one reach wide, widened if the face is so large that there would be too many */
+    while (((maxx - minx) / cu + 1.0) * ((maxy - miny) / cv + 1.0) > 4.0 * (double)ns + 16.0)
+    {
+        cu *= 2.0;
+        cv *= 2.0;
+    }
+    nx = (uint32_t)((maxx - minx) / cu) + 1;
+    ny = (uint32_t)((maxy - miny) / cv) + 1;
+    cells = nx * ny;
+    start = (uint32_t *)prc_calloc(ctx, (size_t)cells + 1, sizeof(uint32_t));
+    order = (uint32_t *)prc_malloc(ctx, (size_t)ns * sizeof(uint32_t));
+    src = (uint32_t *)prc_malloc(ctx, (size_t)ns * sizeof(uint32_t));
+    disp = (float (*)[3])prc_malloc(ctx, (size_t)fringe_n * sizeof(*disp));
+    if (start == NULL || order == NULL || src == NULL || disp == NULL)
+        goto done;
+    ns = 0;
+    for (v = 0; v < fringe_n; v++)
+    {
+        uint32_t bx, by;
+        int c;
+
+        if (!moved[v])
+            continue;
+        for (c = 0; c < 3; c++)
+            disp[v][c] = verts[grid_n + v].position[c] - surface_pos[(size_t)v * 3 + c];
+        bx = (uint32_t)((fringe_uv[v].x - minx) / cu);
+        by = (uint32_t)((fringe_uv[v].y - miny) / cv);
+        if (bx >= nx) bx = nx - 1;
+        if (by >= ny) by = ny - 1;
+        src[ns++] = v;
+        start[by * nx + bx + 1]++;
+    }
+    for (i = 0; i < cells; i++)
+        start[i + 1] += start[i];
+    {
+        uint32_t *fill = (uint32_t *)prc_malloc(ctx, (size_t)cells * sizeof(uint32_t));
+
+        if (fill == NULL)
+            goto done;
+        memcpy(fill, start, (size_t)cells * sizeof(uint32_t));
+        for (i = 0; i < ns; i++)
+        {
+            uint32_t bx = (uint32_t)((fringe_uv[src[i]].x - minx) / cu), by = (uint32_t)((fringe_uv[src[i]].y - miny) / cv);
+
+            if (bx >= nx) bx = nx - 1;
+            if (by >= ny) by = ny - 1;
+            order[fill[by * nx + bx]++] = src[i];
+        }
+        prc_free(ctx, fill);
+    }
+    for (v = 0; v < grid_n + fringe_n; v++)
+    {
+        prc_vec2 q = v < grid_n ? grid_uv[v] : fringe_uv[v - grid_n];
+        double sum_w = 0.0, acc[3] = { 0.0, 0.0, 0.0 }, rmin = 1e300, fade;
+        int64_t bx, by, ix, iy;
+        int c;
+
+        if (v >= grid_n && moved[v - grid_n])
+            continue;
+        if (q.x < minx - reach_u || q.x > maxx + reach_u || q.y < miny - reach_v || q.y > maxy + reach_v)
+            continue;
+        bx = (int64_t)floor((q.x - minx) / cu);
+        by = (int64_t)floor((q.y - miny) / cv);
+        for (iy = by - 1; iy <= by + 1; iy++)
+            for (ix = bx - 1; ix <= bx + 1; ix++)
+            {
+                uint32_t k;
+
+                if (ix < 0 || iy < 0 || ix >= (int64_t)nx || iy >= (int64_t)ny)
+                    continue;
+                for (k = start[iy * nx + ix]; k < start[iy * nx + ix + 1]; k++)
+                {
+                    uint32_t s = order[k];
+                    double du = (q.x - fringe_uv[s].x) / step_u, dv = (q.y - fringe_uv[s].y) / step_v;
+                    double r = sqrt(du * du + dv * dv), w;
+
+                    if (r >= PRC_TRIM_WARP_CELLS)
+                        continue;
+                    w = 1.0 - r / PRC_TRIM_WARP_CELLS;
+                    sum_w += w;
+                    for (c = 0; c < 3; c++)
+                        acc[c] += w * disp[s][c];
+                    if (r < rmin)
+                        rmin = r;
+                }
+            }
+        if (sum_w <= 0.0)
+            continue;
+        fade = 1.0 - rmin / PRC_TRIM_WARP_CELLS;
+        fade *= fade;
+        for (c = 0; c < 3; c++)
+            verts[v].position[c] += (float)(fade * acc[c] / sum_w);
+    }
+done:
+    prc_free(ctx, start);
+    prc_free(ctx, order);
+    prc_free(ctx, src);
+    prc_free(ctx, disp);
+}
+
 /* Marks the cells of a uv grid that a loop passes through. A cell is kept whole when its four corners are inside
    the face, which is wrong for a cell that holds a loop between its corners: a slot narrower than a cell (the
    notch a groove cuts in the outline of a shell is a few hundredths of the width of the surface), or a hole
@@ -4839,6 +4990,7 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
     prc_loop_segment_index *stitch_index = NULL;
     float *surface_positions = NULL;
     uint8_t *pulled = NULL;
+    uint8_t *warped = NULL;
     prc_vec2 *all_uv = NULL;
     uint32_t stitch_extra = 0;
     double stitch_distance = 0.0;
@@ -5579,12 +5731,15 @@ fringe_done:
             stitch_index = prc_loop_segment_index_new(ctx, num_loops, loop_samples, loop_to_mesh);
             surface_positions = (float *)prc_malloc(ctx, (size_t)fringe_num_verts * 3 * sizeof(float));
             pulled = (uint8_t *)prc_calloc(ctx, fringe_num_verts, sizeof(uint8_t));
-            if (stitch_index == NULL || surface_positions == NULL || pulled == NULL)
+            warped = (uint8_t *)prc_calloc(ctx, fringe_num_verts, sizeof(uint8_t));
+            if (stitch_index == NULL || surface_positions == NULL || pulled == NULL || warped == NULL)
             {
                 /* not stitched; the face is still drawn */
                 prc_loop_segment_index_free(ctx, stitch_index);
                 prc_free(ctx, surface_positions);
                 prc_free(ctx, pulled);
+                prc_free(ctx, warped);
+                warped = NULL;
                 stitch_index = NULL;
                 surface_positions = NULL;
                 pulled = NULL;
@@ -5606,11 +5761,20 @@ fringe_done:
             surface_positions[(size_t)v * 3 + 0] = (float)position.x;
             surface_positions[(size_t)v * 3 + 1] = (float)position.y;
             surface_positions[(size_t)v * 3 + 2] = (float)position.z;
-            if (prc_loop_segment_index_pull(stitch_index, fringe_verts[v], &on_loop) &&
-                prc_vec_dist_between_two_points(on_loop, position) <= stitch_distance)
+            if (prc_loop_segment_index_pull(stitch_index, fringe_verts[v], &on_loop))
             {
-                position = on_loop;
-                pulled[v] = 1;
+                double off = prc_vec_dist_between_two_points(on_loop, position);
+
+                if (off <= stitch_distance)
+                {
+                    position = on_loop;
+                    pulled[v] = 1;
+                }
+                else if (off <= PRC_TRIM_WARP_FAR * stitch_distance)
+                {
+                    position = on_loop;
+                    warped[v] = 1;
+                }
             }
         }
 
@@ -5623,6 +5787,7 @@ fringe_done:
             prc_loop_segment_index_free(ctx, stitch_index);
             prc_free(ctx, surface_positions);
             prc_free(ctx, pulled);
+            prc_free(ctx, warped);
             prc_free(ctx, grid.uv);
             prc_free(ctx, kept_triangles);
             prc_free(ctx, fringe_verts);
@@ -5645,11 +5810,23 @@ fringe_done:
             fringe_triangles, fringe_num_triangles);
         prc_loop_segment_index_free(ctx, stitch_index);
         stitch_index = NULL;
+        if (warped != NULL && grid.vertex_samples_u > 1 && grid.vertex_samples_v > 1)
+        {
+            /* A boundary vertex that had to move far, and those round it that follow */
+            for (v = 0; v < fringe_num_verts; v++)
+                if (pulled[v])
+                    warped[v] = 1;
+            prc_warp_trim_boundary(ctx, grid.uv, grid_num_verts, fringe_verts, fringe_num_verts, tess_data->vertices,
+                surface_positions, warped, stitch_distance, grid.uv[1].x - grid.uv[0].x,
+                grid.uv[grid.vertex_samples_u].y - grid.uv[0].y);
+        }
     }
     prc_free(ctx, surface_positions);
     prc_free(ctx, pulled);
+    prc_free(ctx, warped);
     surface_positions = NULL;
     pulled = NULL;
+    warped = NULL;
 
     /* Turn round the slivers that face backwards, now their corners are on the surface */
     {

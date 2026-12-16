@@ -115,9 +115,10 @@ main(void)
     PRC_ASSERT(ccw);
     PRC_ASSERT(fabs(a - expected) < 1e-9);
     PRC_ASSERT(expected > 0.14 && expected < 0.15);
-    /* without the clip the piece is dropped at depth 0 */
+    /* without the clip the piece is not cut exactly: it is dropped at depth 0 and split once more
+       (PRC_TRIM_EXTRA_DEPTH) into pieces that follow the edges of whole pieces */
     a = fill_area(ctx, kite, 4, 0, 0, &ccw);
-    PRC_ASSERT(a < 0.5 * expected);
+    PRC_ASSERT(fabs(a - expected) > 1e-6);
     /* the clip does not depend on the depth */
     a = fill_area(ctx, kite, 4, 3, 1, &ccw);
     PRC_ASSERT(ccw);
@@ -137,9 +138,11 @@ main(void)
     a = fill_area(ctx, notch, 7, 0, 1, &ccw);
     PRC_ASSERT(ccw);
     PRC_ASSERT(fabs(a - expected) < 1e-9);
-    /* without the clip the piece is kept whole at depth 0 */
+    /* without the clip the piece is split once more at depth 0 (PRC_TRIM_EXTRA_DEPTH) because the notch passes
+       through it, which on its own gets within a twentieth of the area here */
     a = fill_area(ctx, notch, 7, 0, 0, &ccw);
-    PRC_ASSERT(fabs(a - 0.5) < 1e-9);
+    PRC_ASSERT(ccw);
+    PRC_ASSERT(fabs(a - expected) < 0.05 * expected);
 
     /* 3. A strip 0.2 < y < 0.4 across the triangle: two separate chains, so the clip does not apply and
           the piece is split as before. Its true area inside the triangle is 0.14. */

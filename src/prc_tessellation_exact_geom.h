@@ -280,6 +280,12 @@ typedef struct prc_surface_params_s
     void *surface_params;
     uint32_t num_loops;
     prc_loop_samples *loop_samples;
+    /* A NURBS surface closed along an axis, sampled for a face whose outline crosses the seam: the period of
+       that axis and the start of its domain (period 0: the evaluation does not wrap). A parameter outside the
+       domain is taken back into it by whole periods, so the face can be sampled past the end of the domain
+       instead of the evaluation holding the edge. */
+    double wrap_period_u, wrap_period_v;
+    double wrap_start_u, wrap_start_v;
 } prc_surface_params;
 
 /* Base prototypes */

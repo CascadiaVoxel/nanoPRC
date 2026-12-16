@@ -3772,6 +3772,12 @@ prc_trim_clip_single_chain(prc_context *ctx, uint32_t num_loops, const prc_loop_
     return 0;
 }
 
+/* How many levels past trim_boundary_max_depth a piece is split while a loop still passes through it with all of its
+   corners on one side, or with more than one chain of segments. A slot or a hole narrower than the pieces of the
+   chosen depth is otherwise bridged (the piece is kept whole), or its corners are moved onto the loops, which leaves
+   a fold across it. Only the pieces a loop crosses are split again. */
+#define PRC_TRIM_EXTRA_DEPTH 1
+
 /* Fills the part of a uv-space triangle that lies inside the trimmed region. Used for the grid cells
    the trim boundary crosses, on surfaces whose loops are mapped to uv numerically (NURBS/Blend02).
    The triangle is split at the midpoints of its edges into four, and only the pieces the boundary
@@ -3819,7 +3825,7 @@ prc_subdivide_trim_boundary_triangle_impl(prc_context *ctx, uint32_t num_loops, 
     if (in0 == in1 && in1 == in2)
     {
         /* All corners on one side: the whole triangle is, unless a loop passes through it */
-        if (depth >= max_depth ||
+        if (depth >= max_depth + PRC_TRIM_EXTRA_DEPTH ||
             prc_trim_loops_cross_triangle(num_loops, loop_samples, uv0, uv1, uv2, &seg_a, &seg_b) == 0)
         {
             if (!in0)
@@ -3878,7 +3884,7 @@ prc_subdivide_trim_boundary_triangle_impl(prc_context *ctx, uint32_t num_loops, 
         }
         return 0;
     }
-    else if (depth >= max_depth)
+    else if (depth >= max_depth + PRC_TRIM_EXTRA_DEPTH)
     {
         /* Still more than one segment of loop at max_depth: move the outside corners onto it */
         prc_vec2 s0 = uv0, s1 = uv1, s2 = uv2;
@@ -4598,6 +4604,76 @@ prc_stitch_max_distance(const prc_context *ctx, uint32_t num_loops, const prc_lo
     return 1e-3 * sqrt(d);
 }
 
+/* Marks the cells of a uv grid that a loop passes through. A cell is kept whole when its four corners are inside
+   the face, which is wrong for a cell that holds a loop between its corners: a slot narrower than a cell (the
+   notch a groove cuts in the outline of a shell is a few hundredths of the width of the surface), or a hole
+   smaller than one. The loops are followed in steps of half a cell, and the cell at each step marked. The grid
+   has cells_u by cells_v cells from (start_u, start_v) to (end_u, end_v), the last cell of a wrapping axis
+   joining the first. */
+static void
+prc_mark_cells_touched_by_loops(uint32_t num_loops, const prc_loop_samples *loops,
+    double start_u, double end_u, double start_v, double end_v, uint32_t cells_u, uint32_t cells_v,
+    uint8_t wrap_u, uint8_t wrap_v, uint8_t *touched)
+{
+    double span_u = end_u - start_u, span_v = end_v - start_v;
+    double du, dv;
+    uint32_t k, s;
+
+    if (cells_u == 0 || cells_v == 0 || !(span_u > 0.0) || !(span_v > 0.0))
+        return;
+    du = span_u / (double)cells_u;
+    dv = span_v / (double)cells_v;
+
+    for (k = 0; k < num_loops; k++)
+    {
+        const prc_loop_samples *lp = &loops[k];
+        uint32_t n = lp->num_samples;
+
+        if (lp->uv_samples == NULL)
+            continue;
+        for (s = 0; s < n; s++)
+        {
+            prc_vec2 a = lp->uv_samples[s];
+            prc_vec2 b = lp->uv_samples[(s + 1) % n];
+            double cells_long = fmax(fabs(b.x - a.x) / du, fabs(b.y - a.y) / dv);
+            uint32_t steps = (cells_long < 2048.0) ? (uint32_t)(cells_long * 2.0) + 1 : 4096;
+            uint32_t t;
+
+            for (t = 0; t <= steps; t++)
+            {
+                double f = (double)t / (double)steps;
+                double x = a.x + (b.x - a.x) * f;
+                double y = a.y + (b.y - a.y) * f;
+                int64_t ci, cj;
+
+                if (wrap_u)
+                {
+                    x = fmod(x - start_u, span_u);
+                    if (x < 0.0)
+                        x += span_u;
+                    x += start_u;
+                }
+                if (wrap_v)
+                {
+                    y = fmod(y - start_v, span_v);
+                    if (y < 0.0)
+                        y += span_v;
+                    y += start_v;
+                }
+                if (x < start_u || x > end_u || y < start_v || y > end_v)
+                    continue;
+                ci = (int64_t)floor((x - start_u) / du);
+                cj = (int64_t)floor((y - start_v) / dv);
+                if (ci >= (int64_t)cells_u)
+                    ci = (int64_t)cells_u - 1;
+                if (cj >= (int64_t)cells_v)
+                    cj = (int64_t)cells_v - 1;
+                touched[(size_t)cj * cells_u + (size_t)ci] = 1;
+            }
+        }
+    }
+}
+
 /* The grid of a trimmed face for a level that adapts it to the trim (grid_narrow_to_loops, grid_width_cells).
    Starts from *sampling_info and returns the sampling to use in *out, or leaves *out alone and returns 0 if
    neither applies. Neither is done for a face whose loops go round the surface. */
@@ -4861,6 +4937,7 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
 
     {
         uint8_t *cell_inside_raw = (uint8_t *)prc_calloc(ctx, cell_count_u * cell_count_v, sizeof(uint8_t));
+        uint8_t *trim_touched = NULL;
         cell_processed = (uint8_t *)prc_calloc(ctx, cell_count_u * cell_count_v, sizeof(uint8_t));
 
         cell_inside = (uint8_t *)prc_calloc(ctx, cell_count_u * cell_count_v, sizeof(uint8_t));
@@ -4934,6 +5011,16 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
            other readers; test it by the hash of the output on the files of the corpus that do exact geometry
            work (46 of 617), as the vertex-once change was. See also the note at
            prc_point_inside_trimmed_region. */
+        /* A surface whose fringe is subdivided (NURBS) sends every cell not kept whole to the subdivision, so a
+           cell a loop passes through can simply not be kept, however its corners lie */
+        if (use_subdivision_fringe && !has_wrapping_loop)
+        {
+            trim_touched = (uint8_t *)prc_calloc(ctx, (size_t)cell_count_u * cell_count_v, sizeof(uint8_t));
+            if (trim_touched != NULL)
+                prc_mark_cells_touched_by_loops(num_loops, loop_samples, sampling_info->start_u, sampling_info->end_u,
+                    sampling_info->start_v, sampling_info->end_v, cell_count_u, cell_count_v, grid.wrap_u, grid.wrap_v,
+                    trim_touched);
+        }
         for (j = 0; j < cell_count_v; j++)
         {
             for (i = 0; i < cell_count_u; i++)
@@ -4945,6 +5032,8 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
                 uint32_t i11 = vnext_j * grid.vertex_samples_u + vnext_i;
                 uint32_t i01 = vnext_j * grid.vertex_samples_u + i;
 
+                if (trim_touched != NULL && trim_touched[(size_t)j * cell_count_u + i])
+                    continue;
                 if (prc_point_inside_trimmed_region(num_loops, loop_samples, grid.uv[i00]) &&
                     prc_point_inside_trimmed_region(num_loops, loop_samples, grid.uv[i10]) &&
                     prc_point_inside_trimmed_region(num_loops, loop_samples, grid.uv[i11]) &&
@@ -4954,6 +5043,9 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
                 }
             }
         }
+
+        prc_free(ctx, trim_touched);
+        trim_touched = NULL;
 
         /* Sync the erosion pass into cell_inside normally */
         /* Erode the raw classification by one cell in every direction (any
@@ -7439,6 +7531,7 @@ prc_map_loops_to_surface(prc_context *ctx, prc_topo_face *topo_face, uint8_t ori
         double u, v;
         int closed_u = prc_nurbs_surface_is_closed(ctx, nurbs, 0);
         int closed_v = prc_nurbs_surface_is_closed(ctx, nurbs, 1);
+        double refine_min_u, refine_max_u, refine_min_v, refine_max_v;
         /* A thread or coil winds many times along one direction; the grid needs
            several samples per control point there, or the nearest sample lies
            on the wrong turn. Never fewer than the 32 used for other surfaces. */
@@ -7452,6 +7545,26 @@ prc_map_loops_to_surface(prc_context *ctx, prc_topo_face *topo_face, uint8_t ori
 
         nurbs_eval_params.surface_params = (void *)nurbs;
 
+        /* On a surface that closes on itself, a loop that crosses the seam has points just past the end of the
+           domain, and holding the refinement to the domain stopped it there: the point was left on the seam,
+           a long way from where it is (the sample did not reach the surface point, so the coarse search below
+           replaced it). The evaluation takes a parameter past the end back into the domain, so the refinement
+           may go on past it, by up to half a period, and the loop comes out continuous. */
+        if (closed_u)
+        {
+            nurbs_eval_params.wrap_period_u = max_u - min_u;
+            nurbs_eval_params.wrap_start_u = min_u;
+        }
+        if (closed_v)
+        {
+            nurbs_eval_params.wrap_period_v = max_v - min_v;
+            nurbs_eval_params.wrap_start_v = min_v;
+        }
+        refine_min_u = closed_u ? min_u - 0.5 * (max_u - min_u) : min_u;
+        refine_max_u = closed_u ? max_u + 0.5 * (max_u - min_u) : max_u;
+        refine_min_v = closed_v ? min_v - 0.5 * (max_v - min_v) : min_v;
+        refine_max_v = closed_v ? max_v + 0.5 * (max_v - min_v) : max_v;
+
         for (k = 0; k < num_loops; k++)
         {
             curr_loop = &loop_samples[k];
@@ -7464,12 +7577,16 @@ prc_map_loops_to_surface(prc_context *ctx, prc_topo_face *topo_face, uint8_t ori
                 {
                     prc_project_point_onto_surface_grid(ctx, prc_evaluate_surf_nurbs, &nurbs_eval_params,
                         min_u, max_u, min_v, max_v, curr_loop->samples[j], coarse_u, coarse_v, &u, &v);
+                    /* the refinement inside the grid search is held to the domain: go on past its end */
+                    if (closed_u || closed_v)
+                        prc_refine_point_on_surface(ctx, prc_evaluate_surf_nurbs, &nurbs_eval_params,
+                            refine_min_u, refine_max_u, refine_min_v, refine_max_v, curr_loop->samples[j], u, v, &u, &v);
                 }
                 else
                 {
                     /* There is a question about the uv parameterization here...  */
                     prc_refine_point_on_surface(ctx, prc_evaluate_surf_nurbs, &nurbs_eval_params,
-                        min_u, max_u, min_v, max_v, curr_loop->samples[j], u, v, &u, &v);
+                        refine_min_u, refine_max_u, refine_min_v, refine_max_v, curr_loop->samples[j], u, v, &u, &v);
 
                     /* Check that this is a valid point. If not, then fallback onto course sample */
                     test_xyz = prc_evaluate_surf_nurbs(ctx, &nurbs_eval_params, u, v);
@@ -7478,6 +7595,9 @@ prc_map_loops_to_surface(prc_context *ctx, prc_topo_face *topo_face, uint8_t ori
                         used_fallback = 1;
                         prc_project_point_onto_surface_grid(ctx, prc_evaluate_surf_nurbs, &nurbs_eval_params,
                             min_u, max_u, min_v, max_v, curr_loop->samples[j], coarse_u, coarse_v, &u, &v);
+                        if (closed_u || closed_v)
+                            prc_refine_point_on_surface(ctx, prc_evaluate_surf_nurbs, &nurbs_eval_params,
+                                refine_min_u, refine_max_u, refine_min_v, refine_max_v, curr_loop->samples[j], u, v, &u, &v);
                     }
                 }
 
@@ -7974,6 +8094,77 @@ prc_raise_body_diagonal(prc_context *ctx, uint32_t num_loops, const prc_loop_sam
         ctx->exact_geom_body_diagonal = d;
 }
 
+/* A face on a NURBS surface that closes on itself along an axis can have an outline that leaves the domain
+   of that axis: it crosses the seam, or lies wholly past it (its loops were unwrapped by
+   prc_unwrap_closed_nurbs_loop, so they run on past the end of the domain, or start at the end of it and run
+   on). Narrowing the grid to the domain, as is done for a surface that does not close, cut such a face off at
+   the seam, and left one whose outline is wholly past it with an empty grid. Here the grid of that axis is
+   made the extent of the loops instead, and the surface is evaluated with the parameter taken back into the
+   domain by whole periods (the wrap fields of prc_surface_params).
+
+   Only when no loop winds round the axis (those divide the surface, and are handled with the whole domain)
+   and the loops' extent is under one period. The wrap is turned on only where the loops leave the domain, so
+   that a face inside it is evaluated as before. The grid of an axis whose outline lies inside the domain is
+   narrowed to it as well, as for a surface that does not close: a narrow notch in the outline is otherwise
+   missed by a grid made for the whole domain. Sets *window_u / *window_v where it has set the grid of an axis. */
+static void
+prc_window_closed_nurbs(prc_context *ctx, prc_surf_nurbs *nurbs, uint32_t num_loops,
+    const prc_loop_samples *loop_samples, prc_surface_sampling_info *info, prc_surface_params *params,
+    double lo_u, double hi_u, double lo_v, double hi_v, uint8_t *window_u, uint8_t *window_v)
+{
+    uint32_t k;
+    int winds_u = 0, winds_v = 0;
+
+    *window_u = 0;
+    *window_v = 0;
+    for (k = 0; k < num_loops; k++)
+    {
+        if (loop_samples[k].is_point_loop)
+            continue;
+        if (loop_samples[k].wind_u != 0)
+            winds_u = 1;
+        if (loop_samples[k].wind_v != 0)
+            winds_v = 1;
+    }
+
+    if (!winds_u && !info->u_linear && hi_u > lo_u)
+    {
+        double period = info->end_u - info->start_u;
+        double eps = 1e-9 * period;
+
+        if (period > 0.0 && hi_u - lo_u < period && prc_nurbs_surface_is_closed(ctx, nurbs, 0))
+        {
+            if (lo_u < info->start_u - eps || hi_u > info->end_u + eps)
+            {
+                params->wrap_period_u = period;
+                params->wrap_start_u = info->start_u;
+            }
+            info->start_u = lo_u;
+            info->end_u = hi_u;
+            info->u_periodic = 0;
+            *window_u = 1;
+        }
+    }
+    if (!winds_v && !info->v_linear && hi_v > lo_v)
+    {
+        double period = info->end_v - info->start_v;
+        double eps = 1e-9 * period;
+
+        if (period > 0.0 && hi_v - lo_v < period && prc_nurbs_surface_is_closed(ctx, nurbs, 1))
+        {
+            if (lo_v < info->start_v - eps || hi_v > info->end_v + eps)
+            {
+                params->wrap_period_v = period;
+                params->wrap_start_v = info->start_v;
+            }
+            info->start_v = lo_v;
+            info->end_v = hi_v;
+            info->v_periodic = 0;
+            *window_v = 1;
+        }
+    }
+}
+
 int
 prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index,
     uint32_t face_index, prc_topo_face *topo_face,
@@ -8263,6 +8454,7 @@ prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index,
         double max_trim_u = loop_samples[0].uv_samples[0].x;
         double min_trim_v = loop_samples[0].uv_samples[0].y;
         double max_trim_v = loop_samples[0].uv_samples[0].y;
+        uint8_t window_u = 0, window_v = 0;
 
         for (k = 0; k < num_loops; k++) {
             if (loop_samples[k].is_point_loop) continue;
@@ -8276,12 +8468,19 @@ prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index,
             }
         }
 
+        if (surface.surface_type == PRC_TYPE_SURF_NURBS && surface.surf_nurbs != NULL)
+            prc_window_closed_nurbs(ctx, surface.surf_nurbs, num_loops, loop_samples, &sampling_info, &surf_params,
+                min_trim_u, max_trim_u, min_trim_v, max_trim_v, &window_u, &window_v);
+
         /* 1. Handle Grid U Axis:
             If U is the linear axis (either natively or due to swap_uv),
             force it safely to the trim extent boundaries. */
         if (sampling_info.u_linear) {
             sampling_info.start_u = min_trim_u;
             sampling_info.end_u = max_trim_u;
+        }
+        /* a closed NURBS axis was set above */
+        else if (window_u) {
         }
         /* Otherwise, if U is non-periodic, safely tighten the boundaries */
         else if (!sampling_info.u_periodic) {
@@ -8295,6 +8494,8 @@ prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index,
         if (sampling_info.v_linear) {
             sampling_info.start_v = min_trim_v;
             sampling_info.end_v = max_trim_v;
+        }
+        else if (window_v) {
         }
         /* Otherwise, if V is non-periodic, safely tighten the boundaries */
         else if (!sampling_info.v_periodic) {

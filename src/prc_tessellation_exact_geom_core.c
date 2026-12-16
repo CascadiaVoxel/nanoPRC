@@ -5918,6 +5918,96 @@ prc_split_cone_apex_runs(prc_context *ctx, prc_type_surf *surface, uint32_t *num
    merges coplanar end caps into one face: every loop that no other loop
    contains is marked outer, and prc_triangulate_planar_regions gives each
    its own holes */
+/* A loop whose samples are all one point in uv (the edge of a degenerate vertex loop) has no
+   interior: it is neither the outer loop nor inside another */
+static int
+prc_loop_is_uv_point(const prc_loop_samples *loop)
+{
+    uint32_t i;
+
+    if (loop->num_samples == 0 || loop->uv_samples == NULL)
+        return 0;
+    for (i = 1; i < loop->num_samples; i++)
+    {
+        if (fabs(loop->uv_samples[i].x - loop->uv_samples[0].x) > 1e-12 ||
+            fabs(loop->uv_samples[i].y - loop->uv_samples[0].y) > 1e-12)
+            return 0;
+    }
+    return 1;
+}
+
+/* On a surface that closes on itself the loops of a face are mapped to uv one at a time, so a hole
+   can come out a whole period away from the outer loop that contains it (u = -1.3 for a hole in a
+   sector that runs from u = 1.57 to 2 pi). Shifts each loop whose first sample is outside the
+   largest loop by a whole period (0 = not periodic in that direction) when that puts it inside */
+void
+prc_shift_loops_into_largest(uint32_t num_loops, prc_loop_samples *loop_samples, double period_u,
+    double period_v)
+{
+    uint32_t k, i, ref = num_loops;
+    double best_area = -1.0;
+
+    for (k = 0; k < num_loops; k++)
+    {
+        double u0 = 1e300, u1 = -1e300, v0 = 1e300, v1 = -1e300, area;
+
+        if (loop_samples[k].num_samples < 4 || loop_samples[k].uv_samples == NULL)
+            continue;
+        for (i = 0; i < loop_samples[k].num_samples; i++)
+        {
+            prc_vec2 p = loop_samples[k].uv_samples[i];
+
+            if (p.x < u0) u0 = p.x;
+            if (p.x > u1) u1 = p.x;
+            if (p.y < v0) v0 = p.y;
+            if (p.y > v1) v1 = p.y;
+        }
+        area = (u1 - u0) * (v1 - v0);
+        if (area > best_area)
+        {
+            best_area = area;
+            ref = k;
+        }
+    }
+    if (ref == num_loops)
+        return;
+
+    for (k = 0; k < num_loops; k++)
+    {
+        int su, sv;
+
+        if (k == ref || loop_samples[k].num_samples == 0 || loop_samples[k].uv_samples == NULL)
+            continue;
+        if (prc_uv_point_in_polygon(loop_samples[k].uv_samples[0], loop_samples[ref].num_samples,
+                loop_samples[ref].uv_samples))
+            continue;
+
+        for (su = -1; su <= 1; su++)
+        {
+            for (sv = -1; sv <= 1; sv++)
+            {
+                prc_vec2 p = loop_samples[k].uv_samples[0];
+                double du = su * period_u, dv = sv * period_v;
+
+                if ((su != 0 && period_u == 0.0) || (sv != 0 && period_v == 0.0) || (su == 0 && sv == 0))
+                    continue;
+                p.x += du;
+                p.y += dv;
+                if (prc_uv_point_in_polygon(p, loop_samples[ref].num_samples, loop_samples[ref].uv_samples))
+                {
+                    for (i = 0; i < loop_samples[k].num_samples; i++)
+                    {
+                        loop_samples[k].uv_samples[i].x += du;
+                        loop_samples[k].uv_samples[i].y += dv;
+                    }
+                    su = 2;
+                    break;
+                }
+            }
+        }
+    }
+}
+
 int
 prc_assign_outer_loop_by_nesting(prc_context *ctx, uint32_t num_loops, prc_loop_samples *loop_samples,
     int allow_regions)
@@ -5929,9 +6019,15 @@ prc_assign_outer_loop_by_nesting(prc_context *ctx, uint32_t num_loops, prc_loop_
     {
         int contains_all = 1;
 
+        if (prc_loop_is_uv_point(&loop_samples[candidate]))
+            continue;
+
         for (other = 0; other < num_loops; other++)
         {
             if (other == candidate)
+                continue;
+
+            if (prc_loop_is_uv_point(&loop_samples[other]))
                 continue;
 
             if (loop_samples[other].num_samples == 0 ||
@@ -6063,6 +6159,7 @@ prc_assign_loop_inner_outer(prc_context *ctx, prc_topo_face *topo_face, uint8_t 
                 break;
             }
 
+            prc_shift_loops_into_largest(num_loops, loop_samples, 6.283185307179586, 0.0);
             return prc_assign_outer_loop_by_nesting(ctx, num_loops, loop_samples, 0);
         }
 
@@ -6190,6 +6287,8 @@ prc_assign_loop_inner_outer(prc_context *ctx, prc_topo_face *topo_face, uint8_t 
                 }
                 break;
             }
+            prc_shift_loops_into_largest(num_loops, loop_samples, 6.283185307179586,
+                surface_type == PRC_TYPE_SURF_Torus ? 6.283185307179586 : 0.0);
             return prc_assign_outer_loop_by_nesting(ctx, num_loops, loop_samples, 0);
         }
 
@@ -7402,6 +7501,11 @@ prc_map_loops_to_surface(prc_context *ctx, prc_topo_face *topo_face, uint8_t ori
             if (closed_v)
                 prc_unwrap_closed_nurbs_loop(loop_samples, k, 1, min_v, max_v);
         }
+        /* The loops were projected one at a time, so a loop that does not wind round a closed axis can be a
+           whole period away from the loop that contains it: bring it back inside */
+        if ((closed_u || closed_v) && num_loops > 1)
+            prc_shift_loops_into_largest(num_loops, loop_samples, closed_u ? max_u - min_u : 0.0,
+                closed_v ? max_v - min_v : 0.0);
         break;
     }
 

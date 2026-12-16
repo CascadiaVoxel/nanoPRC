@@ -41,7 +41,7 @@ struct MeshSpec
 };
 
 static constexpr mutil::Vector3 kObjectColor_emissive = mutil::Vector3(0.0f, 0.0f, 0.0f);
-static constexpr mutil::Vector3 kObjectColor_diffuse = mutil::Vector3(0.1f, 0.1f, 0.1f);
+static constexpr mutil::Vector3 kObjectColor_diffuse = mutil::Vector3(1.0f, 1.0f, 1.0f);
 static constexpr mutil::Vector3 kObjectColor_specular = mutil::Vector3(0.8f, 0.8f, 0.8f);
 static constexpr mutil::Vector3 kObjectColor_tint = mutil::Vector3(0.0f, 0.0f, 0.0f);
 

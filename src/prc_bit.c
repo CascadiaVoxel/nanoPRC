@@ -782,7 +782,7 @@ prc_huffman_decode_core(prc_context *ctx, prc_bit_state *state, uint8_t num_bits
     }
 
     /* Arena-allocate the tree nodes in one block instead of one prc_malloc per
-       node (PERF-3, matches the encode side's node_bank in prc_huff.c). Each of
+       node (PERF-3). Each of
        the num_leaves root-to-leaf walks below creates at most one new node per
        bit of its code_length, plus the root itself, so 1 + sum(code_length[k])
        is an exact upper bound. The arena is sized once, up front, and never
@@ -1483,4 +1483,20 @@ prc_bitread_compressed_indice_array(prc_context *ctx, prc_bit_state *state,
     prc_free(ctx, bit_lengths);
 
     return data;
+}
+
+/* The number of bits the unsigned integer uValue takes: 1 for 0 and 1, 2 for 2 and 3, 3 for 4 to 7, and so on. The
+   width of an index into the normals a compressed tessellation stores (see prc_bit.h) */
+unsigned int
+get_number_bits_to_store_unsigned_integer2(unsigned int uValue)
+{
+    unsigned uNbBit = 1;
+    unsigned uTemp = 1;
+
+    while (uValue > uTemp)
+    {
+        uTemp *= 2;
+        uNbBit++;
+    }
+    return uNbBit;
 }

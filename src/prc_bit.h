@@ -179,6 +179,9 @@ int prc_bitwrite_string(prc_context *ctx, prc_bit_write_state *state, const prc_
 int prc_bitwrite_uint_variable_bit(prc_context *ctx, prc_bit_write_state *state, uint32_t value, uint32_t bit_length);
 int prc_bitwrite_int_variable_bit(prc_context *ctx, prc_bit_write_state *state, int32_t value, uint32_t bit_length);
 int prc_bitwrite_number_of_bits_then_unsigned_int(prc_context *ctx, prc_bit_write_state *state, uint32_t val);
+/* The number of bits the unsigned integer uValue takes: 1 for 0 and 1, 2 for 2 and 3, 3 for 4 to 7, and so on. Used for
+   the width of an index into the normals a compressed tessellation stores, by the reader and the writer alike */
+unsigned int get_number_bits_to_store_unsigned_integer2(unsigned int uValue);
 int prc_bitwrite_compressed_integer_array(prc_context *ctx, prc_bit_write_state *state, const int32_t *data, uint32_t data_size);
 int prc_bitwrite_character_array(prc_context *ctx, prc_bit_write_state *state, const uint8_t *data, uint32_t data_size, uint8_t num_bits, uint8_t has_comp_bit, uint32_t num_known);
 int prc_bitwrite_short_array(prc_context *ctx, prc_bit_write_state *state, const int32_t *data, uint32_t data_size, uint8_t has_comp_bit, uint8_t number_of_bits);

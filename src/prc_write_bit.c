@@ -725,12 +725,14 @@ static int prc_huff_assign_codes(prc_context *ctx, prc_huff_build_node *root,
    with; a large, highly diverse alphabet would want a heap instead).
    *out_nodes / *out_node_count receive the flat list of every build node
    allocated (for teardown); *out_root receives the tree root. A distinct
-   alphabet of size 1 is padded with one zero-frequency phantom leaf so the
-   reader's tree walk (which always consumes at least one bit per decoded
-   value, even for a single-symbol alphabet -- prc_bit.c 843-877) has
-   somewhere to go. Returns 0 on success, -1 on allocation failure (in which
-   case *out_nodes / *out_node_count still describe whatever was allocated so
-   the caller can free it). */
+   alphabet of size 1 is a single leaf, which is its own tree: the merge with
+   a zero-frequency leaf that every tree gets below then gives that leaf the
+   code 1, of length 1 (so the reader's tree walk, which always consumes at
+   least one bit per decoded value -- prc_bit.c 843-877 -- has a bit to take),
+   as the producers of the prc-db corpus write it and as clause 10.2 (Huffman
+   algorithm) says. Returns 0 on success, -1 on
+   allocation failure (in which case *out_nodes / *out_node_count still
+   describe whatever was allocated so the caller can free it). */
 static int
 prc_huff_build_tree(prc_context *ctx, const uint32_t *values, uint32_t count,
     prc_huff_build_node **out_root, prc_huff_build_node ***out_nodes, uint32_t *out_node_count)
@@ -803,12 +805,10 @@ prc_huff_build_tree(prc_context *ctx, const uint32_t *values, uint32_t count,
                 (unsigned long long)distinct_freqs[di]);
     }
 
-    /* +2 over the "normal" 2*distinct_count-1 node budget covers the
-       active_count==1 single-value special case's extra phantom leaf below;
-       +2 more (total +4) covers the unconditional top-level phantom-wrap
-       merge (two more nodes: the dead phantom branch and the new outer
-       root) added after the main merge loop, in every case including that
-       single-value one. */
+    /* 2*distinct_count-1 nodes for the main merge, plus 2 for the
+       unconditional top-level phantom-wrap merge (the dead phantom branch
+       and the new outer root) added after it, in every case including a
+       single distinct value; the rest is slack. */
     node_capacity = distinct_count * 2 + 4;
 
     /* DIAGNOSTIC (2026-07-24, PRC_DIAG_HUFF_BREAK_3WAY_TIES): all 6
@@ -950,27 +950,6 @@ prc_huff_build_tree(prc_context *ctx, const uint32_t *values, uint32_t count,
                 leaf->right = NULL;
                 nodes[node_count++] = leaf;
                 active[active_count++] = leaf;
-            }
-
-            if (active_count == 1)
-            {
-                prc_huff_build_node *phantom = (prc_huff_build_node *)prc_malloc(ctx, sizeof(prc_huff_build_node));
-                if (phantom == NULL)
-                {
-                    prc_free(ctx, distinct_values);
-                    prc_free(ctx, distinct_freqs);
-                    prc_free(ctx, active);
-                    *out_nodes = nodes;
-                    *out_node_count = node_count;
-                    return -1;
-                }
-                phantom->freq = 0;
-                phantom->value = (active[0]->value == 0) ? 1u : 0u;
-                phantom->is_leaf = 1;
-                phantom->left = NULL;
-                phantom->right = NULL;
-                nodes[node_count++] = phantom;
-                active[active_count++] = phantom;
             }
 
             {

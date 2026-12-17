@@ -234,6 +234,9 @@ void prc_shift_loops_into_largest(uint32_t num_loops, prc_loop_samples *loop_sam
 void prc_warp_trim_boundary(prc_context *ctx, const prc_vec2 *grid_uv, uint32_t grid_n, const prc_vec2 *fringe_uv,
     uint32_t fringe_n, prc_exact_geom_vertex *verts, const float *surface_pos, const uint8_t *moved,
     double near_distance, double step_u, double step_v);
+/* Removes the triangles of a face's mesh that have no area (two corners on one vertex, or all three on a line),
+   removing them and not collapsing them, for the reasons given where it is defined; returns how many */
+uint32_t prc_drop_degenerate_triangles(prc_exact_geom_tess_data *tess_data);
 void prc_mark_loops_by_nesting_depth(uint32_t num_loops, prc_loop_samples *loop_samples);
 int prc_triangulate_planar_regions(prc_context *ctx, uint32_t num_loops, prc_loop_samples *loop_samples,
     prc_vec2 **verts_out, uint32_t *num_verts_out,

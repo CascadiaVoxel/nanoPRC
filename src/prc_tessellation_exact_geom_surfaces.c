@@ -229,6 +229,15 @@ prc_evaluate_surf_nurbs(prc_context *ctx, void *params, double u, double v)
         return output;
     }
 
+    /* On a surface closed along an axis, a parameter past either end of the domain is the same point of the
+       surface a whole period away (see wrap_period_u in prc_surface_params); the end itself is left alone */
+    if (surf_params->wrap_period_u > 0.0 &&
+        (u < surf_params->wrap_start_u || u > surf_params->wrap_start_u + surf_params->wrap_period_u))
+        u -= surf_params->wrap_period_u * floor((u - surf_params->wrap_start_u) / surf_params->wrap_period_u);
+    if (surf_params->wrap_period_v > 0.0 &&
+        (v < surf_params->wrap_start_v || v > surf_params->wrap_start_v + surf_params->wrap_period_v))
+        v -= surf_params->wrap_period_v * floor((v - surf_params->wrap_start_v) / surf_params->wrap_period_v);
+
     span_u = prc_bspline_find_span(nurbs->du, num_ctrl_u, u, nurbs->knot_vector_u);
     span_v = prc_bspline_find_span(nurbs->dv, num_ctrl_v, v, nurbs->knot_vector_v);
     prc_bspline_basis_funs(span_u, u, nurbs->du, nurbs->knot_vector_u, Nu);

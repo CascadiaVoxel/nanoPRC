@@ -22,7 +22,6 @@
 #include <float.h>
 #include <stdlib.h>
 #include "prc_vector_util.h"
-#include "prc_huff.h"
 #include "prc_diag_env.h"
 #include <stdio.h>
 

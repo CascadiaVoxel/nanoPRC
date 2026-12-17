@@ -85,7 +85,6 @@ set(PRC_CORE_SOURCES
 	"src/prc_diag_env.c"
 	"src/prc_double.c"
 	"src/prc_error.c"
-	"src/prc_huff.c"
 	"src/prc_memory.c"
 	"src/prc_parse_common.c"
 	"src/prc_parse_extra_geometry.c"

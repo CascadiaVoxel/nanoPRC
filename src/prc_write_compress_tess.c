@@ -23,7 +23,6 @@
 #include "prc_vector_util.h"
 #include "prc_parse_common.h"
 #include "prc_decode_compressed_tess.h"
-#include "prc_huff.h"
 #include "prc_diag_env.h"
 
 typedef struct

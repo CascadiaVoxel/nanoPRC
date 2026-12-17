@@ -27,7 +27,6 @@
 #include "zlib.h"
 #include "debug.h"
 #include "prc_vector_util.h"
-#include "prc_huff.h"
 #include "prc_diag_env.h"
 
 #ifndef PRC_ENABLE_UNZIPPED_FUZZ

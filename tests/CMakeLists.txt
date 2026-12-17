@@ -487,3 +487,8 @@ add_executable(test_blend_bound_projection tests/unit/test_blend_bound_projectio
 target_link_libraries(test_blend_bound_projection prc_static)
 target_include_directories(test_blend_bound_projection PRIVATE tests)
 add_test(NAME test_blend_bound_projection COMMAND test_blend_bound_projection)
+
+add_executable(test_huffman_single_value tests/unit/test_huffman_single_value.c)
+target_link_libraries(test_huffman_single_value prc_static)
+target_include_directories(test_huffman_single_value PRIVATE tests)
+add_test(NAME test_huffman_single_value COMMAND test_huffman_single_value)

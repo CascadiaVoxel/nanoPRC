@@ -1802,11 +1802,12 @@ prc_get_surface_param(double start_value, double end_value, uint32_t index,
 
 /* The sag tolerance of a face for a level whose tolerance is relative (surface_tolerance_rel): that fraction of
    the diagonal of the box of the starting grid's points, or surface_tolerance_floor_rel times the body's
-   diagonal if that is larger, or min_tolerance if that is. */
+   diagonal if that is larger, or min_tolerance if that is. tolerance_scale (0 for 1) multiplies the fraction. */
 static double
 prc_exact_geom_face_tolerance(prc_context *ctx, const prc_exact_geom_params *qp, surface_func surface_eval_func,
     prc_surface_params *surf_params, double start_u, double end_u, double start_v, double end_v,
-    uint32_t vertex_samples_u, uint32_t vertex_samples_v, uint8_t wrap_u, uint8_t wrap_v, double min_tolerance)
+    uint32_t vertex_samples_u, uint32_t vertex_samples_v, uint8_t wrap_u, uint8_t wrap_v, double min_tolerance,
+    double tolerance_scale)
 {
     prc_vec3 lo, hi;
     uint32_t i, j;
@@ -1839,7 +1840,7 @@ prc_exact_geom_face_tolerance(prc_context *ctx, const prc_exact_geom_params *qp,
        (a face with no loops, such as an untrimmed patch, has no loops to take it from) */
     if (!ctx->exact_geom_body_diagonal_known && diagonal > ctx->exact_geom_body_diagonal && diagonal < 1e12)
         ctx->exact_geom_body_diagonal = diagonal;
-    tolerance = qp->surface_tolerance_rel * diagonal;
+    tolerance = qp->surface_tolerance_rel * (tolerance_scale > 0.0 ? tolerance_scale : 1.0) * diagonal;
     if (tolerance < qp->surface_tolerance_floor_rel * ctx->exact_geom_body_diagonal)
         tolerance = qp->surface_tolerance_floor_rel * ctx->exact_geom_body_diagonal;
     /* and never finer than the precision the surface's type has at every level (EXACT's): a body or a face
@@ -1849,9 +1850,10 @@ prc_exact_geom_face_tolerance(prc_context *ctx, const prc_exact_geom_params *qp,
     return tolerance;
 }
 
-int
-prc_build_regular_grid(prc_context *ctx, surface_func surface_eval_func, prc_surface_params *surf_params,
-    const prc_surface_sampling_info *sampling_info_in, uint8_t orientation, prc_regular_grid *grid_out)
+static int
+prc_build_regular_grid_scaled(prc_context *ctx, surface_func surface_eval_func, prc_surface_params *surf_params,
+    const prc_surface_sampling_info *sampling_info_in, uint8_t orientation, double tolerance_scale,
+    prc_regular_grid *grid_out)
 {
     prc_surface_sampling_info sampling_info = *sampling_info_in;
     uint32_t num_samples_u = sampling_info.num_samples_u;
@@ -1883,7 +1885,7 @@ prc_build_regular_grid(prc_context *ctx, surface_func surface_eval_func, prc_sur
            below a fraction of the body's size: a small face is not refined to the point of waste */
         double tolerance = prc_exact_geom_face_tolerance(ctx, qp, surface_eval_func, surf_params,
             start_u, end_u, start_v, end_v, vertex_samples_u, vertex_samples_v, wrap_u, wrap_v,
-            precision_u > precision_v ? precision_u : precision_v);
+            precision_u > precision_v ? precision_u : precision_v, tolerance_scale);
 
         if (tolerance > 0.0)
         {
@@ -2044,6 +2046,14 @@ prc_build_regular_grid(prc_context *ctx, surface_func surface_eval_func, prc_sur
     }
 
     return 0;
+}
+
+int
+prc_build_regular_grid(prc_context *ctx, surface_func surface_eval_func, prc_surface_params *surf_params,
+    const prc_surface_sampling_info *sampling_info_in, uint8_t orientation, prc_regular_grid *grid_out)
+{
+    return prc_build_regular_grid_scaled(ctx, surface_eval_func, surf_params, sampling_info_in, orientation, 1.0,
+        grid_out);
 }
 
 /* Emits the standard 2-triangles-per-cell tessellation of every cell in a
@@ -4575,6 +4585,40 @@ prc_stitch_normal_at(void *user, double u, double v, prc_vec3 *normal)
         nc->sampling_info->precision_u, nc->sampling_info->precision_v, nc->sampling_info, nc->orientation, normal);
 }
 
+/* PRC_TRIM_OFF_SURFACE_SAMPLES samples of each loop are tried; a loop that lies further than this from its own
+   surface is one the boundary warp will have to move onto, and it is on such a face that the coarse grid of a large
+   face shows as slivers (a grid sag of 1e-2 of the face is far above the stitch distance) */
+#define PRC_TRIM_OFF_SURFACE_SAMPLES 8
+#define PRC_TRIM_OFF_SURFACE_TOLERANCE_SCALE 0.3
+
+/* Whether a loop of the face lies further than limit from the surface at some of its samples (checked at a few
+   evenly spaced ones, in the surface's frame, where the samples are). 0 if the loops have no uv */
+static int
+prc_loops_lie_off_surface(prc_context *ctx, surface_func surface_eval_func, prc_surface_params *surf_params,
+    uint32_t num_loops, const prc_loop_samples *loops, double limit)
+{
+    uint32_t li, k;
+
+    if (limit <= 0.0)
+        return 0;
+    for (li = 0; li < num_loops; li++)
+    {
+        uint32_t n = loops[li].num_samples;
+
+        if (loops[li].samples == NULL || loops[li].uv_samples == NULL || n < 2 || loops[li].is_point_loop)
+            continue;
+        for (k = 0; k < PRC_TRIM_OFF_SURFACE_SAMPLES; k++)
+        {
+            uint32_t si = (uint32_t)(((uint64_t)k * (n - 1)) / PRC_TRIM_OFF_SURFACE_SAMPLES);
+            prc_vec3 on = surface_eval_func(ctx, surf_params, loops[li].uv_samples[si].x, loops[li].uv_samples[si].y);
+
+            if (prc_vec_dist_between_two_points(on, loops[li].samples[si]) > limit)
+                return 1;
+        }
+    }
+    return 0;
+}
+
 /* How far the stitch may move or add a point: a thousandth of the body's diagonal, or if that is not known, of
    the diagonal of the box of the face's loops */
 static double
@@ -5027,7 +5071,13 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
             num_loops, loop_samples, has_wrapping_loop, &adapted_info))
         sampling_info = &adapted_info;
 
-    code = prc_build_regular_grid(ctx, surface_eval_func, surf_params, sampling_info, orientation, &grid);
+    /* A face whose loops lie off its surface is stitched and warped onto them, which needs a grid whose sag is
+       near the stitch distance: its tolerance is the finer one */
+    code = prc_build_regular_grid_scaled(ctx, surface_eval_func, surf_params, sampling_info, orientation,
+        (qp->trim_boundary_stitch && qp->surface_tolerance_rel > 0.0 &&
+         prc_loops_lie_off_surface(ctx, surface_eval_func, surf_params, num_loops, loop_samples,
+             prc_stitch_max_distance(ctx, num_loops, loop_samples))) ? PRC_TRIM_OFF_SURFACE_TOLERANCE_SCALE : 1.0,
+        &grid);
     if (code < 0)
         return code;
     grid_num_verts = grid.vertex_samples_u * grid.vertex_samples_v;

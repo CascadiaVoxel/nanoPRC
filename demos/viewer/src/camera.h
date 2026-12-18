@@ -69,12 +69,42 @@ public:
 
     constexpr void setNumViews(uint32_t numViews) { _numViews = numViews; }
     constexpr uint32_t &getNumViews() { return _numViews; }
-    constexpr char* getViewName(int index) { return _views[index].name; }
+    constexpr char *getViewName(int index) { return _views[index].name; }
     constexpr View *getCurrentView()
     {
         if (_views == nullptr || _currentViewIndex >= _numViews)
             return nullptr;
         return &_views[_currentViewIndex];
+    }
+
+    double getViewCenterOrbitZ(uint32_t index) const
+    {
+        if (_views == nullptr || index >= _numViews)
+            return 0.0;
+        return _views[index].center_orbit_z;
+    }
+
+    Matrix4 getViewCameraMatrix(uint32_t index) const
+    {
+        if (_views == nullptr || index >= _numViews)
+            return Matrix4(1.0f);
+        return _views[index].cam_pos;
+    }
+
+    constexpr void setOrthoSize(float size) { _orthoSize = size; _targetOrthoSize = size; }
+    constexpr void setTargetOrthoSize(float size) { _targetOrthoSize = size; _hasExplicitOrthoSize = true; }
+    constexpr void clearExplicitOrthoSize() { _hasExplicitOrthoSize = false; }
+    constexpr float orthoSize() const { return _orthoSize; }
+
+    void setTransitionTarget(bool targetOrtho, float targetOrthoSize, float targetFov, float targetNear, float targetFar)
+    {
+        _targetIsOrthographic = targetOrtho;
+        _targetOrthoSize = targetOrthoSize;
+        _hasExplicitOrthoSize = targetOrtho;
+        _targetFov = targetFov;
+        _targetNear = targetNear;
+        _targetFar = targetFar;
+        _hasTransitionTarget = true;
     }
 
     void update();
@@ -89,12 +119,12 @@ public:
     constexpr void setCurrentViewIndex(uint32_t index) { _currentViewIndex = index; }
     constexpr uint32_t getCurrentViewIndex() const { return _currentViewIndex; }
     constexpr uint32_t getNewViewIndex() const { return _newViewIndex; }
+    uint8_t hasPDFProjection(uint32_t index) { return _views[index].view_details.has_projection; }
+    prc_api_projection getPDFProjection(uint32_t index) { return _views[index].view_details.projection; }
+
 
     bool &isOrthographic() { return _isOrthographic; }
     const bool &isOrthographic() const { return _isOrthographic; }
-
-    constexpr void setOrthoSize(float size) { _orthoSize = size; }
-    constexpr float orthoSize() const { return _orthoSize; }
     constexpr const Matrix4 &perspectiveProjection() const { return _perspectiveProjection; }
 
     Vector3 getCurrentOrbitCenter() const
@@ -133,6 +163,16 @@ private:
 
     bool _isOrthographic;
     float _orthoSize; // Half-height of the orthographic view volume
+    float _targetOrthoSize;
+    bool _hasExplicitOrthoSize;
+
+    bool _targetIsOrthographic;
+    float _targetFov;
+    float _targetNear;
+    float _targetFar;
+    bool _hasTransitionTarget;
+    float _startFov;
+    float _startOrthoSize;
 
     double _viewConvexStep;
     Vector4 _modelWorldCenter; /* This is what we will rotate the camera about */

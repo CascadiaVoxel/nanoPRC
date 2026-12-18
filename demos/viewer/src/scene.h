@@ -119,6 +119,9 @@ public:
     constexpr int renderWidth() const { return _renderWidth; }
     constexpr int renderHeight() const { return _renderHeight; }
 
+    Vector3 bboxMin() const { return Vector3((float)_bbox_min[0], (float)_bbox_min[1], (float)_bbox_min[2]); }
+    Vector3 bboxMax() const { return Vector3((float)_bbox_max[0], (float)_bbox_max[1], (float)_bbox_max[2]); }
+
     void resize(
         int width, int height, float renderScale,
         int shadowResolution, bool enableShadows);

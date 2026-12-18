@@ -8360,6 +8360,23 @@ prc_loops_enclose_no_area(uint32_t num_loops, const prc_loop_samples *loop_sampl
     return 1;
 }
 
+/* True when every loop of a face is a vertex loop (a degenerate loop at one point). Such a face has no
+   boundary to trim to, and is drawn over the whole of its surface: ISO 14739-1 asks for this
+   (TWG PR 139), and it is what spherefull-loop-ref and torusfull-loop-ref show for a loop that encloses
+   no area. A vertex loop beside another loop is not covered: that is a cone's apex, handled before this. */
+static int
+prc_loops_are_all_vertex_loops(uint32_t num_loops, const prc_loop_samples *loop_samples)
+{
+    uint32_t k;
+
+    if (num_loops == 0 || loop_samples == NULL)
+        return 0;
+    for (k = 0; k < num_loops; k++)
+        if (!loop_samples[k].is_point_loop)
+            return 0;
+    return 1;
+}
+
 /* For a body whose size the file does not give (a compressed body carries no box): raises the size the
    levels that are relative to it work from to the diagonal of the box of this face's loops, if that is larger.
    The size is then the largest face's so far, which keeps a tiny face from being refined to a precision no
@@ -9106,7 +9123,8 @@ prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index,
     if (num_loops > 0 && loop_samples != NULL &&
         !((surface.surface_type == PRC_TYPE_SURF_Cone || surface.surface_type == PRC_TYPE_SURF_Cylinder ||
             surface.surface_type == PRC_TYPE_SURF_Sphere || surface.surface_type == PRC_TYPE_SURF_Torus) &&
-            prc_loops_enclose_no_area(num_loops, loop_samples, &sampling_info)) &&
+            (prc_loops_enclose_no_area(num_loops, loop_samples, &sampling_info) ||
+                prc_loops_are_all_vertex_loops(num_loops, loop_samples))) &&
         (surface.surface_type == PRC_TYPE_SURF_Cone || surface.surface_type == PRC_TYPE_SURF_Cylinder ||
             surface.surface_type == PRC_TYPE_SURF_Sphere || surface.surface_type == PRC_TYPE_SURF_Torus ||
             surface.surface_type == PRC_TYPE_SURF_NURBS || surface.surface_type == PRC_TYPE_SURF_Blend03 ||

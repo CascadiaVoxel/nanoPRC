@@ -96,6 +96,55 @@ test_scaled_circle(void)
     PRC_ASSERT_NEAR(e.y, 0.0, 1e-9);
 }
 
+/* A semicircle with parameter values in [0, 1] (ISO 14739-1, Parameterization, the example after the full circle's):
+   the implicit parameter runs from -pi/2 to pi/2, so coeff_a is pi and coeff_b is -pi/2. The values the example
+   prints (coeff_a 1, coeff_b 0, interval [-pi/2, pi/2]) are the identity: the same arc, but the interval is then the
+   implicit one and the parameter is not in [0, 1] */
+static void
+test_semicircle(void)
+{
+    prc_crv_circle circle;
+    prc_ptr_curve curve;
+    prc_curve_sampling_info info;
+    prc_vec3 s, m, e;
+
+    memset(&circle, 0, sizeof(circle));
+    memset(&curve, 0, sizeof(curve));
+    memset(&info, 0, sizeof(info));
+    circle.radius = 2.0;
+    circle.parameterization.interval.min_value = 0.0;
+    circle.parameterization.interval.max_value = 1.0;
+    circle.parameterization.coeff_a = PI;
+    circle.parameterization.coeff_b = -PI / 2.0;
+    curve.curve_type = PRC_TYPE_CRV_Circle;
+    curve.crv_circle = &circle;
+    PRC_ASSERT_EQ(prc_get_curve_sample_info(NULL, &curve, &info), 0);
+    PRC_ASSERT_NEAR(info.start, -PI / 2.0, 1e-12);
+    PRC_ASSERT_NEAR(info.end, PI / 2.0, 1e-12);
+    s = info.curve_eval_func(NULL, info.curve_params, info.start);
+    m = info.curve_eval_func(NULL, info.curve_params, 0.5 * (info.start + info.end));
+    e = info.curve_eval_func(NULL, info.curve_params, info.end);
+    PRC_ASSERT_NEAR(s.x, 0.0, 1e-9);
+    PRC_ASSERT_NEAR(s.y, -2.0, 1e-9);
+    PRC_ASSERT_NEAR(m.x, 2.0, 1e-9);
+    PRC_ASSERT_NEAR(m.y, 0.0, 1e-9);
+    PRC_ASSERT_NEAR(e.x, 0.0, 1e-9);
+    PRC_ASSERT_NEAR(e.y, 2.0, 1e-9);
+
+    /* the printed values: the identity, interval [-pi/2, pi/2] */
+    circle.parameterization.interval.min_value = -PI / 2.0;
+    circle.parameterization.interval.max_value = PI / 2.0;
+    circle.parameterization.coeff_a = 1.0;
+    circle.parameterization.coeff_b = 0.0;
+    memset(&info, 0, sizeof(info));
+    PRC_ASSERT_EQ(prc_get_curve_sample_info(NULL, &curve, &info), 0);
+    PRC_ASSERT_NEAR(info.start, -PI / 2.0, 1e-12);
+    PRC_ASSERT_NEAR(info.end, PI / 2.0, 1e-12);
+    /* the parameter 0.5 is then the angle 0.5, not the middle of the arc */
+    m = info.curve_eval_func(NULL, info.curve_params, 0.5);
+    PRC_ASSERT_NEAR(m.x, 2.0 * cos(0.5), 1e-9);
+}
+
 static void
 test_no_parameterization(void)
 {
@@ -120,6 +169,7 @@ main(void)
 {
     test_reversed_line();
     test_scaled_circle();
+    test_semicircle();
     test_no_parameterization();
     return 0;
 }

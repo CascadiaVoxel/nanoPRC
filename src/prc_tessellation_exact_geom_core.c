@@ -4799,6 +4799,78 @@ done:
     prc_free(ctx, disp);
 }
 
+/* A triangle of a trimmed face is of no area when its corners lie on a line: the height of the longest edge's
+   opposite corner above that edge is at most this fraction of the edge. Moving a boundary vertex onto its loop
+   can bring the three corners of a triangle onto one line, or two of them together. */
+#define PRC_TRIM_NO_AREA_HEIGHT 1e-6
+
+/* Removes the triangles of a face's mesh that have no area: two corners on one vertex, or all three on a line
+   (see PRC_TRIM_NO_AREA_HEIGHT). Keeps the order of the others. Returns the number removed.
+
+   The triangles are removed, not collapsed. A triangle of no area covers none of the surface, so taking it out
+   opens no gap in what is drawn: the neighbour across its long edge still meets the vertices on the other
+   two. Collapsing it would instead move a vertex, and the vertices on a face's boundary are shared with the
+   face next door and have been placed by the stitch and the warp (prc_warp_trim_boundary) so that the two
+   faces meet; moving one again would undo that. What is left is a mesh that is not closed in the topological
+   sense at those edges, which a mesh of separately tessellated faces is not anyway.
+
+   A mesh in which every triangle has no area is left as it is, not emptied: the code that takes the mesh into the
+   API expects a face to have a triangle, and drawing nothing for it is the same as drawing it.
+
+   Triangles that are only small are kept. A tessellation that follows a tolerance in absolute terms is full of
+   triangles of a micrometre or less on small faces, and removing a triangle that has area opens a gap that
+   its size shows. */
+uint32_t
+prc_drop_degenerate_triangles(prc_exact_geom_tess_data *tess_data)
+{
+    uint32_t nv = tess_data->number_of_vertices, nt = tess_data->number_of_triangles, t, kept = 0;
+
+    if (tess_data->vertices == NULL || tess_data->triangles == NULL || nv == 0 || nt == 0)
+        return 0;
+    for (t = 0; t < nt; t++)
+    {
+        const uint32_t *tri = tess_data->triangles + (size_t)t * 3;
+        int degenerate = (tri[0] == tri[1] || tri[1] == tri[2] || tri[2] == tri[0]);
+
+        if (!degenerate && tri[0] < nv && tri[1] < nv && tri[2] < nv)
+        {
+            const float *a = tess_data->vertices[tri[0]].position;
+            const float *b = tess_data->vertices[tri[1]].position;
+            const float *c = tess_data->vertices[tri[2]].position;
+            double ab[3], ac[3], bc[3], cx, cy, cz, cross2, longest2;
+            int k;
+
+            for (k = 0; k < 3; k++)
+            {
+                ab[k] = (double)b[k] - (double)a[k];
+                ac[k] = (double)c[k] - (double)a[k];
+                bc[k] = (double)c[k] - (double)b[k];
+            }
+            cx = ab[1] * ac[2] - ab[2] * ac[1];
+            cy = ab[2] * ac[0] - ab[0] * ac[2];
+            cz = ab[0] * ac[1] - ab[1] * ac[0];
+            cross2 = cx * cx + cy * cy + cz * cz;     /* (twice the area) squared */
+            longest2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+            if (ac[0] * ac[0] + ac[1] * ac[1] + ac[2] * ac[2] > longest2)
+                longest2 = ac[0] * ac[0] + ac[1] * ac[1] + ac[2] * ac[2];
+            if (bc[0] * bc[0] + bc[1] * bc[1] + bc[2] * bc[2] > longest2)
+                longest2 = bc[0] * bc[0] + bc[1] * bc[1] + bc[2] * bc[2];
+            /* twice the area is the longest edge times the height; no area is a height of at most the limit */
+            degenerate = (cross2 <= PRC_TRIM_NO_AREA_HEIGHT * PRC_TRIM_NO_AREA_HEIGHT * longest2 * longest2);
+        }
+        if (degenerate)
+            continue;
+        if (kept != t)
+            memcpy(tess_data->triangles + (size_t)kept * 3, tri, 3 * sizeof(uint32_t));
+        kept++;
+    }
+    if (kept == 0)
+        return 0;     /* nothing was moved: a mesh of no area is left as it is, the callers do not expect none */
+    tess_data->number_of_triangles = kept;
+    return nt - kept;
+}
+
+
 /* Marks the cells of a uv grid that a loop passes through. A cell is kept whole when its four corners are inside
    the face, which is wrong for a cell that holds a loop between its corners: a slot narrower than a cell (the
    notch a groove cuts in the outline of a shell is a few hundredths of the width of the surface), or a hole
@@ -5964,6 +6036,8 @@ fringe_done:
         if (code < 0)
             return code;
     }
+    if (qp->trim_boundary_stitch)
+        (void)prc_drop_degenerate_triangles(tess_data);
 
     return 0;
 }

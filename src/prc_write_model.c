@@ -20,6 +20,7 @@
 #include <math.h>
 #include "prc_write_model.h"
 #include "prc_write_ablate.h"
+#include "prc_write_markup_tess.h"
 #include "prc_data.h"
 #include "prc_diag_env.h"
 
@@ -778,6 +779,10 @@ prc_write_prc_buffer(prc_context *ctx,
     /* Before the globals section is serialised, because every style an item
        asks for has to be in the tables by the time they are written out. */
     if (prc_write_collect_item_styles(ctx, tables, root, &item_styles) != 0) goto cleanup;
+    /* Likewise every colour a MARKUP-kind tessellation entry's elements ask
+       for -- see prc_write_markup_tess.h's doc comment on
+       prc_write_collect_markup_colors. */
+    if (prc_write_collect_markup_colors(ctx, tables, tess_entries, num_tess_entries) != 0) goto cleanup;
 
     if (prc_bitwrite_init(ctx, &schema_s, 1024) != 0) goto cleanup;
     if (prc_write_schema_and_globals_to_stream(ctx, &schema_s, tables) != 0) goto cleanup;
@@ -800,7 +805,7 @@ prc_write_prc_buffer(prc_context *ctx,
     }
 
     if (prc_bitwrite_init(ctx, &tess_s, 1024) != 0) goto cleanup;
-    if (prc_write_tessellation_section_to_stream(ctx, &tess_s, tess_entries, num_tess_entries,
+    if (prc_write_tessellation_section_to_stream(ctx, &tess_s, tables, tess_entries, num_tess_entries,
             face_styles) != 0) goto cleanup;
     if (prc_bitwrite_flush(ctx, &tess_s) != 0) goto cleanup;
 

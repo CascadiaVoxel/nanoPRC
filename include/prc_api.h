@@ -1816,8 +1816,171 @@ typedef enum
         both Adobe Acrobat and PDF-XChange. Reads the same position/normal/
         index/face-group fields as TRIANGLES, below, plus
         `tolerance`/`crease_angle_degrees`. */
-    PRC_API_WRITE_TESS_KIND_COMPRESSED = 2
+    PRC_API_WRITE_TESS_KIND_COMPRESSED = 2,
+    /** Markup geometry, PRC_TYPE_TESS_Markup (spec section 7.8.8): strokes,
+        filled triangles and embedded text used for callouts, dimensions and
+        similar annotations, attached to a node via prc_api_write_node's
+        `markups` (not `rep_items` -- a markup is a distinct entity,
+        PRC_TYPE_MKP_Markup, not a representation item). See
+        `markup_elements` below. */
+    PRC_API_WRITE_TESS_KIND_MARKUP = 3
 } prc_api_write_tess_kind_t;
+
+/**
+ * @brief Billboard/placement block for a markup element, selecting one of
+ * the three block modes PRC_TYPE_TESS_Markup defines (spec 7.8.8.8.7-9).
+ * Grouping is automatic: consecutive prc_api_write_markup_element entries
+ * that share the same block and the same block_origin are written inside
+ * one begin/end block pair; a change of either closes the current block
+ * (if any) and opens a new one.
+ */
+typedef enum
+{
+    /** No block: STROKE/TRIANGLES vertices are plain 3D world coordinates.
+        Not valid for TEXT (see prc_api_write_markup_element::kind) -- text
+        has no position field of its own in this format, so it must be
+        placed via one of the three blocks below. */
+    PRC_API_WRITE_MARKUP_NO_BLOCK = 0,
+    /** Geometry billboards to face the camera, pivoting around
+        block_origin. STROKE/TRIANGLES vertices are 3D offsets from
+        block_origin. */
+    PRC_API_WRITE_MARKUP_FACE_VIEW = 1,
+    /** Geometry is anchored to the on-screen projection of block_origin and
+        drawn in pixels from it: for STROKE, vertex positions are (x, y, 0)
+        pixel offsets (x right, y up), not world units. The common choice
+        for callout leader lines and labels that must stay a fixed size and
+        face the screen regardless of camera distance/orientation. */
+    PRC_API_WRITE_MARKUP_FRAME_DRAW = 2,
+    /** Geometry stays a fixed apparent size on screen regardless of camera
+        distance, but (unlike FRAME_DRAW) keeps its 3D orientation.
+        STROKE/TRIANGLES vertices are 3D offsets from block_origin. */
+    PRC_API_WRITE_MARKUP_FIXED_SIZE = 3
+} prc_api_write_markup_block_t;
+
+/**
+ * @brief Markup element kind selector for prc_api_write_markup_element.
+ */
+typedef enum
+{
+    /** A polyline (or, with is_closed, a line loop): positions/num_vertices,
+        num_vertices >= 2. */
+    PRC_API_WRITE_MARKUP_STROKE = 0,
+    /** A flat list of filled triangles: positions/num_vertices,
+        num_vertices a multiple of 3 and >= 3. Not a fan or strip. */
+    PRC_API_WRITE_MARKUP_TRIANGLES = 1,
+    /** An embedded text string: text/text_width/text_height. Always needs a
+        block (see prc_api_write_markup_block_t); origin is ignored (the
+        block's own origin positions the text). */
+    PRC_API_WRITE_MARKUP_TEXT = 2
+} prc_api_write_markup_element_kind_t;
+
+/**
+ * @brief Behavior bits for prc_api_write_tessellation::markup_behavior
+ * (Table 150, Markup Tessellation Behavior).
+ */
+typedef enum
+{
+    PRC_API_WRITE_MARKUP_BEHAVIOR_HIDDEN = 0x01,
+    PRC_API_WRITE_MARKUP_BEHAVIOR_HAS_FRAME = 0x02,
+    PRC_API_WRITE_MARKUP_BEHAVIOR_NOT_MODIFIABLE = 0x04,
+    PRC_API_WRITE_MARKUP_BEHAVIOR_ZOOMABLE = 0x08,
+    PRC_API_WRITE_MARKUP_BEHAVIOR_ON_TOP = 0x10,
+    /** The text can be flipped to stay readable on screen. */
+    PRC_API_WRITE_MARKUP_BEHAVIOR_FLIPABLE = 0x20
+} prc_api_write_markup_behavior_t;
+
+/**
+ * @brief One element of a PRC_API_WRITE_TESS_KIND_MARKUP tessellation
+ * entry's `markup_elements` array.
+ *
+ * color and line_width are sticky state, not per-element paint: once set
+ * (has_color/has_line_width = 1), a value stays in effect for every
+ * following element that leaves the corresponding has_* flag at 0, exactly
+ * as the underlying format's Color and Line Width entities work (spec
+ * 7.8.8.8.12/.16). Leaving has_color/has_line_width at 0 on every element
+ * never emits either entity, which real PRC readers draw as black, width 1.
+ */
+typedef struct prc_api_write_markup_element_s
+{
+    prc_api_write_markup_element_kind_t kind;
+
+    /* STROKE / TRIANGLES: */
+    /** 3 doubles per vertex. See prc_api_write_markup_block_t for what
+        coordinate space these are in (world, pixel-offset, or 3D offset
+        from block_origin, depending on `block`). */
+    const double *positions;
+    uint32_t num_vertices;
+    /** STROKE only: 1 for a closed line loop back to the first vertex. */
+    uint8_t is_closed;
+
+    /* TEXT: */
+    const char *text;
+    double text_width;
+    double text_height;
+
+    /* Common: */
+    uint8_t has_color;
+    /** RGB, 0..1. The format stores no alpha for markup colors. */
+    float color[3];
+    /** STROKE only. */
+    uint8_t has_line_width;
+    double line_width;
+
+    /** PRC_API_WRITE_MARKUP_NO_BLOCK, or one of the three billboard blocks;
+        see prc_api_write_markup_block_t. Required (non-NO_BLOCK) for TEXT. */
+    prc_api_write_markup_block_t block;
+    /** The block's pivot/anchor point, in the tessellation's own local
+        coordinates. Ignored when block == PRC_API_WRITE_MARKUP_NO_BLOCK. */
+    double block_origin[3];
+} prc_api_write_markup_element;
+
+/**
+ * @brief Markup type/subtype values for prc_api_write_markup (Table 129).
+ * Purely descriptive -- a reader's model tree may use it to label or icon
+ * the markup, but it has no effect on how the tessellation itself draws.
+ */
+typedef enum
+{
+    PRC_API_WRITE_MARKUP_TYPE_UNKNOWN = 0,
+    PRC_API_WRITE_MARKUP_TYPE_TEXT = 1,
+    PRC_API_WRITE_MARKUP_TYPE_DIMENSION = 2,
+    PRC_API_WRITE_MARKUP_TYPE_ARROW = 3,
+    PRC_API_WRITE_MARKUP_TYPE_BALLOON = 4,
+    PRC_API_WRITE_MARKUP_TYPE_CIRCLE_CENTER = 5,
+    PRC_API_WRITE_MARKUP_TYPE_COORDINATE = 6,
+    PRC_API_WRITE_MARKUP_TYPE_DATUM = 7,
+    PRC_API_WRITE_MARKUP_TYPE_FASTENER = 8,
+    PRC_API_WRITE_MARKUP_TYPE_GDT = 9,
+    PRC_API_WRITE_MARKUP_TYPE_LOCATOR = 10,
+    PRC_API_WRITE_MARKUP_TYPE_MEASUREMENT_POINT = 11,
+    PRC_API_WRITE_MARKUP_TYPE_ROUGHNESS = 12,
+    PRC_API_WRITE_MARKUP_TYPE_WELDING = 13,
+    PRC_API_WRITE_MARKUP_TYPE_TABLE = 15,
+    PRC_API_WRITE_MARKUP_TYPE_OTHER = 16
+} prc_api_write_markup_type_t;
+
+/**
+ * @brief One markup attached to a prc_api_write_node via its `markups`
+ * array (Table 131, PRC_TYPE_MKP_Markup).
+ *
+ * Unlike a representation item, a markup is not geometry the node "owns"
+ * for solid-modeling purposes -- it is an annotation that references a
+ * tessellation (which must be a PRC_API_WRITE_TESS_KIND_MARKUP entry) by
+ * index, the same way prc_api_write_rep_item does. A node with markups but
+ * no rep_items still gets a part definition to hold them (as if
+ * has_empty_part were set).
+ */
+typedef struct prc_api_write_markup_s
+{
+    /** 1-based index into the prc_api_write_prc_file `tess_entries` array;
+        that entry's kind must be PRC_API_WRITE_TESS_KIND_MARKUP. */
+    uint32_t biased_tessellation_index;
+    /** Name shown in a reader's model tree, or NULL for unnamed. */
+    const char *name;
+    prc_api_write_markup_type_t markup_type;
+    /** Table 129 has no named subtype values; 0 if not used. */
+    uint32_t markup_subtype;
+} prc_api_write_markup;
 
 /**
  * @brief One entry of the tessellation array passed to prc_api_write_prc_file.
@@ -2027,6 +2190,19 @@ typedef struct prc_api_write_tessellation_s
     /* --- PRC_API_WRITE_TESS_KIND_WIRE --- */
     const prc_api_write_wire_element *wire_elements;
     uint32_t      num_wire_elements;
+
+    /* --- PRC_API_WRITE_TESS_KIND_MARKUP --- */
+    const prc_api_write_markup_element *markup_elements;
+    uint32_t      num_markup_elements;
+    /** -> tessellation_label (Table 148): the name of the PRC_TYPE_MKP_Markup
+        this tessellation belongs to. NULL writes no label. Independent of
+        prc_api_write_markup::name, which labels the markup entity itself --
+        real producers were not confirmed to keep the two in sync, so this
+        API does not assume they must be. */
+    const char   *markup_label;
+    /** Table 150 behaviour bits, a bitwise OR of prc_api_write_markup_
+        behavior_t values, or 0 for none. */
+    uint8_t       markup_behavior;
 } prc_api_write_tessellation;
 
 /**
@@ -2061,11 +2237,20 @@ typedef struct prc_api_write_node_s
     /** 1 to attach a part definition to this node even though
         num_rep_items == 0 (an empty part -- zero representation items,
         but still a real part entity a reader's model tree can show).
-        Ignored if num_rep_items > 0, since that already implies a part.
+        Ignored if num_rep_items > 0 or num_markups > 0, since either
+        already implies a part.
         Real-world PRC producers commonly attach an empty part at every
         intermediate assembly level down to the leaf, not just the leaf
         itself; set this to match that shape. */
     uint8_t has_empty_part;
+
+    /** Markups (annotations: callouts, dimensions, and similar) attached to
+        this node's part definition. Unlike rep_items, a non-empty markups
+        array by itself attaches a part definition to this node even with
+        num_rep_items == 0 and has_empty_part == 0 -- see
+        prc_api_write_markup's own doc comment. */
+    const prc_api_write_markup *markups;
+    uint32_t num_markups;
 
     /** Name of this node's product occurrence, as shown in a reader's
         model tree (e.g. Adobe Reader/Acrobat's "Model Tree" panel), or

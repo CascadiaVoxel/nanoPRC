@@ -937,7 +937,7 @@ test_tessellation_section_ends_with_user_data(void)
     entries[1].num_faces = 1;
 
     PRC_ASSERT_EQ(prc_bitwrite_init(ctx, &s, 256), 0);
-    PRC_ASSERT_EQ(prc_write_tessellation_section_to_stream(ctx, &s, entries, 2, NULL), 0);
+    PRC_ASSERT_EQ(prc_write_tessellation_section_to_stream(ctx, &s, NULL, entries, 2, NULL), 0);
     written_bits = s.byte_pos * 8 + s.bit_fill;
     PRC_ASSERT_EQ(prc_bitwrite_flush(ctx, &s), 0);
 

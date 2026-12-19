@@ -74,6 +74,7 @@ set(PRC_CORE_SOURCES
 	"src/prc_write_compress_tess.c"
 	"src/prc_write_tess_3d.c"
 	"src/prc_write_wire_tess.c"
+	"src/prc_write_markup_tess.c"
 	"src/prc_write_global.c"
 	"src/prc_write_tree.c"
 	"src/prc_write_file_structure.c"

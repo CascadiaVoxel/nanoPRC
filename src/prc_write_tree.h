@@ -42,6 +42,10 @@ typedef prc_api_write_ri_kind_t prc_write_ri_kind;
 
 typedef prc_api_write_rep_item prc_write_rep_item;
 
+/* prc_write_markup is an alias of the public prc_api_write_markup
+   (include/prc_api.h) -- see that type's doc comment for field semantics. */
+typedef prc_api_write_markup prc_write_markup;
+
 /* The tree is walked iteratively (explicit heap work stack): depth is
    caller-controlled input, so no native recursion is used. */
 typedef prc_api_write_node prc_write_tree_node;

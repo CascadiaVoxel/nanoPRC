@@ -1100,6 +1100,19 @@ int main(int argc, char *argv[])
                     engine.viewerCamera.setTransitionTarget(false, fallbackOrtho, fallbackFov, fallbackNear, fallbackFar);
                 }
             }
+
+            /* Lets also check if there are any cross sections defined in the view */
+            if (engine.viewerCamera.hasPDFCrossSections(target_view_index))
+            {
+                /* We can have multiple cross sections */
+                const std::vector<prc_api_cross_section> &cross_sections = engine.viewerCamera.getPDFCrossSections(target_view_index);
+                engine.viewerScene.setCrossSections(cross_sections);
+            }
+            else
+            {
+                engine.viewerScene.clearCrossSections();
+            }
+
             /* Apply the PDF NA settings for the target view */
             engine.viewerScene.applyViewNodeOverrides(target_view_index);
 #if 0

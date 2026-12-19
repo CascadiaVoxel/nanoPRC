@@ -177,6 +177,8 @@ public:
     void setVector3(int location, const Vector3 &value);
     void setMatrix4(int location, const Matrix4 &value);
     void setTexture2d(int location, const Texture &texture, int unit);
+    void setVector3Array(int location, int count, const Vector3 *values);
+    void setVector4Array(int location, int count, const Vector4 *values);
 
     Shader();
     ~Shader();

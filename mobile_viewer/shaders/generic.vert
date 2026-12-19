@@ -1,5 +1,7 @@
 #version 300 es
 
+#define MAX_CLIP_PLANES 6
+
 layout (location = 0) in vec3 aPos;
 layout (location = 1) in vec3 aNormal;
 layout (location = 2) in vec3 aColor;
@@ -25,7 +27,10 @@ out vec3 VEmissiveColor;
 out float VShininess;
 out float VAlpha;
 out float VUvSet;
+out float vClipDist[MAX_CLIP_PLANES];
 
+uniform int uNumClipPlanes;
+uniform vec4 uClipPlanes[MAX_CLIP_PLANES];
 uniform mat4 uModel;
 uniform mat4 uView;
 uniform mat4 uProjection;
@@ -88,6 +93,18 @@ void main()
     VUvSet = aUvSet;
 
     FragPosLightSpace = uLightSpaceMatrix * worldPos;
+
+    for (int i = 0; i < MAX_CLIP_PLANES; ++i)
+    {
+        if (i < uNumClipPlanes && !placed)
+        {
+            vClipDist[i] = dot(uClipPlanes[i].xyz, worldPos.xyz) + uClipPlanes[i].w;
+        }
+        else
+        {
+            vClipDist[i] = 1e6;
+        }
+    }
 
     gl_Position = placed ? placedClip : uProjection * uView * worldPos;
 }

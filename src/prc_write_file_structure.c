@@ -20,6 +20,7 @@
 #include "prc_write_ablate.h"
 #include "prc_write_tess_3d.h"
 #include "prc_write_compress_tess.h"
+#include "prc_write_markup_tess.h"
 #include "prc_data.h"
 #include "zlib.h"
 
@@ -80,6 +81,7 @@ fail:
 
 int
 prc_write_tessellation_section_to_stream(prc_context *ctx, prc_bit_write_state *s,
+    prc_write_global_tables *tables,
     const prc_write_tess_entry *entries, uint32_t num_entries,
     const uint32_t *entry_styles)
 {
@@ -338,6 +340,12 @@ prc_write_tessellation_section_to_stream(prc_context *ctx, prc_bit_write_state *
                     e->vertex_colors, e->num_vertex_colors, e->vertex_colors_have_alpha,
                     tol, crease) != 0)
                 goto fail;
+        }
+        else if (e->kind == PRC_WRITE_TESS_KIND_MARKUP)
+        {
+            if (prc_bitwrite_uint32(ctx, s, PRC_TYPE_TESS_MarkUp) != 0) goto fail;
+            if (prc_write_markup_tess_ex(ctx, s, tables, e->markup_elements, e->num_markup_elements,
+                    e->markup_label, e->markup_behavior) != 0) goto fail;
         }
         else
         {

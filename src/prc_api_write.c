@@ -110,6 +110,44 @@ prc_api_write_check_tess(prc_context *ctx, uint32_t e, const prc_api_write_tesse
             return prc_api_write_refuse(ctx, e, "num_vertex_colors is set but vertex_colors is NULL");
         return 0;
     }
+    if (t->kind == PRC_API_WRITE_TESS_KIND_MARKUP)
+    {
+        if (t->num_markup_elements > 0 && t->markup_elements == NULL)
+            return prc_api_write_refuse(ctx, e, "num_markup_elements is set but markup_elements is NULL");
+        for (f = 0; f < t->num_markup_elements; f++)
+        {
+            const prc_api_write_markup_element *el = &t->markup_elements[f];
+
+            if (el->kind != PRC_API_WRITE_MARKUP_STROKE && el->kind != PRC_API_WRITE_MARKUP_TRIANGLES &&
+                el->kind != PRC_API_WRITE_MARKUP_TEXT)
+                return prc_api_write_refuse(ctx, e, "a markup element has an unknown kind");
+            if (el->kind == PRC_API_WRITE_MARKUP_TEXT)
+            {
+                if (el->text == NULL)
+                    return prc_api_write_refuse(ctx, e, "a TEXT markup element has no text");
+                if (el->block == PRC_API_WRITE_MARKUP_NO_BLOCK)
+                    return prc_api_write_refuse(ctx, e,
+                        "a TEXT markup element needs a block (FACE_VIEW, FRAME_DRAW or FIXED_SIZE) -- "
+                        "text has no position field of its own in this format");
+            }
+            else
+            {
+                if (el->num_vertices == 0 || el->positions == NULL)
+                    return prc_api_write_refuse(ctx, e, "a STROKE or TRIANGLES markup element has no vertices");
+                if (el->kind == PRC_API_WRITE_MARKUP_STROKE && el->num_vertices < 2)
+                    return prc_api_write_refuse(ctx, e, "a STROKE markup element needs at least 2 vertices");
+                if (el->kind == PRC_API_WRITE_MARKUP_STROKE && el->is_closed && el->num_vertices == 3)
+                    return prc_api_write_refuse(ctx, e,
+                        "a closed 3-vertex STROKE markup element cannot be told apart from a filled "
+                        "triangle in this format -- use PRC_API_WRITE_MARKUP_TRIANGLES instead");
+                if (el->kind == PRC_API_WRITE_MARKUP_TRIANGLES &&
+                    (el->num_vertices < 3 || el->num_vertices % 3 != 0))
+                    return prc_api_write_refuse(ctx, e,
+                        "a TRIANGLES markup element's vertex count must be a positive multiple of 3");
+            }
+        }
+        return 0;
+    }
     if (t->kind != PRC_API_WRITE_TESS_KIND_TRIANGLES && t->kind != PRC_API_WRITE_TESS_KIND_COMPRESSED)
         return prc_api_write_refuse(ctx, e, "unknown kind");
 
@@ -190,9 +228,12 @@ prc_api_write_check_tess(prc_context *ctx, uint32_t e, const prc_api_write_tesse
 /* The tree: no NULL child, no NULL rep_items behind a count, and every item's
    tessellation index inside the table. Walked with a heap stack, so a deep
    tree cannot overflow the C stack, and with a cap on visits, so a cycle
-   cannot loop for ever. */
+   cannot loop for ever. tess_entries is needed (beyond the count) to check
+   that a markup's biased_tessellation_index names a MARKUP-kind entry, not
+   merely one inside range. */
 static int
-prc_api_write_check_tree(prc_context *ctx, const prc_api_write_node *root, uint32_t num_tess_entries)
+prc_api_write_check_tree(prc_context *ctx, const prc_api_write_node *root,
+    const prc_api_write_tessellation *tess_entries, uint32_t num_tess_entries)
 {
     const prc_api_write_node **stack;
     uint32_t top = 0, cap = 64;
@@ -229,6 +270,35 @@ prc_api_write_check_tree(prc_context *ctx, const prc_api_write_node *root, uint3
                 prc_error(ctx, PRC_ERROR_INTERNAL,
                     "prc_api_write: a representation item's biased_tessellation_index %u is not 1 to %u\n",
                     bt, num_tess_entries);
+                code = PRC_ERROR_INTERNAL;
+                break;
+            }
+        }
+        if (code != 0)
+            break;
+        if (node->num_markups > 0 && node->markups == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_INTERNAL, "prc_api_write: a node has num_markups but no markups\n");
+            code = PRC_ERROR_INTERNAL;
+            break;
+        }
+        for (k = 0; k < node->num_markups; k++)
+        {
+            uint32_t bt = node->markups[k].biased_tessellation_index;
+
+            if (bt == 0 || bt > num_tess_entries)
+            {
+                prc_error(ctx, PRC_ERROR_INTERNAL,
+                    "prc_api_write: a markup's biased_tessellation_index %u is not 1 to %u\n",
+                    bt, num_tess_entries);
+                code = PRC_ERROR_INTERNAL;
+                break;
+            }
+            if (tess_entries[bt - 1].kind != PRC_API_WRITE_TESS_KIND_MARKUP)
+            {
+                prc_error(ctx, PRC_ERROR_INTERNAL,
+                    "prc_api_write: a markup's biased_tessellation_index %u names tessellation entry "
+                    "%u, whose kind is not PRC_API_WRITE_TESS_KIND_MARKUP\n", bt, bt - 1);
                 code = PRC_ERROR_INTERNAL;
                 break;
             }
@@ -289,7 +359,7 @@ prc_api_write_check_inputs(prc_context *ctx, const prc_api_write_node *root,
     for (e = 0; e < num_tess_entries; e++)
         if ((code = prc_api_write_check_tess(ctx, e, &tess_entries[e])) != 0)
             return code;
-    return prc_api_write_check_tree(ctx, root, num_tess_entries);
+    return prc_api_write_check_tree(ctx, root, tess_entries, num_tess_entries);
 }
 
 int
@@ -407,6 +477,43 @@ prc_api_write_tess_bounds(const prc_api_write_tessellation *t, double lo[3], dou
                 for (a = 0; a < 3; a++)
                 {
                     double v = (double)w->positions[3 * (size_t)i + a];
+
+                    if (v < lo[a]) lo[a] = v;
+                    if (v > hi[a]) hi[a] = v;
+                    found = 1;
+                }
+        }
+        return found;
+    }
+    if (t->kind == PRC_API_WRITE_TESS_KIND_MARKUP)
+    {
+        for (k = 0; k < t->num_markup_elements; k++)
+        {
+            const prc_api_write_markup_element *el = &t->markup_elements[k];
+            int has_origin = el->block != PRC_API_WRITE_MARKUP_NO_BLOCK;
+
+            /* The block's own anchor point is always a real 3D point, even
+               for FRAME_DRAW (whose element vertices, unlike its origin,
+               are pixel offsets, not world units -- skipped below). */
+            if (has_origin)
+                for (a = 0; a < 3; a++)
+                {
+                    double v = el->block_origin[a];
+
+                    if (v < lo[a]) lo[a] = v;
+                    if (v > hi[a]) hi[a] = v;
+                    found = 1;
+                }
+            /* TEXT has no inherent size of its own (matching prc_api_tess's
+               own bound_box_initialized convention on the read side), and
+               FRAME_DRAW vertices are pixel offsets, not world units --
+               neither contributes anything beyond the anchor point above. */
+            if (el->kind == PRC_API_WRITE_MARKUP_TEXT || el->block == PRC_API_WRITE_MARKUP_FRAME_DRAW)
+                continue;
+            for (i = 0; i < el->num_vertices; i++)
+                for (a = 0; a < 3; a++)
+                {
+                    double v = el->positions[3 * (size_t)i + a] + (has_origin ? el->block_origin[a] : 0.0);
 
                     if (v < lo[a]) lo[a] = v;
                     if (v > hi[a]) hi[a] = v;

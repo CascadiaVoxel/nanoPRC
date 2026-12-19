@@ -35,6 +35,7 @@ typedef prc_api_write_tess_kind_t prc_write_tess_kind;
 #define PRC_WRITE_TESS_KIND_3D PRC_API_WRITE_TESS_KIND_TRIANGLES
 #define PRC_WRITE_TESS_KIND_WIRE PRC_API_WRITE_TESS_KIND_WIRE
 #define PRC_WRITE_TESS_KIND_COMPRESSED PRC_API_WRITE_TESS_KIND_COMPRESSED
+#define PRC_WRITE_TESS_KIND_MARKUP PRC_API_WRITE_TESS_KIND_MARKUP
 
 typedef prc_api_write_tessellation prc_write_tess_entry;
 
@@ -50,8 +51,16 @@ int prc_write_schema_and_globals_to_stream(prc_context *ctx, prc_bit_write_state
 
    entry_styles is num_entries biased style indices, one per entry, naming the
    style each entry's faces should carry, or NULL to leave every face styled by
-   its owner as before. See prc_write_resolve_face_styles. */
+   its owner as before. See prc_write_resolve_face_styles.
+
+   tables is required only for MARKUP-kind entries (prc_write_markup_tess_ex
+   looks each element's colour back up by value in it -- see
+   prc_write_collect_markup_colors, which must already have registered every
+   one of them before the globals section was serialized); pass the same
+   tables used for that call. Ignored otherwise, so existing callers with no
+   MARKUP entries may still pass NULL. */
 int prc_write_tessellation_section_to_stream(prc_context *ctx, prc_bit_write_state *s,
+    prc_write_global_tables *tables,
     const prc_write_tess_entry *entries, uint32_t num_entries,
     const uint32_t *entry_styles);
 

@@ -77,6 +77,18 @@ void Mesh::render() const
     glDrawElements(_primitiveType, _numIndices, GL_UNSIGNED_INT, 0);
 }
 
+void MeshShader::setClipPlanes(int count, const Vector4 *planes, const Vector3 *intersectionColors, float bandWidth)
+{
+    int clamped = (count < 0) ? 0 : (count > kMaxClipPlanes ? kMaxClipPlanes : count);
+    _shader.setInt(_uNumClipPlanesLoc, clamped);
+    if (clamped > 0)
+    {
+        _shader.setVector4Array(_uClipPlanesLoc, clamped, planes);
+        _shader.setVector3Array(_uIntersectionColorsLoc, clamped, intersectionColors);
+        _shader.setFloat(_uIntersectionBandWidthLoc, bandWidth);
+    }
+}
+
 void Mesh::load(GLenum primitiveType, const Vertex *vertices, GLsizei nVertices,
                 const GLuint *indices, GLsizei nIndices)
 {
@@ -144,6 +156,11 @@ void MeshShader::load()
     uView = _shader.getUniformLocation("uView");
     uProjection = _shader.getUniformLocation("uProjection");
     uViewport = _shader.getUniformLocation("uViewport");
+
+    _uNumClipPlanesLoc = _shader.getUniformLocation("uNumClipPlanes");
+    _uClipPlanesLoc = _shader.getUniformLocation("uClipPlanes");
+    _uIntersectionColorsLoc = _shader.getUniformLocation("uIntersectionColors");
+    _uIntersectionBandWidthLoc = _shader.getUniformLocation("uIntersectionBandWidth");
 
     uViewPos = _shader.getUniformLocation("uViewPos");
 

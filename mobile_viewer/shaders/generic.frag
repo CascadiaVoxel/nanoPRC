@@ -1,4 +1,7 @@
 #version 300 es
+
+#define MAX_CLIP_PLANES 6
+
 precision highp float;
 precision highp int;
 
@@ -16,6 +19,7 @@ in vec3 VEmissiveColor;
 in float VShininess;
 in float VAlpha;
 in float VUvSet;
+in float vClipDist[MAX_CLIP_PLANES];
 
 struct DirLight
 {
@@ -54,6 +58,9 @@ uniform vec3 uViewPos;
 
 uniform DirLight uDirLight;
 uniform PointLight uPointLight;
+uniform int uNumClipPlanes;
+uniform vec3 uIntersectionColors[MAX_CLIP_PLANES];
+uniform float uIntersectionBandWidth;
 
 /* A light that follows the camera: uFillDir is the direction toward the camera, in world space. Diffuse
    only, and casts no shadow. 0 intensity switches it off. */
@@ -105,6 +112,24 @@ const float kShadedGamma = 0.99;
 vec3 toLinear(vec3 c)
 {
     return pow(max(c, vec3(0.0)), vec3(2.2));
+}
+
+vec3 applyCrossSectionRim(vec3 color)
+{
+    if (uNumClipPlanes <= 0 || uIntersectionBandWidth <= 0.0)
+        return color;
+
+    for (int i = 0; i < MAX_CLIP_PLANES; ++i)
+    {
+        if (i >= uNumClipPlanes)
+            break;
+        if (vClipDist[i] >= 0.0 && vClipDist[i] < uIntersectionBandWidth)
+        {
+            float edge = 1.0 - smoothstep(0.0, uIntersectionBandWidth, vClipDist[i]);
+            color = mix(color, toLinear(uIntersectionColors[i]), edge);
+        }
+    }
+    return color;
 }
 
 float getSpecularPower(float shininess)
@@ -289,6 +314,17 @@ vec3 calcPointSpecular(PointLight light, vec3 normal, vec3 fragPos,
 
 void main()
 {
+    if (uNumClipPlanes > 0)
+    {
+        for (int i = 0; i < MAX_CLIP_PLANES; ++i)
+        {
+            if (i >= uNumClipPlanes)
+                break;
+            if (vClipDist[i] < 0.0)
+                discard;
+        }
+    }
+
     if (uDebugMode == 4)
     {
         /* Branch visualization:
@@ -424,7 +460,7 @@ void main()
             color = toLinear(texel.rgb);
             alpha = texel.a * uMaterial.alpha;
         }
-
+        color = applyCrossSectionRim(color);
         FragColor = vec4(clamp(color, 0.0, 1.0), clamp(alpha, 0.0, 1.0));
         return;
     }
@@ -472,7 +508,7 @@ void main()
               Multiplying by vertex Color can desaturate intended PRC diffuse colors. */
           vec3 color = ambientTerm + diffuseTerm + specularTerm;
         // FragColor = vec4(normal * 0.5 + 0.5, 1.0);  /* Debug of normal vectors */
-
+        color = applyCrossSectionRim(color);
         FragColor = vec4(clamp(color, 0.0, 1.0),
             clamp(VAlpha * uMaterial.alpha, 0.0, 1.0));
 
@@ -509,24 +545,9 @@ void main()
     specularTerm += calcFillSpecular(normal, specularContrib, uMaterial.shininess);
 
     /* Final color.  Tint is ambient */
-    //vec3 color = 0.1 * uMaterial.tint + ambientTerm + diffuseTerm * Color + specularTerm;
+
     vec3 color = ambientTerm + diffuseTerm * toLinear(Color) + specularTerm;
-
-	// TEMPORARY DEBUG - replace with this line:
-   // color = gl_FrontFacing ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);
-	// DEBUG: Visualize alpha values
-  //  color = vec3(uMaterial.alpha, alphaDiffuse, alpha);
-  
-
-    // FragColor = vec4(normal * 0.5 + 0.5, 1.0);  /* Debug of normal vectors */
-
-    //FragColor = vec4(alphaDiffuse, alphaSpecular, 0, 1.0);
-   // FragColor = vec4(color, uMaterial.alpha);
-
-       // DEBUG: Visualize alpha values - REMOVE AFTER TESTING
-    //color = vec3(alpha, uMaterial.alpha, alpha * uMaterial.alpha);
-
-     //  FragColor = vec4(boostShadedColor(color), alpha * uMaterial.alpha);
+    color = applyCrossSectionRim(color);
     /* The texture's alpha, as the fullbright path takes it: a fully clear
        texel draws nothing, and writes no depth, so a label or a slice shows
        what is behind its clear areas */

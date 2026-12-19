@@ -122,6 +122,7 @@ typedef void (GL_APIENTRY *PFNGLUNIFORM1FPROC) (GLint location, GLfloat v0);
 typedef void (GL_APIENTRY *PFNGLUNIFORM1IPROC) (GLint location, GLint v0);
 typedef void (GL_APIENTRY *PFNGLUNIFORM2FVPROC) (GLint location, GLsizei count, const GLfloat *value);
 typedef void (GL_APIENTRY *PFNGLUNIFORM3FVPROC) (GLint location, GLsizei count, const GLfloat *value);
+typedef void (GL_APIENTRY *PFNGLUNIFORM4FVPROC) (GLint location, GLsizei count, const GLfloat *value);
 
 typedef void (GL_APIENTRY *PFNGLDRAWBUFFERSPROC) (GLsizei n, const GLenum *bufs);
 typedef void (GL_APIENTRY *PFNGLDRAWARRAYSPROC) (GLenum mode, GLint first, GLsizei count);
@@ -203,6 +204,7 @@ struct WinGLESGlobals {
     static PFNGLUNIFORM1IPROC p_glUniform1i;
     static PFNGLUNIFORM2FVPROC p_glUniform2fv;
     static PFNGLUNIFORM3FVPROC p_glUniform3fv;
+    static PFNGLUNIFORM4FVPROC p_glUniform4fv;
 
     static PFNGLDRAWBUFFERSPROC p_glDrawBuffers;
     static PFNGLDRAWARRAYSPROC p_glDrawArrays;
@@ -273,6 +275,7 @@ template<typename T> PFNGLUNIFORM1FPROC WinGLESGlobals<T>::p_glUniform1f = nullp
 template<typename T> PFNGLUNIFORM1IPROC WinGLESGlobals<T>::p_glUniform1i = nullptr;
 template<typename T> PFNGLUNIFORM2FVPROC WinGLESGlobals<T>::p_glUniform2fv = nullptr;
 template<typename T> PFNGLUNIFORM3FVPROC WinGLESGlobals<T>::p_glUniform3fv = nullptr;
+template<typename T> PFNGLUNIFORM4FVPROC WinGLESGlobals<T>::p_glUniform4fv = nullptr;
 template<typename T> PFNGLDRAWBUFFERSPROC WinGLESGlobals<T>::p_glDrawBuffers = nullptr;
 template<typename T> PFNGLDRAWARRAYSPROC WinGLESGlobals<T>::p_glDrawArrays = nullptr;
 template<typename T> PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC WinGLESGlobals<T>::p_glRenderbufferStorageMultisample = nullptr;
@@ -337,6 +340,7 @@ template<typename T> PFNGLSCISSORPROC WinGLESGlobals<T>::p_glScissor = nullptr;
 #define glUniform1i WinGLESGlobals<>::p_glUniform1i
 #define glUniform2fv WinGLESGlobals<>::p_glUniform2fv
 #define glUniform3fv WinGLESGlobals<>::p_glUniform3fv
+#define glUniform4fv WinGLESGlobals<>::p_glUniform4fv
 #define glDrawBuffers WinGLESGlobals<>::p_glDrawBuffers
 #define glDrawArrays WinGLESGlobals<>::p_glDrawArrays
 #define glRenderbufferStorageMultisample WinGLESGlobals<>::p_glRenderbufferStorageMultisample
@@ -413,6 +417,7 @@ inline void ResolveGLES3Extensions() {
     G::p_glUniform1i = (PFNGLUNIFORM1IPROC)SDL_GL_GetProcAddress("glUniform1i");
     G::p_glUniform2fv = (PFNGLUNIFORM2FVPROC)SDL_GL_GetProcAddress("glUniform2fv");
     G::p_glUniform3fv = (PFNGLUNIFORM3FVPROC)SDL_GL_GetProcAddress("glUniform3fv");
+    G::p_glUniform4fv = (PFNGLUNIFORM4FVPROC)SDL_GL_GetProcAddress("glUniform4fv");
     G::p_glDrawBuffers = (PFNGLDRAWBUFFERSPROC)SDL_GL_GetProcAddress("glDrawBuffers");
     G::p_glDrawArrays = (PFNGLDRAWARRAYSPROC)SDL_GL_GetProcAddress("glDrawArrays");
     G::p_glRenderbufferStorageMultisample = (PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC)SDL_GL_GetProcAddress("glRenderbufferStorageMultisample");

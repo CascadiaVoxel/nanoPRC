@@ -136,6 +136,8 @@ public:
     inline void setAmbientWeight(float ambientWeight) { _shader.setFloat(uAmbientWeight, ambientWeight); }
     inline void setDiffuseWeight(float diffuseWeight) { _shader.setFloat(uDiffuseWeight, diffuseWeight); }
     inline void setDebugMode(int debugMode) { _shader.setInt(uDebugMode, debugMode); }
+    static constexpr int kMaxClipPlanes = 6;
+    void setClipPlanes(int count, const Vector4 *planes, const Vector3 *intersectionColors, float bandWidth);
 
     void load();
 
@@ -144,6 +146,11 @@ public:
 
 private:
     Shader _shader;
+
+    int _uNumClipPlanesLoc = -1;
+    int _uClipPlanesLoc = -1;
+    int _uIntersectionColorsLoc = -1;
+    int _uIntersectionBandWidthLoc = -1;
 
     Vector3 _viewPos;
 

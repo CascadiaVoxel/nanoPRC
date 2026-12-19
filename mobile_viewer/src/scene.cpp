@@ -68,6 +68,81 @@ static const GLuint kPlaneIndices[] = {
     0, 2, 1,
     0, 3, 2};
 
+struct WorldClipPlane
+{
+    Vector4 plane;             // (nx, ny, nz, -dot(n, p0))
+    Vector3 pointOnPlane;
+    Vector3 normal;
+    Vector3 planeColor;
+    float opacity;
+    bool visible;
+    Vector3 intersectionColor;
+};
+
+static std::vector<WorldClipPlane> buildWorldClipPlanes(
+    const std::vector<prc_api_cross_section> &sections,
+    const Matrix4 &rootLocalToWorld, float planeBias)
+{
+    std::vector<WorldClipPlane> out;
+    size_t count = std::min<size_t>(sections.size(), 6);
+    out.reserve(count);
+
+    // Normal matrix (inverse-transpose of upper 3x3) for transforming plane normals
+    Matrix4 invTranspose = mutil::transpose(mutil::inverse(rootLocalToWorld));
+
+    for (size_t i = 0; i < count; ++i)
+    {
+        const prc_api_cross_section &cs = sections[i];
+
+        // ISO 32000-1 Table 313 (/O): the null entry identifies the unrotated normal axis,
+        // and the normal points into the removed half-space (so negate for gl_ClipDistance >= 0)
+        Vector3 baseNormal(-1.0f, 0.0f, 0.0f);
+        if (cs.orientation_null_mask & 1)
+            baseNormal = Vector3(-1.0f, 0.0f, 0.0f); // [null, ry, rz] -> YZ plane
+        else if (cs.orientation_null_mask & 2)
+            baseNormal = Vector3(0.0f, -1.0f, 0.0f); // [rx, null, rz] -> XZ plane
+        else if (cs.orientation_null_mask & 4)
+            baseNormal = Vector3(0.0f, 0.0f, -1.0f); // [rx, ry, null] -> XY plane
+
+        Quaternion rot;
+        if (!(cs.orientation_null_mask & 1))
+            rot = rot * mutil::rotateaxis(Vector3(1.0f, 0.0f, 0.0f), mutil::radians((float)cs.orientation_of_cutting_plane[0]));
+        if (!(cs.orientation_null_mask & 2))
+            rot = rot * mutil::rotateaxis(Vector3(0.0f, 1.0f, 0.0f), mutil::radians((float)cs.orientation_of_cutting_plane[1]));
+        if (!(cs.orientation_null_mask & 4))
+            rot = rot * mutil::rotateaxis(Vector3(0.0f, 0.0f, 1.0f), mutil::radians((float)cs.orientation_of_cutting_plane[2]));
+
+        Vector3 localN = mutil::rotatevector(rot, baseNormal);
+        Vector4 localN4(localN.x, localN.y, localN.z, 0.0f);
+
+        Vector4 localP4(
+            (float)cs.center_of_rotation[0],
+            (float)cs.center_of_rotation[1],
+            (float)cs.center_of_rotation[2],
+            1.0f);
+
+        Vector4 worldP4 = rootLocalToWorld * localP4;
+        Vector4 worldN4 = invTranspose * localN4;
+        Vector3 worldP(worldP4.x, worldP4.y, worldP4.z);
+        Vector3 worldN = normalize(Vector3(worldN4.x, worldN4.y, worldN4.z));
+
+        WorldClipPlane wcp;
+        wcp.pointOnPlane = worldP;
+        wcp.normal = worldN;
+        // Shift slightly along +worldN so coplanar geometry stays on the kept side (d > 0)
+        wcp.plane = Vector4(worldN.x, worldN.y, worldN.z, -dot(worldN, worldP) + planeBias);
+        wcp.planeColor = Vector3((float)cs.plane_color[0], (float)cs.plane_color[1], (float)cs.plane_color[2]);
+        wcp.opacity = clamp((float)cs.opacity, 0.0f, 1.0f);
+        wcp.visible = (cs.visibility != 0);
+        wcp.intersectionColor = Vector3(
+            (float)cs.intersection_color[0],
+            (float)cs.intersection_color[1],
+            (float)cs.intersection_color[2]);
+        out.push_back(wcp);
+    }
+    return out;
+}
+
 static void setCompanionVisibilityRecursive(Product *product, bool enabled)
 {
     if (product == NULL)
@@ -81,6 +156,16 @@ static void setCompanionVisibilityRecursive(Product *product, bool enabled)
     {
         setCompanionVisibilityRecursive(product->children()[i], enabled);
     }
+}
+
+void Scene::setCrossSections(const std::vector<prc_api_cross_section> &crossSections)
+{
+    _crossSections = crossSections;
+}
+
+void Scene::clearCrossSections()
+{
+    _crossSections.clear();
 }
 
 void Scene::setCameraInitialPosition(Camera *camera)
@@ -1513,6 +1598,9 @@ void Scene::unload()
     _nproducts = 0;
 
     _viewNodeOverrides.clear();
+    _crossSections.clear();
+
+    _viewNodeOverrides.clear();
 
     if (_textRenderer)
         delete _textRenderer, _textRenderer = nullptr;
@@ -1642,7 +1730,38 @@ void Scene::renderModels(Camera *camera) const
     /* Render products.  Start out at root and work through the children */
     Product &root = _products[0];
     root.update();
+
+    float diag = (bboxMax() - bboxMin()).length();
+    float planeBias = (std::isfinite(diag) && diag > 1e-4f) ? (diag * 1e-4f) : 1e-3f;
+
+    std::vector<WorldClipPlane> activePlanes;
+    if (_products != nullptr && _nproducts > 0 && !_crossSections.empty())
+    {
+        activePlanes = buildWorldClipPlanes(_crossSections, _products[0].localToWorld(), planeBias);
+    }
+
+    int numPlanes = static_cast<int>(activePlanes.size());
+    if (numPlanes > 0)
+    {
+        Vector4 planeVecs[6];
+        Vector3 interColors[6];
+        for (int i = 0; i < numPlanes; ++i)
+        {
+            planeVecs[i] = activePlanes[i].plane;
+            interColors[i] = activePlanes[i].intersectionColor;
+        }
+        float diag = (bboxMax() - bboxMin()).length();
+        float bandWidth = (std::isfinite(diag) && diag > 1e-4f) ? (diag * 0.004f) : 0.05f;
+        _meshShader->setClipPlanes(numPlanes, planeVecs, interColors, bandWidth);
+    }
+    else
+    {
+        _meshShader->setClipPlanes(0, nullptr, nullptr, 0.0f);
+    }
+
     root.render(_meshShader);
+
+    _meshShader->setClipPlanes(0, nullptr, nullptr, 0.0f);
 
     /* Markup text last and with no depth test, so a label is never behind a lead line or the model */
     /* A label's quads face the camera whichever way round they are wound, so back-face culling must not

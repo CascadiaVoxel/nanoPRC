@@ -19,6 +19,18 @@
 #include <stdlib.h>
 #include <stdio.h>
 
+void Shader::setVector3Array(int location, int count, const Vector3 *values)
+{
+    if (location >= 0 && count > 0)
+        glUniform3fv(location, count, (const float *)values);
+}
+
+void Shader::setVector4Array(int location, int count, const Vector4 *values)
+{
+    if (location >= 0 && count > 0)
+        glUniform4fv(location, count, (const float *)values);
+}
+
 bool Shader::load(const char *vertSource, const char *fragSource)
 {
     GLuint vert, frag;

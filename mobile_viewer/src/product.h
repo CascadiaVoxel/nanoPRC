@@ -83,7 +83,16 @@ public:
     constexpr bool enabled() const { return _enabled; }
     bool *enabledPtr() { return &_enabled; }
 
-    void setName(const char *name) { _name = strdup(name); }
+    void setName(const char *name)
+    {
+        if (_name)
+        {
+            free(_name);
+            _name = nullptr;
+        }
+        _name = (name != nullptr) ? strdup(name) : nullptr;
+    }
+
     constexpr const char *name() const { return _name; }
     constexpr void setIsPartNode(bool is_part_node) { _isPartNode = is_part_node; }
     constexpr bool isPartNode() const { return _isPartNode; }

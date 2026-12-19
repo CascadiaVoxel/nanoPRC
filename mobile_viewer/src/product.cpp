@@ -1245,7 +1245,7 @@ Product::~Product()
         free(_children);
 
     if (_name)
-        delete[] _name;
+        free(_name);
 
     if (_numMeshes)
         delete[] _meshes;

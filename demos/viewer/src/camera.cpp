@@ -306,16 +306,20 @@ void Camera::upDateView(Product &product)
         _startFov = _fov;
         _startOrthoSize = _orthoSize;
 
-        // If starting in orthographic and transitioning to perspective, switch to perspective
-        // at t = 0 with the exact FOV matching _startOrthoSize at distance r0 (zero jump)
         if (_hasTransitionTarget && _isOrthographic && !_targetIsOrthographic)
         {
-            if (r0 > 1e-4f)
-            {
-                _startFov = clamp(mutil::degrees(2.0f * std::atan(_startOrthoSize / r0)), 1.0f, 179.0f);
-                _fov = _startFov;
-            }
+            float halfTan = std::tan(mutil::radians(_targetFov) * 0.5f);
+            float equivDist = (halfTan > 1e-5f) ? (_startOrthoSize / halfTan) : r1;
+            float sign = (signedOffset0 != 0.0f) ? ((signedOffset0 > 0.0f) ? 1.0f : -1.0f)
+                : ((signedOffset1 >= 0.0f) ? 1.0f : -1.0f);
+            _startSignedOffset = sign * equivDist;
+            _startFov = _targetFov;
+            _fov = _targetFov;
             _isOrthographic = false;
+        }
+        else
+        {
+            _startSignedOffset = signedOffset0;
         }
     }
 
@@ -326,7 +330,6 @@ void Camera::upDateView(Product &product)
         t = 1.0f;
     }
 
-    // Smooth ease-in / ease-out
     float smoothT = t * t * (3.0f - 2.0f * t);
 
     // 1. Spherical interpolation of camera orientation
@@ -334,7 +337,7 @@ void Camera::upDateView(Product &product)
 
     // 2. Orbit around the interpolated target center with signed forward offset
     Vector3 pivot = v0.orbitCenter * (1.0f - smoothT) + v1.orbitCenter * smoothT;
-    float signedOffset = signedOffset0 * (1.0f - smoothT) + signedOffset1 * smoothT;
+    float signedOffset = _startSignedOffset * (1.0f - smoothT) + signedOffset1 * smoothT;
 
     if (_hasTransitionTarget)
     {
@@ -488,6 +491,18 @@ Camera &Camera::operator=(Camera &&other) noexcept
         _newViewIndex = other._newViewIndex;
         _isOrthographic = other._isOrthographic;
         _orthoSize = other._orthoSize;
+
+        _targetOrthoSize = other._targetOrthoSize;
+        _hasExplicitOrthoSize = other._hasExplicitOrthoSize;
+        _targetIsOrthographic = other._targetIsOrthographic;
+        _targetFov = other._targetFov;
+        _targetNear = other._targetNear;
+        _targetFar = other._targetFar;
+        _hasTransitionTarget = other._hasTransitionTarget;
+        _startFov = other._startFov;
+        _startOrthoSize = other._startOrthoSize;
+        _startSignedOffset = other._startSignedOffset;
+
         _viewConvexStep = other._viewConvexStep;
         _modelWorldCenter = other._modelWorldCenter;
         _targetOrthoSize = other._targetOrthoSize;
@@ -509,7 +524,7 @@ _isOrthographic(false), _orthoSize(10.0f),
 _targetOrthoSize(10.0f), _hasExplicitOrthoSize(false),
 _targetIsOrthographic(false), _targetFov(45.0f),
 _targetNear(0.1f), _targetFar(400.0f), _hasTransitionTarget(false),
-_startFov(45.0f), _startOrthoSize(10.0f),
+_startFov(45.0f), _startOrthoSize(10.0f), _startSignedOffset(0.0f),
 _viewConvexStep(0.0), _modelWorldCenter(0.0f, 0.0f, 0.0f, 1.0f)
 {
     _orientation = Quaternion();

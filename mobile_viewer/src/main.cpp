@@ -25,6 +25,8 @@
 #include <string>
 #include <vector>
 #include <mutex>
+#include <cfloat>
+#include <algorithm>
 
 #include <prc_api.h>
 
@@ -455,7 +457,8 @@ static void LoadNewModelFile(
     int &h,
     int shadowResolution,
     bool enableShadows,
-    int32_t &viewIndex)
+    int32_t &viewIndex,
+    int32_t &targetViewIndex)
 {
     // 1. Unload previous model and reset camera/UI state
     releaseTextures();
@@ -463,6 +466,7 @@ static void LoadNewModelFile(
     engine.viewerCamera = Camera();
     g_selectedProduct = nullptr;
     viewIndex = -1;
+    targetViewIndex = -1;
     g_loadErrorMessage.clear();
 
     // 2. Load the new file
@@ -604,6 +608,9 @@ int main(int argc, char *argv[])
     // Arcball state
     bool mouseDown = false;
     bool mouseMoved = false;
+    bool dragStarted = false;
+    int pressX = 0, pressY = 0;
+    const int kClickSlopPixels = 4;
     int mouseUpX = 0, mouseUpY = 0;
     int mouseDownX = 0, mouseDownY = 0;
     bool mouseOverUI = false;
@@ -615,6 +622,7 @@ int main(int argc, char *argv[])
     Matrix4 cam2World = Matrix4(1.0f);
     Matrix4 world2Cam = Matrix4(1.0f);
     int32_t viewIndex = -1;
+    int32_t target_view_index = -1;
     float time = SDL_GetTicks() / 1000.0f;
     bool running = true;
     SDL_Event event;
@@ -636,7 +644,8 @@ int main(int argc, char *argv[])
                 w, h,
                 shadowResolution,
                 enableShadows,
-                viewIndex
+                viewIndex,
+                target_view_index
             );
 
             // Clean up temporary MEMFS file
@@ -663,28 +672,14 @@ int main(int argc, char *argv[])
                 w, h,
                 shadowResolution,
                 enableShadows,
-                viewIndex
+                viewIndex,
+                target_view_index
             );
         }
 
         float lastTime = time;
         time = SDL_GetTicks() / 1000.0f;
         float deltaTime = time - lastTime;
-        if (viewIndex != (int32_t)engine.viewerCamera.getCurrentViewIndex())
-        {
-            double camZCenter = engine.viewerCamera.getCurrentViewCenterOrbitZ();
-            cam2World = engine.viewerCamera.getCurrentViewCameraMatrix();
-            Vector4 modelWorldCenter = cam2World * Vector4(0.0, 0.0, camZCenter, 1.0);
-            viewIndex = engine.viewerCamera.getCurrentViewIndex();
-
-            /* Apply the PDF NA settings for the view */
-            engine.viewerScene.applyViewNodeOverrides(viewIndex);
-
-            transToCenter = mutil::translate(Matrix4(1.0f), Vector3(-modelWorldCenter.x, -modelWorldCenter.y, -modelWorldCenter.z));
-            transFromCenter = mutil::translate(Matrix4(1.0f), Vector3(modelWorldCenter.x, modelWorldCenter.y, modelWorldCenter.z));
-            cam2World.columns[3] = Vector4(0.0f, 0.0f, 0.0f, 1.0f);
-            world2Cam = mutil::transpose(cam2World);
-        }
         float wheelDelta = 0.0f;
         while (SDL_PollEvent(&event))
         {
@@ -705,7 +700,8 @@ int main(int argc, char *argv[])
                         w, h,
                         shadowResolution,
                         enableShadows,
-                        viewIndex
+                        viewIndex,
+                        target_view_index
                     );
                 }
             }
@@ -718,7 +714,7 @@ int main(int argc, char *argv[])
                     engine.viewerScene.resize(w, h, g_renderScale, shadowResolution, enableShadows);
                 }
             }
-            else if (event.type == SDL_EVENT_FINGER_DOWN && !mouseOverUI)
+            else if (event.type == SDL_EVENT_FINGER_DOWN && !ImGui::GetIO().WantCaptureMouse)
             {
                 for (int i = 0; i < 2; ++i)
                 {
@@ -731,6 +727,7 @@ int main(int argc, char *argv[])
                 if (activeFingers[0].active && activeFingers[1].active)
                 {
                     mouseDown = false;
+                    dragStarted = false;
                     mouseMoved = false;
                     float dx = activeFingers[1].x - activeFingers[0].x;
                     float dy = activeFingers[1].y - activeFingers[0].y;
@@ -747,18 +744,19 @@ int main(int argc, char *argv[])
                         activeFingers[i].active = false;
                 }
                 initialPinchDist = 0.0f;
+                dragStarted = false;
                 for (int i = 0; i < 2; ++i)
                 {
                     if (activeFingers[i].active)
                     {
-                        mouseUpX = mouseDownX = (int)activeFingers[i].x;
-                        mouseUpY = mouseDownY = (int)activeFingers[i].y;
+                        pressX = mouseUpX = mouseDownX = (int)activeFingers[i].x;
+                        pressY = mouseUpY = mouseDownY = (int)activeFingers[i].y;
                         if (engine.viewerScene.models() != nullptr && engine.viewerScene.mumProducts() > 0)
                             currMat = engine.viewerScene.models()[0].model();
                     }
                 }
             }
-            else if (event.type == SDL_EVENT_FINGER_MOTION && !mouseOverUI)
+            else if (event.type == SDL_EVENT_FINGER_MOTION && !ImGui::GetIO().WantCaptureMouse)
             {
                 for (int i = 0; i < 2; ++i)
                 {
@@ -784,7 +782,15 @@ int main(int argc, char *argv[])
                 mouseMoved = true;
                 mouseDownX = (int)event.motion.x;
                 mouseDownY = (int)event.motion.y;
-                if (!mouseDown)
+                if (mouseDown)
+                {
+                    if (!dragStarted &&
+                        std::abs(mouseDownX - pressX) + std::abs(mouseDownY - pressY) > kClickSlopPixels)
+                    {
+                        dragStarted = true;
+                    }
+                }
+                else
                 {
                     mouseUpX = mouseDownX;
                     mouseUpY = mouseDownY;
@@ -793,15 +799,24 @@ int main(int argc, char *argv[])
             else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT &&
                 !(activeFingers[0].active && activeFingers[1].active))
             {
-                if (engine.viewerScene.models() != nullptr && engine.viewerScene.mumProducts() > 0)
-                    currMat = engine.viewerScene.models()[0].model();
-                mouseDown = true;
+                if (!ImGui::GetIO().WantCaptureMouse)
+                {
+                    if (engine.viewerScene.models() != nullptr && engine.viewerScene.mumProducts() > 0)
+                        currMat = engine.viewerScene.models()[0].model();
+                    mouseDown = true;
+                    dragStarted = false;
+                    pressX = (int)event.button.x;
+                    pressY = (int)event.button.y;
+                    mouseUpX = mouseDownX = pressX;
+                    mouseUpY = mouseDownY = pressY;
+                }
             }
             else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.button == SDL_BUTTON_LEFT)
             {
                 mouseDown = false;
+                dragStarted = false;
             }
-            else if (event.type == SDL_EVENT_MOUSE_WHEEL && !mouseOverUI)
+            else if (event.type == SDL_EVENT_MOUSE_WHEEL && !ImGui::GetIO().WantCaptureMouse)
             {
                 if (engine.viewerScene.models() != nullptr && engine.viewerScene.mumProducts() > 0)
                     currMat = engine.viewerScene.models()[0].model();
@@ -809,9 +824,10 @@ int main(int argc, char *argv[])
             }
         }
         // Arcball rotation & wheel zoom on root product
-        if (((mouseDown && mouseMoved && !mouseOverUI) || wheelDelta != 0.0f) &&
+        if (((mouseDown && dragStarted && mouseMoved) || wheelDelta != 0.0f) &&
             !(activeFingers[0].active && activeFingers[1].active) &&
             engine.viewerScene.models() != nullptr && engine.viewerScene.mumProducts() > 0)
+
         {
             Matrix4 mat;
             if (wheelDelta == 0.0f)
@@ -857,6 +873,265 @@ int main(int argc, char *argv[])
         glDisable(GL_DEPTH_TEST);
         glViewport(0, 0, w, h);
         mouseOverUI = drawDebugMenu(window,engine.viewerScene, engine.viewerCamera, deltaTime, shadowResolution, enableShadows);
+
+        /* Run target_view_index check AFTER drawDebugMenu (which calls setNewViewIndex)
+           and BEFORE upDateView (which consumes _hasTransitionTarget on step 0) */
+        if (engine.viewerScene.models() != nullptr && engine.viewerScene.mumProducts() > 0 &&
+            target_view_index != (int32_t)engine.viewerCamera.getNewViewIndex())
+        {
+            target_view_index = (int32_t)engine.viewerCamera.getNewViewIndex();
+            bool isImmediate = (target_view_index == (int32_t)engine.viewerCamera.getCurrentViewIndex());
+
+            double targetZCenter = engine.viewerCamera.getViewCenterOrbitZ(target_view_index);
+            Matrix4 targetCam2World = engine.viewerCamera.getViewCameraMatrix(target_view_index);
+            Vector3 viewCamPos(
+                targetCam2World.columns[3].x,
+                targetCam2World.columns[3].y,
+                targetCam2World.columns[3].z
+            );
+            Vector4 targetWorldCenter = targetCam2World * Vector4(0.0f, 0.0f, (float)targetZCenter, 1.0f);
+
+            Matrix4 targetRotOnly = targetCam2World;
+            targetRotOnly.columns[3] = Vector4(0.0f, 0.0f, 0.0f, 1.0f);
+            Matrix4 targetWorld2Cam = mutil::transpose(targetRotOnly);
+
+            Vector3 bMin = engine.viewerScene.bboxMin();
+            Vector3 bMax = engine.viewerScene.bboxMax();
+            bool hasValidBounds = std::isfinite(bMin.x) && std::isfinite(bMax.x) && (bMax.x >= bMin.x);
+            float modelDiag = hasValidBounds ? (bMax - bMin).length() : 100.0f;
+            if (!std::isfinite(modelDiag) || modelDiag <= 1e-4f)
+                modelDiag = 100.0f;
+
+            Vector3 modelCenter = hasValidBounds
+                ? (bMin + bMax) * 0.5f
+                : Vector3(targetWorldCenter.x, targetWorldCenter.y, targetWorldCenter.z);
+            float camDist = std::max((viewCamPos - modelCenter).length(), fabsf((float)targetZCenter));
+            float requiredFar = camDist + modelDiag * 2.0f;
+
+            printf("[ViewTransition] %d -> %d | diag=%.2f camDist=%.2f targetZ=%.2f startOrtho=%.2f\n",
+                (int)engine.viewerCamera.getCurrentViewIndex(), target_view_index,
+                modelDiag, camDist, targetZCenter, engine.viewerCamera.orthoSize());
+
+
+            if (engine.viewerCamera.hasPDFProjection(target_view_index))
+            {
+                prc_api_projection pdf_view_projection = engine.viewerCamera.getPDFProjection(target_view_index);
+                float far_clip = engine.viewerCamera.far();
+                float near_clip = engine.viewerCamera.near();
+                float scale_factor = 1.0f;
+
+                if (pdf_view_projection.clip_style == PRC_API_PROJ_CLIP_XNF)
+                {
+                    near_clip = (float)pdf_view_projection.near_clip_dist;
+                    if (pdf_view_projection.has_far_clip_dist)
+                        far_clip = (float)pdf_view_projection.far_clip_dist;
+                    else
+                        far_clip = std::max(requiredFar * 2.0f, 1000.0f);
+                }
+                else if (pdf_view_projection.clip_style == PRC_API_PROJ_CLIP_ANF)
+                {
+                    near_clip = std::max(0.1f, std::min(modelDiag * 0.01f, std::max(0.1f, camDist - modelDiag)));
+                    far_clip = std::max(modelDiag * 10.0f, std::max(requiredFar * 2.0f, near_clip * 100.0f));
+                }
+
+                if (near_clip <= 0.0f)
+                    near_clip = (pdf_view_projection.projection_type == PRC_API_PROJ_PERSPECTIVE) ? 0.01f : 0.0f;
+                if (far_clip <= near_clip)
+                    far_clip = near_clip + std::max(requiredFar * 2.0f, 1000.0f);
+
+                float aspect = (engine.viewerCamera.aspect() > 1e-5f) ? engine.viewerCamera.aspect() : 1.0f;
+
+                float halfW = modelDiag * 0.5f;
+                float halfH = modelDiag * 0.5f;
+                if (hasValidBounds)
+                {
+                    Vector3 viewMin(FLT_MAX, FLT_MAX, FLT_MAX);
+                    Vector3 viewMax(-FLT_MAX, -FLT_MAX, -FLT_MAX);
+                    for (int c = 0; c < 8; ++c)
+                    {
+                        Vector4 corner(
+                            (c & 1) ? bMax.x : bMin.x,
+                            (c & 2) ? bMax.y : bMin.y,
+                            (c & 4) ? bMax.z : bMin.z,
+                            1.0f
+                        );
+                        Vector4 vc = targetWorld2Cam * corner;
+                        viewMin.x = std::min(viewMin.x, vc.x);
+                        viewMin.y = std::min(viewMin.y, vc.y);
+                        viewMax.x = std::max(viewMax.x, vc.x);
+                        viewMax.y = std::max(viewMax.y, vc.y);
+                    }
+                    halfW = std::max(0.001f, (viewMax.x - viewMin.x) * 0.5f);
+                    halfH = std::max(0.001f, (viewMax.y - viewMin.y) * 0.5f);
+                }
+
+                if (pdf_view_projection.projection_type == PRC_API_PROJ_ORTHO)
+                {
+                    if (pdf_view_projection.has_ortho_scale)
+                    {
+                        scale_factor = (float)pdf_view_projection.ortho_scale;
+                        if (scale_factor <= 0.0f)
+                            scale_factor = 1.0f;
+                    }
+
+                    float fit_half_height = std::max(halfH, halfW / aspect);
+                    if (fit_half_height <= 1e-4f)
+                        fit_half_height = camDist * std::tan(mutil::radians(45.0f) * 0.5f);
+
+                    constexpr float kDefaultAnnotHalfHeightPt = 261.0f;
+                    float min_ortho = modelDiag * 0.02f;
+                    float max_ortho = std::max(fit_half_height * 1.15f, modelDiag * 0.6f);
+                    if (max_ortho < min_ortho)
+                        max_ortho = min_ortho;
+
+                    float ortho_half_height = clamp(kDefaultAnnotHalfHeightPt / scale_factor, min_ortho, max_ortho);
+
+                    if (pdf_view_projection.has_overall_binding)
+                    {
+                        switch (pdf_view_projection.overall_binding)
+                        {
+                        case PRC_API_PROJ_SCALE_ABSOLUTE:
+                            ortho_half_height = clamp(kDefaultAnnotHalfHeightPt / scale_factor, min_ortho, max_ortho);
+                            break;
+                        case PRC_API_PROJ_SCALE_W:
+                            ortho_half_height = (halfW / aspect) / scale_factor;
+                            break;
+                        case PRC_API_PROJ_SCALE_H:
+                            ortho_half_height = halfH / scale_factor;
+                            break;
+                        case PRC_API_PROJ_SCALE_MIN:
+                            ortho_half_height = std::max(halfH, halfW / aspect) / scale_factor;
+                            break;
+                        case PRC_API_PROJ_SCALE_MAX:
+                            ortho_half_height = std::min(halfH, halfW / aspect) / scale_factor;
+                            break;
+                        default:
+                            break;
+                        }
+                    }
+
+                    if (isImmediate)
+                    {
+                        engine.viewerCamera.isOrthographic() = true;
+                        engine.viewerCamera.setNear(near_clip);
+                        engine.viewerCamera.setFar(far_clip);
+                        engine.viewerCamera.setTargetOrthoSize(ortho_half_height);
+                        engine.viewerCamera.setOrthoSize(ortho_half_height);
+                        engine.viewerCamera.update();
+                    }
+                    else
+                    {
+                        engine.viewerCamera.setTransitionTarget(true, ortho_half_height, engine.viewerCamera.fov(), near_clip, far_clip);
+                    }
+                }
+                else if (pdf_view_projection.projection_type == PRC_API_PROJ_PERSPECTIVE)
+                {
+                    float fov = pdf_view_projection.has_fov ? (float)pdf_view_projection.fov : engine.viewerCamera.fov();
+                    fov = clamp(fov, 1.0f, 179.0f);
+
+                    if (pdf_view_projection.has_perspec_scale)
+                    {
+                        if (pdf_view_projection.ps_type == PRC_API_TYPE_DOUBLE)
+                        {
+                            float ps_diameter = (float)pdf_view_projection.perspec_scale.dble_val;
+                            if (ps_diameter > 0.0f && near_clip > 0.0f)
+                            {
+                                float fov_rad = 2.0f * std::atan((ps_diameter * 0.5f) / near_clip);
+                                fov = clamp(mutil::degrees(fov_rad), 1.0f, 179.0f);
+                            }
+                        }
+                        else
+                        {
+                            float half_tan = std::tan(mutil::radians(fov) * 0.5f);
+                            switch (pdf_view_projection.perspec_scale.enum_val)
+                            {
+                            case PRC_API_PROJ_SCALE_W:
+                                half_tan /= aspect;
+                                break;
+                            case PRC_API_PROJ_SCALE_H:
+                                break;
+                            case PRC_API_PROJ_SCALE_MIN:
+                                half_tan /= std::min(1.0f, aspect);
+                                break;
+                            case PRC_API_PROJ_SCALE_MAX:
+                                half_tan /= std::max(1.0f, aspect);
+                                break;
+                            default:
+                                break;
+                            }
+                            fov = clamp(mutil::degrees(2.0f * std::atan(half_tan)), 1.0f, 179.0f);
+                        }
+                    }
+
+                    if (isImmediate)
+                    {
+                        engine.viewerCamera.isOrthographic() = false;
+                        engine.viewerCamera.clearExplicitOrthoSize();
+                        engine.viewerCamera.setNear(near_clip);
+                        engine.viewerCamera.setFar(far_clip);
+                        engine.viewerCamera.setFov(fov);
+                        engine.viewerCamera.update();
+                    }
+                    else
+                    {
+                        float fallbackOrtho = camDist * std::tan(mutil::radians(fov) * 0.5f);
+                        engine.viewerCamera.setTransitionTarget(false, fallbackOrtho, fov, near_clip, far_clip);
+                    }
+                }
+            }
+            else
+            {
+                engine.viewerCamera.clearExplicitOrthoSize();
+                float fallbackNear = std::max(0.1f, std::min(modelDiag * 0.01f, std::max(0.1f, camDist - modelDiag)));
+                float fallbackFar = std::max({ modelDiag * 10.0f, requiredFar * 2.0f, fallbackNear * 100.0f });
+                float fallbackFov = 45.0f;
+                float fallbackOrtho = camDist * std::tan(mutil::radians(fallbackFov) * 0.5f);
+
+                if (isImmediate)
+                {
+                    engine.viewerCamera.isOrthographic() = false;
+                    engine.viewerCamera.setNear(fallbackNear);
+                    engine.viewerCamera.setFar(fallbackFar);
+                    engine.viewerCamera.setFov(fallbackFov);
+                    engine.viewerCamera.update();
+                }
+                else
+                {
+                    engine.viewerCamera.setTransitionTarget(false, fallbackOrtho, fallbackFov, fallbackNear, fallbackFar);
+                }
+            }
+            /* Apply the PDF NA settings for the target view */
+            engine.viewerScene.applyViewNodeOverrides(target_view_index);
+#if 0
+            Vector4 tWorldCenter = targetCam2World * Vector4(0.0f, 0.0f, (float)targetZCenter, 1.0f);
+            Vector4 modelInView = mutil::inverse(targetCam2World) * Vector4(modelCenter.x, modelCenter.y, modelCenter.z, 1.0f);
+            printf("[ViewDiag] view=%d camPos=(%.1f,%.1f,%.1f) fwd=(%.2f,%.2f,%.2f) modelCenter=(%.1f,%.1f,%.1f) modelInView=(%.1f,%.1f,%.1f) rootEnabled=%d\n",
+                target_view_index,
+                viewCamPos.x, viewCamPos.y, viewCamPos.z,
+                targetCam2World.columns[2].x, targetCam2World.columns[2].y, targetCam2World.columns[2].z,
+                modelCenter.x, modelCenter.y, modelCenter.z,
+                modelInView.x, modelInView.y, modelInView.z,
+                engine.viewerScene.models()[0].enabled() ? 1 : 0);
+#endif
+        }
+
+        /* 2. Update arcball pivot matrices when the active view index settles */
+        if (viewIndex != (int32_t)engine.viewerCamera.getCurrentViewIndex())
+        {
+            double camZCenter = engine.viewerCamera.getCurrentViewCenterOrbitZ();
+            cam2World = engine.viewerCamera.getCurrentViewCameraMatrix();
+            Vector4 offset_vector = Vector4(0.0, 0.0, camZCenter, 1.0);
+            Vector4 modelWorldCenter = cam2World * offset_vector;
+            viewIndex = (int32_t)engine.viewerCamera.getCurrentViewIndex();
+            transToCenter = Matrix4(1.0f);
+            transFromCenter = Matrix4(1.0f);
+            transToCenter = mutil::translate(transToCenter,
+                Vector3(-modelWorldCenter.x, -modelWorldCenter.y, -modelWorldCenter.z));
+            transFromCenter = mutil::translate(transFromCenter,
+                Vector3(modelWorldCenter.x, modelWorldCenter.y, modelWorldCenter.z));
+            cam2World.columns[3] = Vector4(0.0, 0.0, 0.0, 1.0);
+            world2Cam = mutil::transpose(cam2World);
+        }
 
         if (!g_loadErrorMessage.empty())
         {

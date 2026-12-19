@@ -891,8 +891,29 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
     return true;
 }
 
+static bool enableAncestorsOfEnabledChildren(Product *node)
+{
+    if (node == nullptr)
+        return false;
+
+    bool anyChildEnabled = false;
+    for (uint32_t i = 0; i < node->numChildren(); i++)
+    {
+        if (enableAncestorsOfEnabledChildren(node->children()[i]))
+            anyChildEnabled = true;
+    }
+
+    if (anyChildEnabled)
+        node->setEnabled(true);
+
+    return node->enabled();
+}
+
 void Scene::applyViewNodeOverrides(int viewIndex)
 {
+    if (_products == nullptr || _nproducts == 0)
+        return;
+
     for (uint32_t p = 0; p != _nproducts; p++)
         _products[p].resetToBaseViewState();
 
@@ -905,31 +926,34 @@ void Scene::applyViewNodeOverrides(int viewIndex)
     for (size_t i = 0; i != overrides.size(); i++)
     {
         const ViewNodeOverride &ov = overrides[i];
-        if (ov.product == nullptr)
+        if (ov.product == nullptr || ov.product < _products || ov.product >= _products + _nproducts)
             continue;
 
         if (ov.hasTransform)
             ov.product->setModel(ov.transform);
+
         if (ov.hasOpacity)
             ov.product->applyOpacityOverride(ov.opacity);
+
         if (!ov.visible)
             ov.product->setEnabled(false);
     }
-
     /* Pass 2: apply visible=1 shows and keep ancestor chain enabled so
-       Product::render reaches visible children inside a hidden assembly */
+    Product::render reaches visible children inside a hidden assembly */
     for (size_t i = 0; i != overrides.size(); i++)
     {
         const ViewNodeOverride &ov = overrides[i];
-        if (ov.product == nullptr || !ov.visible)
+        if (ov.product == nullptr || ov.product < _products || ov.product >= _products + _nproducts || !ov.visible)
             continue;
-
         ov.product->setEnabled(true);
         for (Product *parent = ov.product->parent(); parent != nullptr; parent = parent->parent())
         {
             parent->setEnabled(true);
         }
     }
+
+    /* Keep ancestor nodes enabled whenever any descendant remains enabled */
+    enableAncestorsOfEnabledChildren(&_products[0]);
 }
 
 bool Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool exactGeomOnly)
@@ -1332,9 +1356,10 @@ bool Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
         camera->addView(default_matrix, camera_z_orbit, static_cast<int>(num_views), default_name, NULL);
     };
 
+    _viewNodeOverrides.clear();
     if (num_views > 0)
     {
-        prc_api_view view;
+        prc_api_view view = {};
         _viewNodeOverrides.resize(num_views);
 
         camera->setNumViews(num_views + 1);
@@ -1358,7 +1383,7 @@ bool Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
                     if (prc_api_decode_pdf_node_path(ctx, entry.name, &target_path, &parent_path) != 0)
                         continue;
 
-                    for (uint32_t p = 0; p < _nproducts; p++)
+                    for (uint32_t p = 0; p < product_index; p++)
                     {
                         if (prc_api_pdf_node_path_equals(&_products[p].pdfNodePath(), &target_path) &&
                             (!parent_path.valid || prc_api_pdf_node_path_equals(&_products[p].pdfParentNodePath(), &parent_path)))
@@ -1486,6 +1511,11 @@ void Scene::unload()
     if (_products)
         delete[] _products, _products = nullptr;
     _nproducts = 0;
+
+    _viewNodeOverrides.clear();
+
+    if (_textRenderer)
+        delete _textRenderer, _textRenderer = nullptr;
 
     if (_groundPlane)
         delete _groundPlane, _groundPlane = nullptr;

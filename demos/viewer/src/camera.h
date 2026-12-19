@@ -105,6 +105,7 @@ public:
         _targetNear = targetNear;
         _targetFar = targetFar;
         _hasTransitionTarget = true;
+        _viewConvexStep = 0.0;
     }
 
     void update();
@@ -173,6 +174,7 @@ private:
     bool _hasTransitionTarget;
     float _startFov;
     float _startOrthoSize;
+    float _startSignedOffset;
 
     double _viewConvexStep;
     Vector4 _modelWorldCenter; /* This is what we will rotate the camera about */

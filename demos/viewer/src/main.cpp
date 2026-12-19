@@ -892,7 +892,7 @@ static void run(Config &config, SDL_Window *window, const char *file, bool headl
     _atmosphere.skyColorHorizon = clamp(Vector3(config.getIntVector3("Atmosphere.horizon_color", IntVector3(56))) / 255.0f, 0.0f, 1.0f);
     _atmosphere.skyColorZenith = clamp(Vector3(config.getIntVector3("Atmosphere.zenith_color", IntVector3(26))) / 255.0f, 0.0f, 1.0f);
     _atmosphere.sunTightness = config.getFloat("Atmosphere.sun_tightness", 500.0f);
-    _scene.overrideEmbeddedBackground() = config.getBool("Atmosphere.override_embedded_background", false);
+    _scene.overrideEmbeddedBackground() = false;
 
     _scene.fullbright() = config.getBool("Lighting.fullbright", false);
     _scene.setShowExtraWireOverlays(config.getBool("Display.extra_wire_overlays", false));
@@ -1062,245 +1062,6 @@ static void run(Config &config, SDL_Window *window, const char *file, bool headl
     {
         if (g_default_vao != 0)
             glBindVertexArray(g_default_vao);
-
-        /* Make a translation matrix to and from the product Center point. This
-           is defined by the current camera to world matrix and the Z distance
-           defined in the PDF file. The arcball will rotate around this */
-
-        /* 1. Compute projection parameters as soon as a new view is selected (_newViewIndex),
-           so transitions start immediately with accurate clip planes and apparent size */
-        if (target_view_index != (int32_t)_camera.getNewViewIndex())
-        {
-            target_view_index = (int32_t)_camera.getNewViewIndex();
-            bool isImmediate = (target_view_index == (int32_t)_camera.getCurrentViewIndex());
-
-            double targetZCenter = _camera.getViewCenterOrbitZ(target_view_index);
-            Matrix4 targetCam2World = _camera.getViewCameraMatrix(target_view_index);
-            Vector3 viewCamPos(
-                targetCam2World.columns[3].x,
-                targetCam2World.columns[3].y,
-                targetCam2World.columns[3].z
-            );
-            Vector4 targetWorldCenter = targetCam2World * Vector4(0.0f, 0.0f, (float)targetZCenter, 1.0f);
-
-            Matrix4 targetRotOnly = targetCam2World;
-            targetRotOnly.columns[3] = Vector4(0.0f, 0.0f, 0.0f, 1.0f);
-            Matrix4 targetWorld2Cam = mutil::transpose(targetRotOnly);
-
-            Vector3 bMin = _scene.bboxMin();
-            Vector3 bMax = _scene.bboxMax();
-            bool hasValidBounds = std::isfinite(bMin.x) && std::isfinite(bMax.x) && (bMax.x >= bMin.x);
-            float modelDiag = hasValidBounds ? (bMax - bMin).length() : 100.0f;
-            if (!std::isfinite(modelDiag) || modelDiag <= 1e-4f)
-                modelDiag = 100.0f;
-
-            Vector3 modelCenter = hasValidBounds
-                ? (bMin + bMax) * 0.5f
-                : Vector3(targetWorldCenter.x, targetWorldCenter.y, targetWorldCenter.z);
-            float camDist = std::max((viewCamPos - modelCenter).length(), fabsf((float)targetZCenter));
-            float requiredFar = camDist + modelDiag * 2.0f;
-
-            if (_camera.hasPDFProjection(target_view_index))
-            {
-                prc_api_projection pdf_view_projection = _camera.getPDFProjection(target_view_index);
-                float far_clip = _camera.far();
-                float near_clip = _camera.near();
-                float scale_factor = 1.0f;
-
-                if (pdf_view_projection.clip_style == PRC_API_PROJ_CLIP_XNF)
-                {
-                    near_clip = (float)pdf_view_projection.near_clip_dist;
-                    if (pdf_view_projection.has_far_clip_dist)
-                        far_clip = (float)pdf_view_projection.far_clip_dist;
-                    else
-                        far_clip = std::max(requiredFar * 2.0f, 1000.0f);
-                }
-                else if (pdf_view_projection.clip_style == PRC_API_PROJ_CLIP_ANF)
-                {
-                    near_clip = std::max(0.1f, std::min(modelDiag * 0.01f, std::max(0.1f, camDist - modelDiag)));
-                    far_clip = std::max({ modelDiag * 10.0f, requiredFar * 2.0f, near_clip * 100.0f });
-                }
-
-                if (near_clip <= 0.0f)
-                    near_clip = (pdf_view_projection.projection_type == PRC_API_PROJ_PERSPECTIVE) ? 0.01f : 0.0f;
-                if (far_clip <= near_clip)
-                    far_clip = near_clip + std::max(requiredFar * 2.0f, 1000.0f);
-
-                float aspect = (_camera.aspect() > 1e-5f) ? _camera.aspect() : 1.0f;
-
-                float halfW = modelDiag * 0.5f;
-                float halfH = modelDiag * 0.5f;
-                if (hasValidBounds)
-                {
-                    Vector3 viewMin(FLT_MAX, FLT_MAX, FLT_MAX);
-                    Vector3 viewMax(-FLT_MAX, -FLT_MAX, -FLT_MAX);
-                    for (int c = 0; c < 8; ++c)
-                    {
-                        Vector4 corner(
-                            (c & 1) ? bMax.x : bMin.x,
-                            (c & 2) ? bMax.y : bMin.y,
-                            (c & 4) ? bMax.z : bMin.z,
-                            1.0f
-                        );
-                        Vector4 vc = targetWorld2Cam * corner;
-                        viewMin.x = std::min(viewMin.x, vc.x);
-                        viewMin.y = std::min(viewMin.y, vc.y);
-                        viewMax.x = std::max(viewMax.x, vc.x);
-                        viewMax.y = std::max(viewMax.y, vc.y);
-                    }
-                    halfW = std::max(0.001f, (viewMax.x - viewMin.x) * 0.5f);
-                    halfH = std::max(0.001f, (viewMax.y - viewMin.y) * 0.5f);
-                }
-
-                if (pdf_view_projection.projection_type == PRC_API_PROJ_ORTHO)
-                {
-                    if (pdf_view_projection.has_ortho_scale)
-                    {
-                        scale_factor = (float)pdf_view_projection.ortho_scale;
-                        if (scale_factor <= 0.0f)
-                            scale_factor = 1.0f;
-                    }
-
-                    prc_api_proj_scale_name_t binding = pdf_view_projection.has_overall_binding
-                        ? pdf_view_projection.overall_binding
-                        : PRC_API_PROJ_SCALE_ABSOLUTE;
-
-                    float ortho_half_height = 1.0f / scale_factor;
-                    switch (binding)
-                    {
-                    case PRC_API_PROJ_SCALE_ABSOLUTE:
-                    {
-                        constexpr float kDefaultAnnotHalfHeightPt = 261.0f;
-                        ortho_half_height = kDefaultAnnotHalfHeightPt / scale_factor;
-                        break;
-                    }
-                    case PRC_API_PROJ_SCALE_W:
-                        ortho_half_height = (halfW / aspect) / scale_factor;
-                        break;
-                    case PRC_API_PROJ_SCALE_H:
-                        ortho_half_height = halfH / scale_factor;
-                        break;
-                    case PRC_API_PROJ_SCALE_MIN:
-                        ortho_half_height = std::max(halfH, halfW / aspect) / scale_factor;
-                        break;
-                    case PRC_API_PROJ_SCALE_MAX:
-                        ortho_half_height = std::min(halfH, halfW / aspect) / scale_factor;
-                        break;
-                    default:
-                        break;
-                    }
-
-                    if (isImmediate)
-                    {
-                        _camera.isOrthographic() = true;
-                        _camera.setNear(near_clip);
-                        _camera.setFar(far_clip);
-                        _camera.setTargetOrthoSize(ortho_half_height);
-                        _camera.setOrthoSize(ortho_half_height);
-                        _camera.update();
-                    }
-                    else
-                    {
-                        _camera.setTransitionTarget(true, ortho_half_height, _camera.fov(), near_clip, far_clip);
-                    }
-                }
-                else if (pdf_view_projection.projection_type == PRC_API_PROJ_PERSPECTIVE)
-                {
-                    float fov = pdf_view_projection.has_fov ? (float)pdf_view_projection.fov : _camera.fov();
-                    fov = clamp(fov, 1.0f, 179.0f);
-
-                    if (pdf_view_projection.has_perspec_scale)
-                    {
-                        if (pdf_view_projection.ps_type == PRC_API_TYPE_DOUBLE)
-                        {
-                            float ps_diameter = (float)pdf_view_projection.perspec_scale.dble_val;
-                            if (ps_diameter > 0.0f && near_clip > 0.0f)
-                            {
-                                float fov_rad = 2.0f * std::atan((ps_diameter * 0.5f) / near_clip);
-                                fov = clamp(mutil::degrees(fov_rad), 1.0f, 179.0f);
-                            }
-                        }
-                        else
-                        {
-                            float half_tan = std::tan(mutil::radians(fov) * 0.5f);
-                            switch (pdf_view_projection.perspec_scale.enum_val)
-                            {
-                            case PRC_API_PROJ_SCALE_W:
-                                half_tan /= aspect;
-                                break;
-                            case PRC_API_PROJ_SCALE_H:
-                                break;
-                            case PRC_API_PROJ_SCALE_MIN:
-                                half_tan /= std::min(1.0f, aspect);
-                                break;
-                            case PRC_API_PROJ_SCALE_MAX:
-                                half_tan /= std::max(1.0f, aspect);
-                                break;
-                            default:
-                                break;
-                            }
-                            fov = clamp(mutil::degrees(2.0f * std::atan(half_tan)), 1.0f, 179.0f);
-                        }
-                    }
-
-                    if (isImmediate)
-                    {
-                        _camera.isOrthographic() = false;
-                        _camera.clearExplicitOrthoSize();
-                        _camera.setNear(near_clip);
-                        _camera.setFar(far_clip);
-                        _camera.setFov(fov);
-                        _camera.update();
-                    }
-                    else
-                    {
-                        float fallbackOrtho = camDist * std::tan(mutil::radians(fov) * 0.5f);
-                        _camera.setTransitionTarget(false, fallbackOrtho, fov, near_clip, far_clip);
-                    }
-                }
-            }
-            else
-            {
-                _camera.clearExplicitOrthoSize();
-                float fallbackNear = std::max(0.1f, std::min(modelDiag * 0.01f, std::max(0.1f, camDist - modelDiag)));
-                float fallbackFar = std::max({ modelDiag * 10.0f, requiredFar * 2.0f, fallbackNear * 100.0f });
-                float fallbackFov = 45.0f;
-                float fallbackOrtho = camDist * std::tan(mutil::radians(fallbackFov) * 0.5f);
-
-                if (isImmediate)
-                {
-                    _camera.isOrthographic() = false;
-                    _camera.setNear(fallbackNear);
-                    _camera.setFar(fallbackFar);
-                    _camera.setFov(fallbackFov);
-                    _camera.update();
-                }
-                else
-                {
-                    _camera.setTransitionTarget(false, fallbackOrtho, fallbackFov, fallbackNear, fallbackFar);
-                }
-            }
-            /* Apply the PDF NA settings for the target view */
-            _scene.applyViewNodeOverrides(target_view_index);
-        }
-
-        /* 2. Update arcball pivot matrices when the active view index settles */
-        if (view_index != (int32_t)_camera.getCurrentViewIndex())
-        {
-            camZCenter = _camera.getCurrentViewCenterOrbitZ();
-            cam2World = _camera.getCurrentViewCameraMatrix();
-            offset_vector = Vector4(0.0, 0.0, camZCenter, 1.0);
-            modelWorldCenter = cam2World * offset_vector;
-            view_index = (int32_t)_camera.getCurrentViewIndex();
-            transToCenter = Matrix4(1.0f);
-            transFromCenter = Matrix4(1.0f);
-            transToCenter = mutil::translate(transToCenter,
-                Vector3(-modelWorldCenter.x, -modelWorldCenter.y, -modelWorldCenter.z));
-            transFromCenter = mutil::translate(transFromCenter,
-                Vector3(modelWorldCenter.x, modelWorldCenter.y, modelWorldCenter.z));
-            cam2World.columns[3] = Vector4(0.0, 0.0, 0.0, 1.0);
-            World2Cam = mutil::transpose(cam2World);
-        }
 
         lastTime = time;
         time = SDL_GetTicks() / 1000.0f;
@@ -1577,6 +1338,259 @@ static void run(Config &config, SDL_Window *window, const char *file, bool headl
         drawNormalDebugOverlay();
         drawTrianglePickOverlay();
 
+        /* 1. Compute projection parameters as soon as a new view is selected (_newViewIndex),
+           so transitions start immediately with accurate clip planes and apparent size */
+
+        /* Make a translation matrix to and from the product Center point. This
+           is defined by the current camera to world matrix and the Z distance
+           defined in the PDF file. The arcball will rotate around this */
+
+           /* 1. Compute projection parameters as soon as a new view is selected (_newViewIndex),
+              so transitions start immediately with accurate clip planes and apparent size */
+
+              /* 1. Compute projection parameters as soon as a new view is selected (_newViewIndex),
+                  so transitions start immediately with accurate clip planes and apparent size */
+        if (target_view_index != (int32_t)_camera.getNewViewIndex())
+        {
+            target_view_index = (int32_t)_camera.getNewViewIndex();
+            bool isImmediate = (target_view_index == (int32_t)_camera.getCurrentViewIndex());
+
+            double targetZCenter = _camera.getViewCenterOrbitZ(target_view_index);
+            Matrix4 targetCam2World = _camera.getViewCameraMatrix(target_view_index);
+            Vector3 viewCamPos(
+                targetCam2World.columns[3].x,
+                targetCam2World.columns[3].y,
+                targetCam2World.columns[3].z
+            );
+            Vector4 targetWorldCenter = targetCam2World * Vector4(0.0f, 0.0f, (float)targetZCenter, 1.0f);
+
+            Matrix4 targetRotOnly = targetCam2World;
+            targetRotOnly.columns[3] = Vector4(0.0f, 0.0f, 0.0f, 1.0f);
+            Matrix4 targetWorld2Cam = mutil::transpose(targetRotOnly);
+
+            Vector3 bMin = _scene.bboxMin();
+            Vector3 bMax = _scene.bboxMax();
+            bool hasValidBounds = std::isfinite(bMin.x) && std::isfinite(bMax.x) && (bMax.x >= bMin.x);
+            float modelDiag = hasValidBounds ? (bMax - bMin).length() : 100.0f;
+            if (!std::isfinite(modelDiag) || modelDiag <= 1e-4f)
+                modelDiag = 100.0f;
+
+            Vector3 modelCenter = hasValidBounds
+                ? (bMin + bMax) * 0.5f
+                : Vector3(targetWorldCenter.x, targetWorldCenter.y, targetWorldCenter.z);
+            float camDist = std::max((viewCamPos - modelCenter).length(), fabsf((float)targetZCenter));
+            float requiredFar = camDist + modelDiag * 2.0f;
+
+            if (_camera.hasPDFProjection(target_view_index))
+            {
+                prc_api_projection pdf_view_projection = _camera.getPDFProjection(target_view_index);
+                float far_clip = _camera.far();
+                float near_clip = _camera.near();
+                float scale_factor = 1.0f;
+
+                if (pdf_view_projection.clip_style == PRC_API_PROJ_CLIP_XNF)
+                {
+                    near_clip = (float)pdf_view_projection.near_clip_dist;
+                    if (pdf_view_projection.has_far_clip_dist)
+                        far_clip = (float)pdf_view_projection.far_clip_dist;
+                    else
+                        far_clip = std::max(requiredFar * 2.0f, 1000.0f);
+                }
+                else if (pdf_view_projection.clip_style == PRC_API_PROJ_CLIP_ANF)
+                {
+                    near_clip = std::max(0.1f, std::min(modelDiag * 0.01f, std::max(0.1f, camDist - modelDiag)));
+                    far_clip = std::max({ modelDiag * 10.0f, requiredFar * 2.0f, near_clip * 100.0f });
+                }
+
+                if (near_clip <= 0.0f)
+                    near_clip = (pdf_view_projection.projection_type == PRC_API_PROJ_PERSPECTIVE) ? 0.01f : 0.0f;
+                if (far_clip <= near_clip)
+                    far_clip = near_clip + std::max(requiredFar * 2.0f, 1000.0f);
+
+                float aspect = (_camera.aspect() > 1e-5f) ? _camera.aspect() : 1.0f;
+
+                float halfW = modelDiag * 0.5f;
+                float halfH = modelDiag * 0.5f;
+                if (hasValidBounds)
+                {
+                    Vector3 viewMin(FLT_MAX, FLT_MAX, FLT_MAX);
+                    Vector3 viewMax(-FLT_MAX, -FLT_MAX, -FLT_MAX);
+                    for (int c = 0; c < 8; ++c)
+                    {
+                        Vector4 corner(
+                            (c & 1) ? bMax.x : bMin.x,
+                            (c & 2) ? bMax.y : bMin.y,
+                            (c & 4) ? bMax.z : bMin.z,
+                            1.0f
+                        );
+                        Vector4 vc = targetWorld2Cam * corner;
+                        viewMin.x = std::min(viewMin.x, vc.x);
+                        viewMin.y = std::min(viewMin.y, vc.y);
+                        viewMax.x = std::max(viewMax.x, vc.x);
+                        viewMax.y = std::max(viewMax.y, vc.y);
+                    }
+                    halfW = std::max(0.001f, (viewMax.x - viewMin.x) * 0.5f);
+                    halfH = std::max(0.001f, (viewMax.y - viewMin.y) * 0.5f);
+                }
+
+                if (pdf_view_projection.projection_type == PRC_API_PROJ_ORTHO)
+                {
+                    if (pdf_view_projection.has_ortho_scale)
+                    {
+                        scale_factor = (float)pdf_view_projection.ortho_scale;
+                        if (scale_factor <= 0.0f)
+                            scale_factor = 1.0f;
+                    }
+
+                    float fit_half_height = std::max(halfH, halfW / aspect);
+                    if (fit_half_height <= 1e-4f)
+                        fit_half_height = camDist * std::tan(mutil::radians(45.0f) * 0.5f);
+
+                    constexpr float kDefaultAnnotHalfHeightPt = 261.0f;
+                    float min_ortho = modelDiag * 0.02f;
+                    float max_ortho = std::max(fit_half_height * 1.15f, modelDiag * 0.6f);
+                    if (max_ortho < min_ortho)
+                        max_ortho = min_ortho;
+
+                    float ortho_half_height = clamp(kDefaultAnnotHalfHeightPt / scale_factor, min_ortho, max_ortho);
+
+                    if (pdf_view_projection.has_overall_binding)
+                    {
+                        switch (pdf_view_projection.overall_binding)
+                        {
+                        case PRC_API_PROJ_SCALE_ABSOLUTE:
+                            ortho_half_height = clamp(kDefaultAnnotHalfHeightPt / scale_factor, min_ortho, max_ortho);
+                            break;
+                        case PRC_API_PROJ_SCALE_W:
+                            ortho_half_height = (halfW / aspect) / scale_factor;
+                            break;
+                        case PRC_API_PROJ_SCALE_H:
+                            ortho_half_height = halfH / scale_factor;
+                            break;
+                        case PRC_API_PROJ_SCALE_MIN:
+                            ortho_half_height = std::max(halfH, halfW / aspect) / scale_factor;
+                            break;
+                        case PRC_API_PROJ_SCALE_MAX:
+                            ortho_half_height = std::min(halfH, halfW / aspect) / scale_factor;
+                            break;
+                        default:
+                            break;
+                        }
+                    }
+
+                    if (isImmediate)
+                    {
+                        _camera.isOrthographic() = true;
+                        _camera.setNear(near_clip);
+                        _camera.setFar(far_clip);
+                        _camera.setTargetOrthoSize(ortho_half_height);
+                        _camera.setOrthoSize(ortho_half_height);
+                        _camera.update();
+                    }
+                    else
+                    {
+                        _camera.setTransitionTarget(true, ortho_half_height, _camera.fov(), near_clip, far_clip);
+                    }
+                }
+                else if (pdf_view_projection.projection_type == PRC_API_PROJ_PERSPECTIVE)
+                {
+                    float fov = pdf_view_projection.has_fov ? (float)pdf_view_projection.fov : _camera.fov();
+                    fov = clamp(fov, 1.0f, 179.0f);
+
+                    if (pdf_view_projection.has_perspec_scale)
+                    {
+                        if (pdf_view_projection.ps_type == PRC_API_TYPE_DOUBLE)
+                        {
+                            float ps_diameter = (float)pdf_view_projection.perspec_scale.dble_val;
+                            if (ps_diameter > 0.0f && near_clip > 0.0f)
+                            {
+                                float fov_rad = 2.0f * std::atan((ps_diameter * 0.5f) / near_clip);
+                                fov = clamp(mutil::degrees(fov_rad), 1.0f, 179.0f);
+                            }
+                        }
+                        else
+                        {
+                            float half_tan = std::tan(mutil::radians(fov) * 0.5f);
+                            switch (pdf_view_projection.perspec_scale.enum_val)
+                            {
+                            case PRC_API_PROJ_SCALE_W:
+                                half_tan /= aspect;
+                                break;
+                            case PRC_API_PROJ_SCALE_H:
+                                break;
+                            case PRC_API_PROJ_SCALE_MIN:
+                                half_tan /= std::min(1.0f, aspect);
+                                break;
+                            case PRC_API_PROJ_SCALE_MAX:
+                                half_tan /= std::max(1.0f, aspect);
+                                break;
+                            default:
+                                break;
+                            }
+                            fov = clamp(mutil::degrees(2.0f * std::atan(half_tan)), 1.0f, 179.0f);
+                        }
+                    }
+
+                    if (isImmediate)
+                    {
+                        _camera.isOrthographic() = false;
+                        _camera.clearExplicitOrthoSize();
+                        _camera.setNear(near_clip);
+                        _camera.setFar(far_clip);
+                        _camera.setFov(fov);
+                        _camera.update();
+                    }
+                    else
+                    {
+                        float fallbackOrtho = camDist * std::tan(mutil::radians(fov) * 0.5f);
+                        _camera.setTransitionTarget(false, fallbackOrtho, fov, near_clip, far_clip);
+                    }
+                }
+            }
+            else
+            {
+                _camera.clearExplicitOrthoSize();
+                float fallbackNear = std::max(0.1f, std::min(modelDiag * 0.01f, std::max(0.1f, camDist - modelDiag)));
+                float fallbackFar = std::max({ modelDiag * 10.0f, requiredFar * 2.0f, fallbackNear * 100.0f });
+                float fallbackFov = 45.0f;
+
+                float fallbackOrtho = camDist * std::tan(mutil::radians(fallbackFov) * 0.5f);
+                if (isImmediate)
+                {
+                    _camera.isOrthographic() = false;
+                    _camera.setNear(fallbackNear);
+                    _camera.setFar(fallbackFar);
+                    _camera.setFov(fallbackFov);
+                    _camera.update();
+                }
+                else
+                {
+                    _camera.setTransitionTarget(false, fallbackOrtho, fallbackFov, fallbackNear, fallbackFar);
+                }
+            }
+
+            /* Apply the PDF NA settings for the target view */
+            _scene.applyViewNodeOverrides(target_view_index);
+        }
+
+        /* 2. Update arcball pivot matrices when the active view index settles */
+        if (view_index != (int32_t)_camera.getCurrentViewIndex())
+        {
+            camZCenter = _camera.getCurrentViewCenterOrbitZ();
+            cam2World = _camera.getCurrentViewCameraMatrix();
+            offset_vector = Vector4(0.0, 0.0, camZCenter, 1.0);
+            modelWorldCenter = cam2World * offset_vector;
+            view_index = (int32_t)_camera.getCurrentViewIndex();
+            transToCenter = Matrix4(1.0f);
+            transFromCenter = Matrix4(1.0f);
+            transToCenter = mutil::translate(transToCenter,
+                Vector3(-modelWorldCenter.x, -modelWorldCenter.y, -modelWorldCenter.z));
+            transFromCenter = mutil::translate(transFromCenter,
+                Vector3(modelWorldCenter.x, modelWorldCenter.y, modelWorldCenter.z));
+            cam2World.columns[3] = Vector4(0.0, 0.0, 0.0, 1.0);
+            World2Cam = mutil::transpose(cam2World);
+        }
+
         _camera.upDateView(_scene.models()[0]);
 
         ImGui::Render();
@@ -1592,7 +1606,7 @@ static void run(Config &config, SDL_Window *window, const char *file, bool headl
     config.setIntVector3("Atmosphere.horizon_color", IntVector3(_atmosphere.skyColorHorizon * 255.0f));
     config.setFloat("Atmosphere.sun_tightness", _atmosphere.sunTightness);
     config.setIntVector3("Atmosphere.zenith_color", IntVector3(_atmosphere.skyColorZenith * 255.0f));
-    config.setBool("Atmosphere.override_embedded_background", _scene.overrideEmbeddedBackground());
+    //config.setBool("Atmosphere.override_embedded_background", _scene.overrideEmbeddedBackground());
 
     config.setFloat("Camera.far", _camera.far());
     config.setFloat("Camera.fov", _camera.fov());
@@ -1906,10 +1920,24 @@ static void applyAtmosphereToScene()
     sun.color = _atmosphere.sunColor;
     sun.intensity = _atmosphere.sunIntensity;
 
-    /* Scene::renderModels() overwrites these with a view's embedded background color instead,
-       unless overrideEmbeddedBackground() is set -- see scene.cpp. */
-    sky->setHorizonColor(_atmosphere.skyColorHorizon);
-    sky->setZenithColor(_atmosphere.skyColorZenith);
+    View *view = _camera.getCurrentView();
+    prc_api_view *api_view = (view != nullptr) ? &view->view_details : nullptr;
+
+    if (api_view != nullptr && api_view->has_background_color && !_scene.overrideEmbeddedBackground())
+    {
+        Vector3 background_color = {
+            (float)api_view->background_color[0],
+            (float)api_view->background_color[1],
+            (float)api_view->background_color[2]
+        };
+        sky->setHorizonColor(background_color);
+        sky->setZenithColor(background_color);
+    }
+    else
+    {
+        sky->setHorizonColor(_atmosphere.skyColorHorizon);
+        sky->setZenithColor(_atmosphere.skyColorZenith);
+    }
     sky->setSunTightness(_atmosphere.sunTightness);
 }
 
@@ -2113,7 +2141,7 @@ static void debugMenu(float time, float deltaTime)
         uint32_t numViews = _camera.getNumViews();
         if (ImGui::BeginTabItem("Views"))
         {
-            static int selectedValue = 0;
+            int activeView = static_cast<int>(_camera.getNewViewIndex());
             bool isTransitioning = (_camera.getCurrentViewIndex() != _camera.getNewViewIndex());
             bool isOrtho = _camera.isOrthographic();
             if (ImGui::Checkbox("Orthographic View", &isOrtho))
@@ -2145,7 +2173,7 @@ static void debugMenu(float time, float deltaTime)
                     const char *name = _camera.getViewName(i);
                     if (name)
                     {
-                        if (ImGui::RadioButton(name, &selectedValue, i))
+                        if (ImGui::RadioButton(name, &activeView, i))
                         {
                             if (!isTransitioning && i != _camera.getCurrentViewIndex())
                             {
@@ -2154,10 +2182,9 @@ static void debugMenu(float time, float deltaTime)
                             else
                             {
                                 // Keep the radio button highlight on the active/target view
-                                selectedValue = static_cast<int>(_camera.getNewViewIndex());
+                                activeView = static_cast<int>(_camera.getNewViewIndex());
                             }
                         }
-
                     }
                 }
             }
@@ -2172,21 +2199,4 @@ static void debugMenu(float time, float deltaTime)
     ImGui::End();
 
     DrawSelectedProductAttributesWindow();
-
-    /* Set scene properties */
-
-    DirLight &sun = *_scene.dirLight();
-    Skybox *sky = _scene.skybox();
-
-    Quaternion q1 = mutil::rotateaxis(Vector3(0.0f, 1.0f, 0.0f), mutil::radians(_atmosphere.sunAzimuth));
-    Quaternion q2 = mutil::rotateaxis(Vector3(1.0f, 0.0f, 0.0f), mutil::radians(_atmosphere.sunAltitude));
-    Quaternion q = q1 * q2;
-
-    sun.direction = mutil::rotatevector(q, Vector3(0.0f, 0.0f, 1.0f));
-    sun.color = _atmosphere.sunColor;
-    sun.intensity = _atmosphere.sunIntensity;
-
-    sky->setHorizonColor(_atmosphere.skyColorHorizon);
-    sky->setZenithColor(_atmosphere.skyColorZenith);
-    sky->setSunTightness(_atmosphere.sunTightness);
 }

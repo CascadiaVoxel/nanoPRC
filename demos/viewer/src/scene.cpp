@@ -894,6 +894,24 @@ void Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
     }
 }
 
+static bool enableAncestorsOfEnabledChildren(Product *node)
+{
+    if (node == nullptr)
+        return false;
+
+    bool anyChildEnabled = false;
+    for (uint32_t i = 0; i < node->numChildren(); i++)
+    {
+        if (enableAncestorsOfEnabledChildren(node->children()[i]))
+            anyChildEnabled = true;
+    }
+
+    if (anyChildEnabled)
+        node->setEnabled(true);
+
+    return node->enabled();
+}
+
 void Scene::applyViewNodeOverrides(int viewIndex)
 {
     for (uint32_t p = 0; p != _nproducts; p++)
@@ -933,6 +951,9 @@ void Scene::applyViewNodeOverrides(int viewIndex)
             parent->setEnabled(true);
         }
     }
+
+    /* Keep ancestor nodes enabled whenever any descendant remains enabled */
+    enableAncestorsOfEnabledChildren(&_products[0]);
 }
 
 void Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool exactGeomOnly)
@@ -1333,7 +1354,9 @@ void Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
                 {
                     const prc_api_node_array &entry = view.node_array[j];
                     prc_pdf_node_path target_path, parent_path;
-                    if (prc_api_decode_pdf_node_path(ctx, entry.name, &target_path, &parent_path) != 0)
+
+                    int decoded = prc_api_decode_pdf_node_path(ctx, entry.name, &target_path, &parent_path);
+                    if (decoded != 0)
                         continue;
 
                     for (uint32_t p = 0; p < _nproducts; p++)

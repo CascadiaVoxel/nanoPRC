@@ -1,5 +1,7 @@
 #version 330 core
 
+#define MAX_CLIP_PLANES 6
+
 layout (location = 0) out vec4 FragColor;
 
 in vec3 FragPos;
@@ -14,6 +16,7 @@ in vec3 VEmissiveColor;
 in float VShininess;
 in float VAlpha;
 in float VUvSet;
+in float vClipDist[MAX_CLIP_PLANES];
 
 struct DirLight
 {
@@ -51,6 +54,9 @@ uniform vec3 uViewPos;
 
 uniform DirLight uDirLight;
 uniform PointLight uPointLight;
+uniform int uNumClipPlanes;
+uniform vec3 uIntersectionColors[MAX_CLIP_PLANES];
+uniform float uIntersectionBandWidth;
 
 /* A light that follows the camera: uFillDir is the direction toward the camera, in world space. Diffuse
    only, and casts no shadow. 0 intensity switches it off. */
@@ -106,6 +112,24 @@ const float kShadedGamma = 0.99;
 vec3 toLinear(vec3 c)
 {
     return pow(max(c, vec3(0.0)), vec3(2.2));
+}
+
+vec3 applyCrossSectionRim(vec3 color)
+{
+    if (uNumClipPlanes <= 0 || uIntersectionBandWidth <= 0.0)
+        return color;
+
+    for (int i = 0; i < MAX_CLIP_PLANES; ++i)
+    {
+        if (i >= uNumClipPlanes)
+            break;
+        if (vClipDist[i] >= 0.0 && vClipDist[i] < uIntersectionBandWidth)
+        {
+            float edge = 1.0 - smoothstep(0.0, uIntersectionBandWidth, vClipDist[i]);
+            color = mix(color, toLinear(uIntersectionColors[i]), edge);
+        }
+    }
+    return color;
 }
 
 float getSpecularPower(float shininess)
@@ -429,6 +453,7 @@ void main()
             alpha = texel.a * uMaterial.alpha;
         }
 
+        color = applyCrossSectionRim(color);
         color = mix(color, vec3(1.0, 0.85, 0.1), 0.45 * uHighlight);
         FragColor = vec4(clamp(color, 0.0, 1.0), clamp(alpha, 0.0, 1.0));
 		//FragColor = vec4(TexCoords, 0.0, 1.0); /* For displaying texture coordinates */
@@ -479,6 +504,7 @@ void main()
           vec3 color = ambientTerm + diffuseTerm + specularTerm;
         // FragColor = vec4(normal * 0.5 + 0.5, 1.0);  /* Debug of normal vectors */
 
+        color = applyCrossSectionRim(color);
         color = mix(color, vec3(1.0, 0.85, 0.1), 0.45 * uHighlight);
         FragColor = vec4(clamp(color, 0.0, 1.0),
             clamp(VAlpha * uMaterial.alpha, 0.0, 1.0));
@@ -539,6 +565,7 @@ void main()
        what is behind its clear areas */
     if (uMaterial.hasDiffuseMap && alphaDiffuse < 0.5 / 255.0)
         discard;
+    color = applyCrossSectionRim(color);
     color = mix(color, vec3(1.0, 0.85, 0.1), 0.45 * uHighlight);
     FragColor = vec4(color, clamp(alpha * uMaterial.alpha, 0.0, 1.0));
 

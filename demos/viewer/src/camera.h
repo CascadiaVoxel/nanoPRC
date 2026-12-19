@@ -121,8 +121,20 @@ public:
     constexpr uint32_t getCurrentViewIndex() const { return _currentViewIndex; }
     constexpr uint32_t getNewViewIndex() const { return _newViewIndex; }
     uint8_t hasPDFProjection(uint32_t index) { return _views[index].view_details.has_projection; }
+    bool hasPDFCrossSections(uint32_t index) { return _views[index].view_details.num_cross_sections > 0; }
     prc_api_projection getPDFProjection(uint32_t index) { return _views[index].view_details.projection; }
-
+    const std::vector<prc_api_cross_section> getPDFCrossSections(uint32_t index)
+    {
+        std::vector<prc_api_cross_section> cross_sections;
+        if (_views[index].view_details.num_cross_sections > 0 && _views[index].view_details.cross_sections != nullptr)
+        {
+            for (uint32_t i = 0; i < _views[index].view_details.num_cross_sections; i++)
+            {
+                cross_sections.push_back(_views[index].view_details.cross_sections[i]);
+            }
+        }
+        return cross_sections;
+    }
 
     bool &isOrthographic() { return _isOrthographic; }
     const bool &isOrthographic() const { return _isOrthographic; }

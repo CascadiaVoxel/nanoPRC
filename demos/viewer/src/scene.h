@@ -21,6 +21,7 @@
 #include <vector>
 #include "text.h"
 #include "shader.h"
+#include "prc_api.h"
 
 class Camera;
 class Mesh;
@@ -48,6 +49,10 @@ public:
     void applyViewNodeOverrides(int viewIndex);
     void load(const char *infile, Camera *camera, bool memoryLeakCheck = false, bool exactGeomOnly = false);
     void unload();
+
+    void setCrossSections(const std::vector<prc_api_cross_section> &crossSections);
+    void clearCrossSections();
+    const std::vector<prc_api_cross_section> &crossSections() const { return _crossSections; }
 
     constexpr Graphics2D *getTextRenderPtr() { return _textRenderer; }
 
@@ -151,6 +156,9 @@ private:
 
     Product *_products;
     uint32_t _nproducts;
+
+    std::vector<prc_api_cross_section> _crossSections;
+    void renderCrossSectionPlanes(Camera *camera) const;
 
     MeshShader *_meshShader;
 

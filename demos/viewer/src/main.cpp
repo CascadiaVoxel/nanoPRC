@@ -1569,6 +1569,18 @@ static void run(Config &config, SDL_Window *window, const char *file, bool headl
                 }
             }
 
+            /* Lets also check if there are any cross sections defined in the view */
+            if (_camera.hasPDFCrossSections(target_view_index))
+            {
+                /* We can have multiple cross sections */
+                const std::vector<prc_api_cross_section> &cross_sections = _camera.getPDFCrossSections(target_view_index);
+                _scene.setCrossSections(cross_sections);
+            }
+            else
+            {
+                _scene.clearCrossSections();
+            }
+
             /* Apply the PDF NA settings for the target view */
             _scene.applyViewNodeOverrides(target_view_index);
         }

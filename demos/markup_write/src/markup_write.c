@@ -29,6 +29,9 @@
  * inherit the stroke's), and a Frame Draw text label at the line's far end.
  * Frame Draw keeps the label a fixed size on screen and facing the camera,
  * regardless of zoom or orientation -- the common choice for callout text.
+ *
+ * The markup sits on a node of its own (a sibling of the plate's), not
+ * bundled onto the plate's -- see prc_api_write_markup's own doc comment.
  * ==================================================================== */
 
 #include <stdio.h>
@@ -64,8 +67,8 @@ int main(int argc, char *argv[])
     prc_api_write_rep_item ri;
     prc_api_write_markup_element elements[3];
     prc_api_write_markup markup;
-    prc_api_write_node root, plate;
-    prc_api_write_node *root_children[1];
+    prc_api_write_node root, plate, pmi;
+    prc_api_write_node *root_children[2];
     uint8_t *prc_buf = NULL;
     size_t prc_buf_size = 0;
     FILE *out;
@@ -145,19 +148,30 @@ int main(int argc, char *argv[])
     plate.part_name = "plate_body";
     plate.rep_items = &ri;
     plate.num_rep_items = 1;
-    plate.markups = &markup;
-    plate.num_markups = 1;
     plate.bbox_min[0] = 0; plate.bbox_min[1] = 0; plate.bbox_min[2] = 0;
-    plate.bbox_max[0] = 14.0; plate.bbox_max[1] = 9.0; plate.bbox_max[2] = 0;
+    plate.bbox_max[0] = 10.0; plate.bbox_max[1] = 6.0; plate.bbox_max[2] = 0;
 
-    /* A pure assembly root with the plate as its one child, matching
-       teapot_write's own observation that real-world PRC producers nest
-       even a single part one level under a bare assembly root. */
+    /* The markup lives on a node of its own, a sibling of the plate rather
+       than attached to it: a real Acrobat-authored file we compared this
+       demo's output against (Basic_PMI_SingleCube.pdf, a simple cube with
+       PMI) holds its markups this way -- a dedicated product occurrence
+       (there named "3D PMI"), a sibling under the common parent of the
+       parts it annotates, not attached to any one part's own node. */
+    memset(&pmi, 0, sizeof(pmi));
+    pmi.name = "3D PMI";
+    pmi.markups = &markup;
+    pmi.num_markups = 1;
+
+    /* A pure assembly root with the plate and the PMI node as its two
+       children, matching teapot_write's own observation that real-world
+       PRC producers nest even a single part one level under a bare
+       assembly root. */
     memset(&root, 0, sizeof(root));
     root.name = "markup_demo";
     root_children[0] = &plate;
+    root_children[1] = &pmi;
     root.children = root_children;
-    root.num_children = 1;
+    root.num_children = 2;
 
     code = prc_api_write_prc_buffer(ctx, "nanoPRC", &root, tess, 2, &prc_buf, &prc_buf_size);
     if (code != 0)

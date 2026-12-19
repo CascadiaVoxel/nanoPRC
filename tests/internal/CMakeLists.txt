@@ -112,6 +112,10 @@ add_executable(dump_tree_fields tests/internal/dump_tree_fields.c)
 target_link_libraries(dump_tree_fields prc_static)
 target_include_directories(dump_tree_fields PRIVATE tests)
 
+add_executable(dump_markup_raw tests/internal/dump_markup_raw.c)
+target_link_libraries(dump_markup_raw prc_static)
+target_include_directories(dump_markup_raw PRIVATE tests)
+
 add_executable(census_tess tests/internal/census_tess.c)
 target_link_libraries(census_tess prc_static)
 target_include_directories(census_tess PRIVATE tests)

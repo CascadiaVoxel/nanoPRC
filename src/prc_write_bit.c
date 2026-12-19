@@ -1557,10 +1557,14 @@ prc_bitwrite_huffman_block(prc_context *ctx, prc_bit_write_state *state,
     if (prc_huffwrite_flush(ctx, &sub) != 0)
         goto cleanup;
 
-    huffman_array_size = (bits_written + 31) / 32;
-    if (huffman_array_size == 0)
-        huffman_array_size = 1;
-    bits_last_integer = bits_written - (huffman_array_size - 1) * 32;
+    /* Last-word form: words = bits / 32 + 1 and bits used = bits % 32, the
+       form of the PR 140 listing (uHuffmanArraySize = uSize / 32 + 1;
+       uBitsUsedInLastWord = uSize % 32). When bits is a multiple of 32 this
+       writes one extra, empty word with 0 bits used, rather than a full
+       last word with 32 bits used. The reader accepts both forms (see
+       prc_huffman_decode_core: max_bits = (words - 1) * 32 + bits_used). */
+    huffman_array_size = bits_written / 32 + 1;
+    bits_last_integer = bits_written % 32;
 
     /* Pad the sub-buffer up to a whole number of 32-bit words; these
        padding bits are beyond bits_written (i.e. beyond max_bits on the

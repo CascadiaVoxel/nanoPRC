@@ -5139,6 +5139,27 @@ prc_tessellate_trimmed_face(prc_context *ctx, prc_data *data, uint32_t shell_ind
     int code;
     uint8_t *cell_processed = NULL;
 
+    /* A loop closed with its first point repeated bounds an area only with at least three distinct points,
+       and a point loop stands for the whole surface. A face whose every loop is neither is a sliver that has
+       collapsed to a line (or a surface that has collapsed to one: a cylinder of no radius): a loop of two
+       coedges that are the same segment, from A to B and from B back to A. It has nothing to draw. Left
+       alone, the triangulation of the fringe fails ("No usable outer loop"), and one such face failed the
+       whole part. Mark it as a face with nothing to draw, as the planar path does */
+    {
+        uint32_t loops_with_area = 0;
+
+        for (k = 0; k < num_loops; k++)
+        {
+            if (loop_samples[k].num_samples > 3 || loop_samples[k].is_point_loop)
+                loops_with_area++;
+        }
+        if (num_loops > 0 && loops_with_area == 0)
+        {
+            data->exact_geom_tess_part[geom_count].shells[shell_index].faces[face_index].type = PRC_EXACT_GEOM_UNKNOWN;
+            return 0;
+        }
+    }
+
     if (prc_adapt_sampling_to_trim(ctx, prc_exact_geom_params_for(ctx), surface_eval_func, surf_params, sampling_info,
             num_loops, loop_samples, has_wrapping_loop, &adapted_info))
         sampling_info = &adapted_info;

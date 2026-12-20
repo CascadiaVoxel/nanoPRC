@@ -3599,6 +3599,8 @@ prc_tessellate_compressed_face(prc_context *ctx, prc_data *data, uint32_t shell_
     prc_exact_geom_wire_data *wire_data;
 
     synthetic_face.is_synthetic = 1;
+    /* the brep's tolerance: the compressed tolerance is stored as a hundredth of it */
+    synthetic_face.loop_chain_tolerance = compressed_data->tolerance * 100.0;
 
     switch (topo_face->tag)
     {

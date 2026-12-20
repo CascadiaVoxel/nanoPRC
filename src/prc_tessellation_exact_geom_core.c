@@ -382,8 +382,12 @@ prc_sample_loop(prc_context *ctx, prc_nano_brep_ref_data *brep_ref_data,
         total_samples += coedge_samples[k].num_samples;
     }
 
-    /* Check that we don't have a degenerate loop */
-    if (!prc_loop_coedges_chain(coedge_samples, num_coedges, LOOP_DEGENERACY_TEST))
+    /* Check that we don't have a degenerate loop. The edges of a loop of a compressed brep meet to within the
+       brep's tolerance, which can be far above the fixed default: such a loop would otherwise be called degenerate,
+       and a face whose loops were all called so would be drawn over its whole surface */
+    if (!prc_loop_coedges_chain(coedge_samples, num_coedges,
+            (topo_face->is_synthetic && topo_face->loop_chain_tolerance > LOOP_DEGENERACY_TEST) ?
+                topo_face->loop_chain_tolerance : LOOP_DEGENERACY_TEST))
     {
         *loop_degenerate = 1;
     }
@@ -8799,6 +8803,17 @@ prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index,
                 prc_free(ctx, loop_samples);
                 loop_samples = NULL;
                 num_loops = 0;
+
+                /* A plane of a compressed brep has no extent of its own (the domain given it is a placeholder, a
+                   square 2490 across): with no loop to trim it, it would be drawn as that square, far larger
+                   than the part. Such a face whose loops are all degenerate bounds no area and has nothing to
+                   draw, as for an AnaPlane above */
+                if (surface.surface_type == PRC_TYPE_SURF_Plane && topo_face->is_synthetic)
+                {
+                    prc_free(ctx, loop_degenerate);
+                    data->exact_geom_tess_part[data->exact_geom_tess_part_count].shells[shell_index].faces[face_index].type = PRC_EXACT_GEOM_UNKNOWN;
+                    return 0;
+                }
             }
         }
         prc_free(ctx, loop_degenerate);
@@ -8850,8 +8865,36 @@ prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index,
 
         /* Now lets see if we can figure out which of these is an outer
             and which is an inner loop */
-        code = prc_assign_loop_inner_outer(ctx, topo_face, orientation,
-            topo_context_behavior, num_loops, loop_samples, surface.surface_type);
+        {
+            prc_exception *saved_top = ctx->exception;
+            uint32_t saved_repeat = (saved_top != NULL) ? saved_top->repeat_count : 0;
+
+            code = prc_assign_loop_inner_outer(ctx, topo_face, orientation,
+                topo_context_behavior, num_loops, loop_samples, surface.surface_type);
+
+            /* The loops of a cone or cylinder face that lie side by side, none of them inside another (the
+               outline of half of the surface and a hole that is in the other half), do not describe a region
+               that can be drawn. One such face failed the exact geometry of the whole part: it has nothing
+               to draw, as a face whose outline crosses itself has, and the part keeps its other faces */
+            if (code == PRC_ERROR_INTERNAL &&
+                (surface.surface_type == PRC_TYPE_SURF_Cone || surface.surface_type == PRC_TYPE_SURF_Cylinder))
+            {
+                while (ctx->exception != NULL && ctx->exception != saved_top)
+                    prc_error_pop(ctx);
+                if (saved_top != NULL)
+                    saved_top->repeat_count = saved_repeat;
+                for (j = 0; j < num_loops; j++)
+                {
+                    if (loop_samples[j].samples != NULL)
+                        prc_free(ctx, loop_samples[j].samples);
+                    if (loop_samples[j].uv_samples != NULL)
+                        prc_free(ctx, loop_samples[j].uv_samples);
+                }
+                prc_free(ctx, loop_samples);
+                data->exact_geom_tess_part[data->exact_geom_tess_part_count].shells[shell_index].faces[face_index].type = PRC_EXACT_GEOM_UNKNOWN;
+                return 0;
+            }
+        }
         if (code < 0)
         {
             for (j = 0; j < num_loops; j++)

@@ -8757,8 +8757,7 @@ prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index,
                 num_loops = new_num_loops;
             }
             else if (topo_face->hull_if_loops_degenerate &&
-                (surface.surface_type == PRC_TYPE_SURF_Plane && surface.surf_plane != NULL ||
-                 surface.surface_type == PRC_TYPE_SURF_NURBS && surface.surf_nurbs != NULL))
+                surface.surface_type == PRC_TYPE_SURF_Plane && surface.surf_plane != NULL)
             {
                 /* Every loop of a compressed AnaPlane face is degenerate: trim by
                    the convex hull of their points, or draw nothing if they bound

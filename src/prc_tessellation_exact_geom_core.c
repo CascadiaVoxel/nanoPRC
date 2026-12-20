@@ -23,6 +23,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Infinite_param (Parameter Range Types): the value that stands for infinity in an interval (and its negative for minus infinity) */
+#define PRC_INFINITE_PARAM 12345.0
+
 
 /* One node of the circular doubly-linked-list polygon used for ear clipping.
       uv is a plain surface parameter (u, v), not a screen coordinate */
@@ -6479,6 +6482,59 @@ prc_assign_outer_loop_by_nesting(prc_context *ctx, uint32_t num_loops, prc_loop_
     return 0;
 }
 
+/* An interval end that stands for infinity: 10000 (the interval a file gives an infinite cylinder) or
+   infinite_param */
+static int
+prc_is_infinite_bound(double bound)
+{
+    return fabs(fabs(bound) - 10000.0) < 1e-6 || fabs(fabs(bound) - PRC_INFINITE_PARAM) < 1e-6;
+}
+
+/* Whether a face reaches infinity, so that it cannot be drawn. An interval that is infinite is given as
+   infinite_param (12345, and -12345 for minus infinity). A face with no outline of its own is bounded by
+   edges that run out to it (a hexagon of lines, a square, an infinite cylinder or cone), and in a compressed
+   brep, where a line stores its ends as points, the points are that distance from the origin: two or more
+   points of its loops at that distance, in loops more than 10000 across. A plane, cylinder or cone with no
+   loop at all and a domain that ends at 10000 or 12345 (a file gives an infinite cylinder the interval of
+   10000, and a plane 12345) does too. Both are the size of the interval, many times the part. */
+static int
+prc_face_reaches_infinity(uint32_t surface_type, uint32_t num_loops, const prc_loop_samples *loop_samples,
+    const prc_surface_sampling_info *sampling_info)
+{
+    uint32_t q, w, at_infinity = 0;
+    double lo[3] = { 1e300, 1e300, 1e300 }, hi[3] = { -1e300, -1e300, -1e300 }, diag;
+
+    if (num_loops == 0 || loop_samples == NULL)
+    {
+        if (surface_type != PRC_TYPE_SURF_Plane && surface_type != PRC_TYPE_SURF_Cylinder &&
+            surface_type != PRC_TYPE_SURF_Cone)
+            return 0;
+        return prc_is_infinite_bound(sampling_info->start_u) || prc_is_infinite_bound(sampling_info->end_u) ||
+            prc_is_infinite_bound(sampling_info->start_v) || prc_is_infinite_bound(sampling_info->end_v);
+    }
+    for (q = 0; q < num_loops; q++)
+    {
+        for (w = 0; loop_samples[q].samples != NULL && w < loop_samples[q].num_samples; w++)
+        {
+            prc_vec3 pt = loop_samples[q].samples[w];
+
+            if (fabs(sqrt(pt.x * pt.x + pt.y * pt.y + pt.z * pt.z) - PRC_INFINITE_PARAM) < 1.0)
+                at_infinity++;
+            if (pt.x < lo[0]) lo[0] = pt.x;
+            if (pt.y < lo[1]) lo[1] = pt.y;
+            if (pt.z < lo[2]) lo[2] = pt.z;
+            if (pt.x > hi[0]) hi[0] = pt.x;
+            if (pt.y > hi[1]) hi[1] = pt.y;
+            if (pt.z > hi[2]) hi[2] = pt.z;
+        }
+    }
+    if (at_infinity < 2)
+        return 0;
+    diag = sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]) +
+        (hi[2] - lo[2]) * (hi[2] - lo[2]));
+    return diag > 10000.0;
+}
+
 /* Here if we have multiple loops we may need to assign them as inner or outer
    loops. This seems very messy in the specification so this may need some work
    here */
@@ -9041,6 +9097,25 @@ prc_tessellate_surface(prc_context *ctx, prc_data *data, uint32_t shell_index,
     {
         prc_error(ctx, PRC_ERROR_INTERNAL, "Invalid surface evaluation function in prc_tessellate_surface\n");
         return PRC_ERROR_INTERNAL;
+    }
+
+    /* A face that reaches infinity has nothing to draw */
+    if (prc_face_reaches_infinity(surface.surface_type, num_loops, loop_samples, &sampling_info))
+    {
+        for (j = 0; loop_samples != NULL && j < num_loops; j++)
+        {
+            if (loop_samples[j].samples != NULL)
+            {
+                prc_free(ctx, loop_samples[j].samples);
+            }
+            if (loop_samples[j].uv_samples != NULL)
+            {
+                prc_free(ctx, loop_samples[j].uv_samples);
+            }
+        }
+        prc_free(ctx, loop_samples);
+        data->exact_geom_tess_part[data->exact_geom_tess_part_count].shells[shell_index].faces[face_index].type = PRC_EXACT_GEOM_UNKNOWN;
+        return 0;
     }
 
     /* A planar face bounded by loops is tessellated straight from those loop

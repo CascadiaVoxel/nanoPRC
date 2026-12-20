@@ -4943,7 +4943,8 @@ prc_mark_cells_touched_by_loops(uint32_t num_loops, const prc_loop_samples *loop
 
 /* The grid of a trimmed face for a level that adapts it to the trim (grid_narrow_to_loops, grid_width_cells).
    Starts from *sampling_info and returns the sampling to use in *out, or leaves *out alone and returns 0 if
-   neither applies. Neither is done for a face whose loops go round the surface. */
+   neither applies. Neither is done for a face whose loops go round the surface, except that its grid is refined
+   in u where the loops have steps closer together than a cell (see below). */
 static int
 prc_adapt_sampling_to_trim(prc_context *ctx, const prc_exact_geom_params *qp, surface_func surface_eval_func,
     prc_surface_params *surf_params, const prc_surface_sampling_info *sampling_info,
@@ -4954,8 +4955,94 @@ prc_adapt_sampling_to_trim(prc_context *ctx, const prc_exact_geom_params *qp, su
     int changed = 0;
     uint32_t li, si;
 
+    /* A face whose loops go round the surface in u, with steps in v that are closer together in u than a
+       cell (the notches a tyre's lugs cut in the rim of its wheel: 4 degrees wide, on a grid of 11.6 degrees):
+       the grid is refined in u, only as far as the closest pair of steps needs, to the type's maximum */
+    if (has_wrapping_loop && num_loops > 0 && !cur.u_linear && cur.max_samples_u > cur.num_samples_u)
+    {
+        double span_u = cur.end_u - cur.start_u, span_v = cur.end_v - cur.start_v;
+        double *pos = NULL;
+        uint32_t npos = 0, cap = 0, a, b;
+
+        if (span_u > 0.0 && span_v > 0.0)
+        {
+            for (li = 0; li < num_loops; li++)
+            {
+                const prc_loop_samples *lp = &loop_samples[li];
+
+                if (lp->uv_samples == NULL || lp->num_samples < 4)
+                    continue;
+                for (si = 0; si < lp->num_samples; si++)
+                {
+                    prc_vec2 p0 = lp->uv_samples[si], p1 = lp->uv_samples[(si + 1) % lp->num_samples];
+
+                    if (fabs(p1.y - p0.y) > 0.3 * span_v && fabs(p1.x - p0.x) < 0.01 * span_u)
+                    {
+                        double x = fmod(0.5 * (p0.x + p1.x) - cur.start_u, span_u);
+
+                        if (x < 0.0)
+                            x += span_u;
+                        if (npos == cap)
+                        {
+                            double *np = (double *)prc_realloc(ctx, pos, (cap ? cap * 2 : 64) * sizeof(double));
+
+                            if (np == NULL)
+                                break;
+                            pos = np;
+                            cap = cap ? cap * 2 : 64;
+                        }
+                        pos[npos++] = x;
+                    }
+                }
+            }
+        }
+        /* the sort below is a plain insertion sort: a loop with thousands of steps is left as it is */
+        if (npos >= 2 && npos <= 4096)
+        {
+            double w = span_u;
+            double prev;
+
+            /* sorted, then the smallest gap between steps that are not the same step (a step of several
+               samples at one place is one step) */
+            for (a = 1; a < npos; a++)
+                for (b = a; b > 0 && pos[b - 1] > pos[b]; b--)
+                {
+                    double t = pos[b];
+                    pos[b] = pos[b - 1];
+                    pos[b - 1] = t;
+                }
+            prev = pos[0];
+            for (a = 1; a < npos; a++)
+            {
+                double gap = pos[a] - prev;
+
+                if (gap > 1e-4 * span_u)
+                {
+                    if (gap < w)
+                        w = gap;
+                    prev = pos[a];
+                }
+            }
+            if (w < span_u)
+            {
+                double need = 2.0 * span_u / w + 1.0;
+
+                if (w < span_u / (double)cur.num_samples_u && need > cur.num_samples_u)
+                {
+                    cur.num_samples_u = (need > cur.max_samples_u) ? cur.max_samples_u : (uint32_t)need;
+                    changed = 1;
+                }
+            }
+        }
+        prc_free(ctx, pos);
+    }
+
     if (has_wrapping_loop || num_loops == 0)
-        return 0;
+    {
+        if (changed)
+            *out = cur;
+        return changed;
+    }
 
     if (qp->grid_narrow_to_loops)
     {

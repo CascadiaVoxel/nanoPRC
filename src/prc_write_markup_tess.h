@@ -32,7 +32,9 @@ typedef prc_api_write_markup_element prc_write_markup_element;
    PRC_API_WRITE_TESS_KIND_MARKUP entry's elements into `tables`, via
    prc_write_color_add -- so they are all present before the globals section
    is serialized (prc_write_schema_and_globals_to_stream), which must happen
-   before the tessellation section is encoded. Non-MARKUP entries are
+   before the tessellation section is encoded. It also sets
+   tables->has_markup_text when any element is TEXT, so the globals section
+   holds the font that text selects. Non-MARKUP entries are
    ignored. Safe to call with num_entries == 0. */
 int prc_write_collect_markup_colors(prc_context *ctx, prc_write_global_tables *tables,
     const prc_api_write_tessellation *entries, uint32_t num_entries);

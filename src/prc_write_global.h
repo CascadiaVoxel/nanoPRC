@@ -81,7 +81,18 @@ typedef struct prc_write_global_tables_s
 
     prc_graph_texture_definition *texture_definitions;
     uint32_t             texture_definition_count, texture_definition_cap;
+
+    /* Set by prc_write_collect_markup_colors when a markup tessellation has a TEXT element. The globals
+       section then holds one font (PRC_WRITE_MARKUP_FONT_*) and the text is written to select it.
+       Acrobat refuses to open a file whose markup text has no font to select (a "3D Parsing Error"). */
+    uint8_t              has_markup_text;
 } prc_write_global_tables;
+
+/* The one font a markup text uses: FontKeysOfSameFont (name, character set, one key of size and attributes) */
+#define PRC_WRITE_MARKUP_FONT_NAME        "Arial"
+#define PRC_WRITE_MARKUP_FONT_CHARSET     1073741824u
+#define PRC_WRITE_MARKUP_FONT_SIZE        11u
+#define PRC_WRITE_MARKUP_FONT_ATTRIBUTES  3u
 
 int prc_write_global_tables_init(prc_context *ctx, prc_write_global_tables *tables);
 void prc_write_global_tables_free(prc_context *ctx, prc_write_global_tables *tables);

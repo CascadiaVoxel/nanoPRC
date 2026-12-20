@@ -462,21 +462,22 @@ prc_write_rep_item_entry(prc_context *ctx, prc_bit_write_state *s, const prc_wri
     return 0;
 }
 
-/* A node owns a part entity if it has real geometry (num_rep_items > 0),
-   markups to host (num_markups > 0), or was explicitly asked for an
-   otherwise-empty one (has_empty_part) -- see prc_api_write_node's own doc
-   comment for why the latter exists. */
+/* A node owns a part entity if it has real geometry (num_rep_items > 0) or
+   was explicitly asked for an otherwise-empty one (has_empty_part) -- see
+   prc_api_write_node's own doc comment for why the latter exists. Markups
+   do not: they attach to the node's PRODUCT OCCURRENCE (see
+   prc_write_product), not its part. */
 static uint8_t
 prc_write_node_has_part(const prc_write_tree_node *node)
 {
-    return (uint8_t)(node->num_rep_items > 0 || node->num_markups > 0 || node->has_empty_part);
+    return (uint8_t)(node->num_rep_items > 0 || node->has_empty_part);
 }
 
 /* Table 131 PRC_TYPE_MKP_Markup. No style of its own (0): a markup's colour
    comes from Color entities embedded in its own tessellation's code stream
    (prc_write_markup_tess_ex), not from GraphicsContent. unique_id is given
-   by the caller (see prc_write_markup_data) rather than 0, as every other
-   entity here gets: an AnnotationItem below has to name it by that id. */
+   by the caller (see prc_write_markup_data), not 0: an AnnotationItem below
+   has to name it by that id. */
 static int
 prc_write_markup_entry(prc_context *ctx, prc_bit_write_state *s, const prc_write_markup *m, uint32_t unique_id)
 {
@@ -491,17 +492,32 @@ prc_write_markup_entry(prc_context *ctx, prc_bit_write_state *s, const prc_write
     return 0;
 }
 
-/* Table 133 PRC_TYPE_MKP_AnnotationItem, naming one markup by its unique_id. Required for a markup
-   held by a PART DEFINITION (as opposed to a product occurrence) to be recognised at all: Adobe
-   Acrobat, and this project's own reader matching it (prc_api_helper_named_markup_count in
-   prc_api.c), count and show such a markup only where an AnnotationItem names it -- confirmed
-   against the Datalogics mkpgate files (10 December 2026), where the file with such an item shows
-   its markup and the file without one shows none, with no node for it in the model tree at all. */
+/* Table 133 PRC_TYPE_MKP_AnnotationItem, naming one markup by its unique_id. A real
+   Acrobat-authored file (Basic_PMI_SingleCube.pdf, 19 December 2026) writes one of these
+   per markup even on a PRODUCT OCCURRENCE's own markups (number_of_annotation_entities ==
+   number_of_markups there) -- not only for a part definition's, which is the one case pull
+   request 393 found Adobe Acrobat requires this for in order to so much as count/show the
+   markup at all. Since nanoPRC's own reader (prc_api_helper_named_markup_count) only
+   enforces that requirement for a part's markups, a product's markups showed up in this
+   project's own model tree either way -- but a file with none of these written was confirmed
+   the hard way to show its markup's tree node in Adobe Acrobat while drawing none of its
+   geometry, so they are written here too, on the chance Acrobat's renderer (as opposed to
+   its tree builder) needs the naming regardless of which entity holds the markup.
+
+   own_unique_id: the real file's four markups have unique_id 25, 27, 29, 31 -- consistently
+   odd, each two past the last -- which only follows if its AnnotationItem (unique_id 0 in an
+   earlier version of this function) is given a real id of its own in between (26, 28, 30),
+   not 0. Confirmed the hard way: writing 0 here, reusing it across every AnnotationItem in
+   the file, took a file that opened in Adobe Acrobat (with markup data but no AnnotationItem
+   at all) to one Acrobat refused to open outright once this entity -- still bit-for-bit
+   correct by this format's own rules, since nanoPRC's own strict reader parsed it unharmed --
+   was added back with that reused 0. */
 static int
-prc_write_markup_annotation_item(prc_context *ctx, prc_bit_write_state *s, uint32_t markup_unique_id)
+prc_write_markup_annotation_item(prc_context *ctx, prc_bit_write_state *s, uint32_t own_unique_id,
+    uint32_t markup_unique_id)
 {
     if (prc_bitwrite_uint32(ctx, s, PRC_TYPE_MKP_AnnotationItem) != 0) return -1;
-    if (prc_write_base_with_graphics_default(ctx, s, 0, NULL, 0) != 0) return -1;
+    if (prc_write_base_with_graphics_default(ctx, s, own_unique_id, NULL, 0) != 0) return -1;
     /* Table 80 PRC_TYPE_MISC_ReferenceOnPRCBase, naming the markup in this same file structure:
        flag = 1 means no different_unique_id follows (prc_parse_misc_reference_on_prcbase's own
        comment notes the specification has this bit's sense backwards). */
@@ -513,15 +529,22 @@ prc_write_markup_annotation_item(prc_context *ctx, prc_bit_write_state *s, uint3
     return 0;
 }
 
-/* Table 65 MarkupData, populated with a part's markups (as opposed to
-   prc_write_markup_data_empty, still used for PRC_TYPE_ASM_ProductOccurrence
-   below, which this write facility never attaches markups to).
+/* Table 65 MarkupData (empty, or populated with a node's markups -- see
+   prc_write_markup_data_empty's own call sites). Used for the
+   PRC_TYPE_ASM_ProductOccurrence markups field, NOT PartDefinition's: a
+   real Acrobat-authored file (Basic_PMI_SingleCube.pdf, 19 December 2026)
+   holds its PMI on a dedicated product occurrence ("3D PMI", a sibling of
+   the parts it annotates under their common parent), not on any part
+   definition.
 
    *next_unique_id is this file structure's next unassigned unique_id (the
    caller seeds it past every product occurrence's own, which occupy 1..
-   flat.count -- see prc_write_tree_to_stream); each markup here consumes
-   one, and the count advances the counter for whichever node is written
-   next. */
+   flat.count -- see prc_write_tree_to_stream). Each markup consumes two:
+   one for itself and one for its AnnotationItem, interleaved (markup,
+   item, markup, item, ...) to match the real file's own odd/even pattern,
+   though nothing has confirmed the interleaving itself, as opposed to
+   merely every id being real and distinct, matters. The counter advances
+   by 2 * node->num_markups for whichever node is written next. */
 static int
 prc_write_markup_data(prc_context *ctx, prc_bit_write_state *s, const prc_write_tree_node *node,
     uint32_t *next_unique_id)
@@ -533,18 +556,18 @@ prc_write_markup_data(prc_context *ctx, prc_bit_write_state *s, const prc_write_
     if (prc_bitwrite_uint32(ctx, s, 0) != 0) return -1; /* number_of_leaders */
     if (prc_bitwrite_uint32(ctx, s, node->num_markups) != 0) return -1;
     for (k = 0; k < node->num_markups; k++)
-        if (prc_write_markup_entry(ctx, s, &node->markups[k], base + k) != 0) return -1;
-    *next_unique_id = base + node->num_markups;
+        if (prc_write_markup_entry(ctx, s, &node->markups[k], base + 2 * k) != 0) return -1;
+    *next_unique_id = base + 2 * node->num_markups;
 
     if (prc_bitwrite_uint32(ctx, s, node->num_markups) != 0) return -1; /* number_of_annotation_entities */
     for (k = 0; k < node->num_markups; k++)
-        if (prc_write_markup_annotation_item(ctx, s, base + k) != 0) return -1;
+        if (prc_write_markup_annotation_item(ctx, s, base + 2 * k + 1, base + 2 * k) != 0) return -1;
     return 0;
 }
 
 static int
 prc_write_part(prc_context *ctx, prc_bit_write_state *s, const prc_write_tree_node *node,
-    uint32_t biased_style_index, const prc_write_style_map *style_map, uint32_t *next_markup_unique_id)
+    uint32_t biased_style_index, const prc_write_style_map *style_map)
 {
     uint32_t k;
 
@@ -562,7 +585,7 @@ prc_write_part(prc_context *ctx, prc_bit_write_state *s, const prc_write_tree_no
     for (k = 0; k < node->num_rep_items; k++)
         if (prc_write_rep_item_entry(ctx, s, &node->rep_items[k], biased_style_index, style_map) != 0) return -1;
 
-    if (prc_write_markup_data(ctx, s, node, next_markup_unique_id) != 0) return -1;
+    if (prc_write_markup_data_empty(ctx, s) != 0) return -1;
     if (prc_bitwrite_uint32(ctx, s, 0) != 0) return -1; /* number_views */
     if (prc_write_user_data_empty(ctx, s) != 0) return -1;
     return 0;
@@ -571,7 +594,7 @@ prc_write_part(prc_context *ctx, prc_bit_write_state *s, const prc_write_tree_no
 static int
 prc_write_product(prc_context *ctx, prc_bit_write_state *s, const prc_write_tree_node *node,
     uint32_t unique_id, uint32_t biased_part_index, const prc_write_tree_flat *flat,
-    uint32_t biased_style_index)
+    uint32_t biased_style_index, uint32_t *next_markup_unique_id)
 {
     uint32_t k;
     uint8_t write_transform = (uint8_t)(node->has_transform && !node->is_identity);
@@ -612,7 +635,7 @@ prc_write_product(prc_context *ctx, prc_bit_write_state *s, const prc_write_tree
     }
 
     if (prc_bitwrite_uint32(ctx, s, 0) != 0) return -1; /* entity_ref_count */
-    if (prc_write_markup_data_empty(ctx, s) != 0) return -1;
+    if (prc_write_markup_data(ctx, s, node, next_markup_unique_id) != 0) return -1;
     if (prc_bitwrite_uint32(ctx, s, 0) != 0) return -1; /* number_of_views */
     if (prc_bitwrite_bit(ctx, s, 0) != 0) return -1;    /* has_filter */
     if (prc_bitwrite_uint32(ctx, s, 0) != 0) return -1; /* number_of_display_filters */
@@ -655,8 +678,7 @@ prc_write_tree_to_stream(prc_context *ctx, prc_bit_write_state *s,
     if (prc_bitwrite_uint32(ctx, s, parts_count) != 0) goto fail;
     for (i = 0; i < flat.count; i++)
         if (prc_write_node_has_part(flat.order[i]))
-            if (prc_write_part(ctx, s, flat.order[i], default_biased_style_index, style_map,
-                    &next_markup_unique_id) != 0) goto fail;
+            if (prc_write_part(ctx, s, flat.order[i], default_biased_style_index, style_map) != 0) goto fail;
 
     if (prc_bitwrite_uint32(ctx, s, flat.count) != 0) goto fail;
     {
@@ -670,7 +692,7 @@ prc_write_tree_to_stream(prc_context *ctx, prc_bit_write_state *s,
                 biased_part_index = part_cursor;
             }
             if (prc_write_product(ctx, s, flat.order[i], i + 1, biased_part_index, &flat,
-                    default_biased_style_index) != 0)
+                    default_biased_style_index, &next_markup_unique_id) != 0)
                 goto fail;
         }
     }

@@ -11,10 +11,11 @@ products and parts, triangle meshes (usually compressed), wires, colours, materi
 **nanoPRC** is a C99 library that reads and writes PRC. It finds the PRC stream in a PDF, encrypted or not, or reads a bare
 `.prc` file, decodes it, and gives the caller the model tree with its triangle meshes, lines, markup, materials,
 textures and the visibility of each node through a C API, so that other software can display, convert or analyse the
-model without a PDF viewer. Tessellating the exact geometry is in development and off by default. In the other
-direction, it writes PRC from a product tree and meshes that the caller supplies, and embeds it in a minimal 3D PDF, so
-that a program can publish its own 3D content as a 3D PDF. nanoPRC does not draw anything itself: the viewer in
-`demos/viewer`, the converters to and from OBJ, PLY, glTF and STL, and a Python binding show how the API is used.
+model without a PDF viewer. Tessellating the exact geometry is currently enabled by default but remains an active
+area of effort. In the other direction, it writes PRC from a product tree and meshes that the caller supplies,
+and embeds it in a minimal 3D PDF, so that a program can publish its own 3D content as a 3D PDF. nanoPRC does not
+draw anything itself: the viewer in `demos/viewer`, the converters to and from OBJ, PLY, glTF and STL, and a Python
+binding show how the API is used.
 
 ## CI Badges
 
@@ -103,9 +104,10 @@ nanoPRC can also write PRC content, using only the public API in `include/prc_ap
 facility" section of that header for the current, authoritative list of what is and isn't implemented).
 `prc_api_write_prc_file`/`prc_api_write_prc_buffer` encode a product/part tree and tessellation data to
 a PRC stream; `prc_api_pdf_embed_prc` embeds that stream in a minimal 3D-annotated PDF. Tessellation
-can be written as uncompressed triangles, wire geometry, or the fully compressed format. Geometry is
+can be written as uncompressed triangles, wire geometry, or the fully compressed format. The writing of
+PMI (Product Manufacturing Information) is also possible using the nanoPRC API. Geometry is
 always tessellated before writing -- PRC also supports writing exact NURBS/B-Rep surfaces directly, but
-nanoPRC does not do that yet. Each representation item can carry its own material (diffuse, ambient, specular and
+nanoPRC does not do that yet.  Each representation item can carry its own material (diffuse, ambient, specular and
 emissive colours, opacity and shininess) and textures, including opacity-mask and reflection layers
 (`prc_api_write_rep_item`), and a tessellation can carry per-vertex colours (`prc_api_write_tessellation`).
 An item given no material is written with one shared default material.

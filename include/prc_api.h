@@ -1961,14 +1961,17 @@ typedef enum
 
 /**
  * @brief One markup attached to a prc_api_write_node via its `markups`
- * array (Table 131, PRC_TYPE_MKP_Markup).
+ * array (Table 131, PRC_TYPE_MKP_Markup), written into that node's
+ * PRODUCT OCCURRENCE (Table 59), not any part definition it may also own.
  *
  * Unlike a representation item, a markup is not geometry the node "owns"
  * for solid-modeling purposes -- it is an annotation that references a
  * tessellation (which must be a PRC_API_WRITE_TESS_KIND_MARKUP entry) by
- * index, the same way prc_api_write_rep_item does. A node with markups but
- * no rep_items still gets a part definition to hold them (as if
- * has_empty_part were set).
+ * index, the same way prc_api_write_rep_item does. Real-world PRC
+ * producers commonly give the PMI content of a model its own node (e.g.
+ * named "3D PMI"), a sibling of the parts it annotates rather than
+ * attached to any one of them -- a node with markups needs no rep_items,
+ * no has_empty_part, and no part at all.
  */
 typedef struct prc_api_write_markup_s
 {
@@ -2237,17 +2240,20 @@ typedef struct prc_api_write_node_s
     /** 1 to attach a part definition to this node even though
         num_rep_items == 0 (an empty part -- zero representation items,
         but still a real part entity a reader's model tree can show).
-        Ignored if num_rep_items > 0 or num_markups > 0, since either
-        already implies a part.
+        Ignored if num_rep_items > 0, since that already implies a part.
         Real-world PRC producers commonly attach an empty part at every
         intermediate assembly level down to the leaf, not just the leaf
         itself; set this to match that shape. */
     uint8_t has_empty_part;
 
     /** Markups (annotations: callouts, dimensions, and similar) attached to
-        this node's part definition. Unlike rep_items, a non-empty markups
-        array by itself attaches a part definition to this node even with
-        num_rep_items == 0 and has_empty_part == 0 -- see
+        this node's PRODUCT OCCURRENCE, not its part -- a real
+        Acrobat-authored file holds its PMI content this way (a dedicated
+        product occurrence, often a sibling of the parts it annotates under
+        their common parent, not anything attached to a part definition).
+        Unlike rep_items, markups never need has_empty_part or a part of
+        any kind: this field is independent of num_rep_items/has_empty_part
+        and of whichever part (if any) this same node also owns. See
         prc_api_write_markup's own doc comment. */
     const prc_api_write_markup *markups;
     uint32_t num_markups;

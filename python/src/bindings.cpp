@@ -23,6 +23,34 @@ static std::string safe_string(const char* cstr) {
     return cstr ? std::string(cstr) : std::string();
 }
 
+static py::dict pdf_node_path_to_python(const prc_pdf_node_path &path) {
+    py::dict d;
+    d["valid"] = path.valid != 0;
+    if (!path.valid) {
+        return d;
+    }
+    py::list fs_uid;
+    for (int i = 0; i < 4; ++i) {
+        fs_uid.append(path.fs_uid[i]);
+    }
+    py::list entity_ids;
+    for (uint8_t i = 0; i < path.depth && i < PRC_PDF_MAX_NODE_PATH; ++i) {
+        entity_ids.append(path.entity_ids[i]);
+    }
+    d["fs_uid"] = std::move(fs_uid);
+    d["entity_ids"] = std::move(entity_ids);
+    d["depth"] = path.depth;
+    return d;
+}
+
+static prc_api_quality quality_from_string_py(const std::string &name) {
+    prc_api_quality q = PRC_API_QUALITY_FAST;
+    if (prc_api_quality_from_string(name.c_str(), &q) != 0) {
+        throw std::invalid_argument("Invalid quality string (expected 'fast', 'medium', or 'exact')");
+    }
+    return q;
+}
+
 /* A name as a Python str. PRC names are not always UTF-8 (prc-db holds names
    in Latin-1), and converting those strictly raises UnicodeDecodeError, so
    bytes that are not UTF-8 become U+FFFD. */
@@ -84,6 +112,60 @@ static py::list attributes_to_python(const prc_api_attributes* attrs)
     }
 
     return bases;
+}
+
+static py::dict texture_to_python(const prc_api_texture &tex, const py::object &owner)
+{
+    py::dict d;
+    d["width"] = tex.width;
+    d["height"] = tex.height;
+    d["num_channels"] = tex.num_channels;
+    d["kind"] = py::int_(static_cast<int>(tex.kind));
+    d["mapping_attributes"] = tex.mapping_attributes;
+    d["intensity"] = tex.intensity;
+    d["components"] = tex.components;
+    d["wrap_u"] = tex.wrap_u;
+    d["wrap_v"] = tex.wrap_v;
+    d["num_layers"] = tex.num_layers;
+    d["has_transform"] = tex.has_transform != 0;
+
+    if (tex.has_transform) {
+        py::list xform;
+        for (int i = 0; i < 9; ++i) xform.append(tex.transform[i]);
+        d["transform"] = std::move(xform);
+    }
+    else {
+        d["transform"] = py::none();
+    }
+
+    if (tex.data && tex.width > 0 && tex.height > 0 && tex.num_channels > 0) {
+        std::vector<py::ssize_t> shape = {
+            static_cast<py::ssize_t>(tex.height),
+            static_cast<py::ssize_t>(tex.width),
+            static_cast<py::ssize_t>(tex.num_channels)
+        };
+        std::vector<py::ssize_t> strides = {
+            static_cast<py::ssize_t>(tex.width * tex.num_channels),
+            static_cast<py::ssize_t>(tex.num_channels),
+            static_cast<py::ssize_t>(1)
+        };
+        py::buffer_info info(tex.data, sizeof(unsigned char),
+            py::format_descriptor<unsigned char>::format(), 3, shape, strides);
+        d["data"] = py::array(info, owner);
+    }
+    else {
+        d["data"] = py::none();
+    }
+    return d;
+}
+
+static prc_write_tolerance parse_write_tolerance(const std::string &mode_str, double value)
+{
+    std::string m = mode_str;
+    for (char &c : m) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (m == "relative") return prc_write_tol_relative(value);
+    if (m == "absolute") return prc_write_tol_absolute(value);
+    throw std::invalid_argument("tol_mode must be 'relative' or 'absolute'");
 }
 
 static py::array make_float_array_from_vertex_field(
@@ -158,14 +240,32 @@ struct OwnedWriteTessellation
     std::vector<uint32_t> tri_indices;
     std::vector<uint32_t> norm_indices;
     std::vector<uint32_t> face_tri_counts;
+    std::vector<double> tex_coords;
+    std::vector<uint32_t> tex_indices;
+    std::vector<uint8_t> vertex_colors;
+    std::vector<prc_api_write_face_groups> face_groups;
+    std::vector<std::vector<prc_api_write_tri_group>> group_structs;
+    std::vector<std::vector<uint32_t>> group_indices;
+    std::vector<prc_api_write_wire_element> wire_elements;
+    std::vector<std::vector<float>> wire_pos_storage;
+    std::vector<std::vector<float>> wire_col_storage;
+    std::vector<prc_api_write_markup_element> markup_elements;
+    std::vector<std::vector<double>> markup_pos_storage;
+    std::vector<std::string> markup_text_storage;
+    std::string markup_label_storage;
 };
 
 struct OwnedWriteNode
 {
     prc_api_write_node node = {};
     std::vector<prc_api_write_rep_item> rep_items;
+    std::vector<std::string> rep_tex_storage;
+    std::vector<std::vector<prc_api_write_texture_layer>> rep_tex_layers;
+    std::vector<std::vector<std::string>> rep_tex_layer_storage;
+    std::vector<prc_api_write_markup> markups;
+    std::vector<std::string> markup_names;
     std::vector<std::unique_ptr<OwnedWriteNode>> children_storage;
-    std::vector<prc_api_write_node*> child_ptrs;
+    std::vector<prc_api_write_node *> child_ptrs;
     std::string name_storage;
     std::string part_name_storage;
 };
@@ -200,21 +300,14 @@ static prc_api_write_tess_kind_t parse_tess_kind(const py::handle &h)
 {
     if (py::isinstance<py::str>(h)) {
         std::string s = to_lower_ascii(py::cast<std::string>(h));
-        if (s == "triangles")
-            return PRC_API_WRITE_TESS_KIND_TRIANGLES;
-        if (s == "wire")
-            return PRC_API_WRITE_TESS_KIND_WIRE;
-        if (s == "compressed")
-            return PRC_API_WRITE_TESS_KIND_COMPRESSED;
+        if (s == "triangles") return PRC_API_WRITE_TESS_KIND_TRIANGLES;
+        if (s == "wire") return PRC_API_WRITE_TESS_KIND_WIRE;
+        if (s == "compressed") return PRC_API_WRITE_TESS_KIND_COMPRESSED;
+        if (s == "markup") return PRC_API_WRITE_TESS_KIND_MARKUP;
     }
-
     int v = py::cast<int>(h);
-    if (v == static_cast<int>(PRC_API_WRITE_TESS_KIND_TRIANGLES))
-        return PRC_API_WRITE_TESS_KIND_TRIANGLES;
-    if (v == static_cast<int>(PRC_API_WRITE_TESS_KIND_WIRE))
-        return PRC_API_WRITE_TESS_KIND_WIRE;
-    if (v == static_cast<int>(PRC_API_WRITE_TESS_KIND_COMPRESSED))
-        return PRC_API_WRITE_TESS_KIND_COMPRESSED;
+    if (v >= PRC_API_WRITE_TESS_KIND_TRIANGLES && v <= PRC_API_WRITE_TESS_KIND_MARKUP)
+        return static_cast<prc_api_write_tess_kind_t>(v);
     throw std::runtime_error("invalid tessellation kind");
 }
 
@@ -266,6 +359,43 @@ static std::vector<uint32_t> read_u32_1d_array(const py::handle &h, const char *
     return std::vector<uint32_t>(src, src + count);
 }
 
+static std::vector<double> read_vec2d_array(const py::handle &h, const char *field_name)
+{
+    py::object obj = py::reinterpret_borrow<py::object>(h);
+    py::array_t<double, py::array::c_style | py::array::forcecast> arr(obj);
+    py::buffer_info info = arr.request();
+    if (info.ndim != 2 || info.shape[1] != 2)
+        throw std::runtime_error(std::string(field_name) + " must be shape (N,2)");
+    const size_t count = static_cast<size_t>(info.shape[0]) * 2;
+    const auto *src = static_cast<const double *>(info.ptr);
+    return std::vector<double>(src, src + count);
+}
+
+static std::vector<float> read_f32_array(const py::handle &h, const char *field_name, py::ssize_t expected_cols)
+{
+    py::object obj = py::reinterpret_borrow<py::object>(h);
+    py::array_t<float, py::array::c_style | py::array::forcecast> arr(obj);
+    py::buffer_info info = arr.request();
+    if (info.ndim != 2 || info.shape[1] != expected_cols)
+        throw std::runtime_error(std::string(field_name) + " must have shape (N," + std::to_string(expected_cols) + ")");
+    const size_t count = static_cast<size_t>(info.shape[0]) * static_cast<size_t>(expected_cols);
+    const auto *src = static_cast<const float *>(info.ptr);
+    return std::vector<float>(src, src + count);
+}
+
+static std::vector<uint8_t> read_u8_color_array(const py::handle &h, const char *field_name, int &has_alpha)
+{
+    py::object obj = py::reinterpret_borrow<py::object>(h);
+    py::array_t<uint8_t, py::array::c_style | py::array::forcecast> arr(obj);
+    py::buffer_info info = arr.request();
+    if (info.ndim != 2 || (info.shape[1] != 3 && info.shape[1] != 4))
+        throw std::runtime_error(std::string(field_name) + " must have shape (N,3) or (N,4)");
+    has_alpha = (info.shape[1] == 4) ? 1 : 0;
+    const size_t count = static_cast<size_t>(info.shape[0]) * static_cast<size_t>(info.shape[1]);
+    const auto *src = static_cast<const uint8_t *>(info.ptr);
+    return std::vector<uint8_t>(src, src + count);
+}
+
 static void set_vec3(double dst[3], const py::dict &d, const char *key, const double defaults[3])
 {
     if (!d.contains(py::str(key))) {
@@ -288,9 +418,82 @@ static OwnedWriteTessellation parse_write_tessellation(const py::dict &d)
     out.tess.kind = parse_tess_kind(d[py::str("kind")]);
 
     if (out.tess.kind == PRC_API_WRITE_TESS_KIND_WIRE) {
-        throw std::runtime_error("WIRE write tessellations are not yet exposed by this Python binding");
+        py::sequence elems = py::cast<py::sequence>(d[py::str("wire_elements")]);
+        size_t n = static_cast<size_t>(py::len(elems));
+        out.wire_elements.resize(n);
+        out.wire_pos_storage.resize(n);
+        out.wire_col_storage.resize(n);
+        for (size_t i = 0; i < n; ++i) {
+            py::dict ed = py::cast<py::dict>(elems[i]);
+            out.wire_pos_storage[i] = read_f32_array(ed[py::str("positions")], "positions", 3);
+            out.wire_elements[i].positions = out.wire_pos_storage[i].data();
+            out.wire_elements[i].num_vertices = static_cast<uint32_t>(out.wire_pos_storage[i].size() / 3);
+            if (ed.contains(py::str("is_closed")))
+                out.wire_elements[i].is_closed = py::cast<bool>(ed[py::str("is_closed")]) ? 1 : 0;
+            if (ed.contains(py::str("is_continuous")))
+                out.wire_elements[i].is_continuous = py::cast<bool>(ed[py::str("is_continuous")]) ? 1 : 0;
+            if (ed.contains(py::str("colors")) && !ed[py::str("colors")].is_none()) {
+                out.wire_col_storage[i] = read_f32_array(ed[py::str("colors")], "colors", 4);
+                out.wire_elements[i].colors = out.wire_col_storage[i].data();
+            }
+        }
+        out.tess.wire_elements = out.wire_elements.empty() ? nullptr : out.wire_elements.data();
+        out.tess.num_wire_elements = static_cast<uint32_t>(out.wire_elements.size());
+        return out;
     }
 
+    if (out.tess.kind == PRC_API_WRITE_TESS_KIND_MARKUP) {
+        if (d.contains(py::str("markup_label")) && !d[py::str("markup_label")].is_none()) {
+            out.markup_label_storage = py::cast<std::string>(d[py::str("markup_label")]);
+            out.tess.markup_label = out.markup_label_storage.c_str();
+        }
+        if (d.contains(py::str("markup_behavior")))
+            out.tess.markup_behavior = static_cast<uint8_t>(py::cast<uint32_t>(d[py::str("markup_behavior")]));
+
+        py::sequence elems = py::cast<py::sequence>(d[py::str("markup_elements")]);
+        size_t n = static_cast<size_t>(py::len(elems));
+        out.markup_elements.resize(n);
+        out.markup_pos_storage.resize(n);
+        out.markup_text_storage.resize(n);
+        const double zero3[3] = { 0.0, 0.0, 0.0 };
+
+        for (size_t i = 0; i < n; ++i) {
+            py::dict ed = py::cast<py::dict>(elems[i]);
+            auto &me = out.markup_elements[i];
+            me.kind = static_cast<prc_api_write_markup_element_kind_t>(py::cast<int>(ed[py::str("kind")]));
+            if (ed.contains(py::str("positions")) && !ed[py::str("positions")].is_none()) {
+                out.markup_pos_storage[i] = read_vec3d_array(ed[py::str("positions")], "positions");
+                me.positions = out.markup_pos_storage[i].data();
+                me.num_vertices = static_cast<uint32_t>(out.markup_pos_storage[i].size() / 3);
+            }
+            if (ed.contains(py::str("is_closed")))
+                me.is_closed = py::cast<bool>(ed[py::str("is_closed")]) ? 1 : 0;
+            if (ed.contains(py::str("text")) && !ed[py::str("text")].is_none()) {
+                out.markup_text_storage[i] = py::cast<std::string>(ed[py::str("text")]);
+                me.text = out.markup_text_storage[i].c_str();
+            }
+            if (ed.contains(py::str("text_width"))) me.text_width = py::cast<double>(ed[py::str("text_width")]);
+            if (ed.contains(py::str("text_height"))) me.text_height = py::cast<double>(ed[py::str("text_height")]);
+            if (ed.contains(py::str("color")) && !ed[py::str("color")].is_none()) {
+                py::sequence c = py::cast<py::sequence>(ed[py::str("color")]);
+                if (py::len(c) != 3) throw std::runtime_error("markup color must have 3 elements");
+                me.has_color = 1;
+                for (int k = 0; k < 3; ++k) me.color[k] = py::cast<float>(c[k]);
+            }
+            if (ed.contains(py::str("line_width")) && !ed[py::str("line_width")].is_none()) {
+                me.has_line_width = 1;
+                me.line_width = py::cast<double>(ed[py::str("line_width")]);
+            }
+            if (ed.contains(py::str("block")))
+                me.block = static_cast<prc_api_write_markup_block_t>(py::cast<int>(ed[py::str("block")]));
+            set_vec3(me.block_origin, ed, "block_origin", zero3);
+        }
+        out.tess.markup_elements = out.markup_elements.empty() ? nullptr : out.markup_elements.data();
+        out.tess.num_markup_elements = static_cast<uint32_t>(out.markup_elements.size());
+        return out;
+    }
+
+    // Surface tessellations: TRIANGLES or COMPRESSED
     out.positions = read_vec3d_array(d[py::str("positions")], "positions");
     out.tess.positions = out.positions.data();
     out.tess.num_positions = static_cast<uint32_t>(out.positions.size() / 3);
@@ -301,43 +504,219 @@ static OwnedWriteTessellation parse_write_tessellation(const py::dict &d)
         out.tess.num_normals = static_cast<uint32_t>(out.normals.size() / 3);
     }
 
-    out.tri_indices = read_u32_index_array(d[py::str("tri_indices")], "tri_indices");
-    if ((out.tri_indices.size() % 3) != 0)
-        throw std::runtime_error("tri_indices length must be divisible by 3");
-    out.tess.tri_indices = out.tri_indices.data();
-    out.tess.num_triangles = static_cast<uint32_t>(out.tri_indices.size() / 3);
+    if (d.contains(py::str("tri_indices")) && !d[py::str("tri_indices")].is_none()) {
+        out.tri_indices = read_u32_index_array(d[py::str("tri_indices")], "tri_indices");
+        if ((out.tri_indices.size() % 3) != 0)
+            throw std::runtime_error("tri_indices length must be divisible by 3");
+        out.tess.tri_indices = out.tri_indices.data();
+        out.tess.num_triangles = static_cast<uint32_t>(out.tri_indices.size() / 3);
+    }
 
     if (d.contains(py::str("norm_indices")) && !d[py::str("norm_indices")].is_none()) {
         out.norm_indices = read_u32_index_array(d[py::str("norm_indices")], "norm_indices");
         if (out.norm_indices.size() != out.tri_indices.size())
             throw std::runtime_error("norm_indices must match tri_indices element count");
         out.tess.norm_indices = out.norm_indices.data();
-    } else if (!out.normals.empty()) {
+    }
+    else if (!out.normals.empty() && !out.tri_indices.empty()) {
         out.norm_indices = out.tri_indices;
         out.tess.norm_indices = out.norm_indices.data();
     }
 
     if (d.contains(py::str("face_tri_counts")) && !d[py::str("face_tri_counts")].is_none()) {
         out.face_tri_counts = read_u32_1d_array(d[py::str("face_tri_counts")], "face_tri_counts");
-    } else {
+    }
+    else {
         out.face_tri_counts.push_back(out.tess.num_triangles);
     }
 
     uint64_t face_sum = 0;
-    for (uint32_t v : out.face_tri_counts)
-        face_sum += v;
+    for (uint32_t v : out.face_tri_counts) face_sum += v;
     if (face_sum != out.tess.num_triangles)
         throw std::runtime_error("sum(face_tri_counts) must equal num_triangles");
 
     out.tess.face_tri_counts = out.face_tri_counts.data();
     out.tess.num_faces = static_cast<uint32_t>(out.face_tri_counts.size());
 
+    if (d.contains(py::str("tex_coords")) && !d[py::str("tex_coords")].is_none()) {
+        out.tex_coords = read_vec2d_array(d[py::str("tex_coords")], "tex_coords");
+        out.tess.tex_coords = out.tex_coords.data();
+        out.tess.num_tex_coords = static_cast<uint32_t>(out.tex_coords.size() / 2);
+        out.tex_indices = read_u32_index_array(d[py::str("tex_indices")], "tex_indices");
+        out.tess.tex_indices = out.tex_indices.data();
+    }
+
+    if (d.contains(py::str("vertex_colors")) && !d[py::str("vertex_colors")].is_none()) {
+        int has_alpha = 0;
+        out.vertex_colors = read_u8_color_array(d[py::str("vertex_colors")], "vertex_colors", has_alpha);
+        out.tess.vertex_colors = out.vertex_colors.data();
+        out.tess.vertex_colors_have_alpha = has_alpha;
+        out.tess.num_vertex_colors = static_cast<uint32_t>(out.vertex_colors.size() / (has_alpha ? 4 : 3));
+    }
+
+    if (d.contains(py::str("face_groups")) && !d[py::str("face_groups")].is_none()) {
+        py::sequence fg_seq = py::cast<py::sequence>(d[py::str("face_groups")]);
+        if (py::len(fg_seq) != out.tess.num_faces)
+            throw std::runtime_error("face_groups length must equal num_faces");
+        out.face_groups.resize(out.tess.num_faces);
+        out.group_structs.resize(out.tess.num_faces);
+
+        auto parse_tri_groups = [&](const py::sequence &gseq) -> std::pair<prc_api_write_tri_group *, uint32_t> {
+            size_t cnt = static_cast<size_t>(py::len(gseq));
+            if (cnt == 0) return { nullptr, 0 };
+            size_t start_idx = out.group_structs.back().size();
+            for (size_t j = 0; j < cnt; ++j) {
+                py::dict gd = py::cast<py::dict>(gseq[j]);
+                prc_api_write_tri_group tg = {};
+                out.group_indices.push_back(read_u32_1d_array(gd[py::str("vertex_indices")], "vertex_indices"));
+                tg.vertex_indices = out.group_indices.back().data();
+                tg.num_vertices = static_cast<uint32_t>(out.group_indices.back().size());
+                if (gd.contains(py::str("normal_indices")) && !gd[py::str("normal_indices")].is_none()) {
+                    out.group_indices.push_back(read_u32_1d_array(gd[py::str("normal_indices")], "normal_indices"));
+                    tg.normal_indices = out.group_indices.back().data();
+                }
+                if (gd.contains(py::str("tex_indices")) && !gd[py::str("tex_indices")].is_none()) {
+                    out.group_indices.push_back(read_u32_1d_array(gd[py::str("tex_indices")], "tex_indices"));
+                    tg.tex_indices = out.group_indices.back().data();
+                }
+                out.group_structs.back().push_back(tg);
+            }
+            return { &out.group_structs.back()[start_idx], static_cast<uint32_t>(cnt) };
+        };
+
+        for (size_t fi = 0; fi < out.tess.num_faces; ++fi) {
+            py::dict fgd = py::cast<py::dict>(fg_seq[fi]);
+            size_t total_groups = 0;
+            if (fgd.contains(py::str("fans")) && !fgd[py::str("fans")].is_none())
+                total_groups += py::len(py::cast<py::sequence>(fgd[py::str("fans")]));
+            if (fgd.contains(py::str("strips")) && !fgd[py::str("strips")].is_none())
+                total_groups += py::len(py::cast<py::sequence>(fgd[py::str("strips")]));
+            out.group_structs[fi].reserve(total_groups);
+            // Temporarily swap to back so parse_tri_groups appends to group_structs[fi]
+            std::swap(out.group_structs[fi], out.group_structs.back());
+            if (fgd.contains(py::str("fans")) && !fgd[py::str("fans")].is_none()) {
+                auto p = parse_tri_groups(py::cast<py::sequence>(fgd[py::str("fans")]));
+                out.face_groups[fi].fans = p.first;
+                out.face_groups[fi].num_fans = p.second;
+            }
+            if (fgd.contains(py::str("strips")) && !fgd[py::str("strips")].is_none()) {
+                auto p = parse_tri_groups(py::cast<py::sequence>(fgd[py::str("strips")]));
+                out.face_groups[fi].strips = p.first;
+                out.face_groups[fi].num_strips = p.second;
+            }
+            std::swap(out.group_structs[fi], out.group_structs.back());
+        }
+        out.tess.face_groups = out.face_groups.data();
+    }
+
+    if (d.contains(py::str("tol_value"))) {
+        std::string mode = d.contains(py::str("tol_mode")) ? py::cast<std::string>(d[py::str("tol_mode")]) : "relative";
+        out.tess.tolerance = parse_write_tolerance(mode, py::cast<double>(d[py::str("tol_value")]));
+    }
+
     if (d.contains(py::str("crease_angle_degrees")))
         out.tess.crease_angle_degrees = py::cast<double>(d[py::str("crease_angle_degrees")]);
     if (d.contains(py::str("must_calculate_normals")))
         out.tess.must_calculate_normals = py::cast<bool>(d[py::str("must_calculate_normals")]) ? 1 : 0;
-
     return out;
+}
+
+static void parse_write_rep_item_appearance(
+    const py::dict &rep,
+    prc_api_write_rep_item &item,
+    std::vector<std::string> &tex_storage,
+    std::vector<std::vector<prc_api_write_texture_layer>> &layers_storage,
+    std::vector<std::vector<std::string>> &layer_bytes_storage)
+{
+    const double white[3] = { 1.0, 1.0, 1.0 };
+    const double dark_grey[3] = { 0.2, 0.2, 0.2 };
+    const double black[3] = { 0.0, 0.0, 0.0 };
+
+    if (rep.contains(py::str("has_material")) && py::cast<bool>(rep[py::str("has_material")])) {
+        item.has_material = 1;
+        set_vec3(item.material_color, rep, "material_color", white);
+        item.material_alpha = rep.contains(py::str("material_alpha"))
+            ? py::cast<double>(rep[py::str("material_alpha")]) : 1.0;
+        item.material_shininess = rep.contains(py::str("material_shininess"))
+            ? py::cast<double>(rep[py::str("material_shininess")]) : 0.0;
+
+        if (rep.contains(py::str("has_material_slots")) && py::cast<bool>(rep[py::str("has_material_slots")])) {
+            item.has_material_slots = 1;
+            set_vec3(item.material_ambient, rep, "material_ambient", white);
+            set_vec3(item.material_specular, rep, "material_specular", dark_grey);
+            set_vec3(item.material_emissive, rep, "material_emissive", black);
+        }
+    }
+
+    if (rep.contains(py::str("has_texture")) && py::cast<bool>(rep[py::str("has_texture")])) {
+        item.has_texture = 1;
+        py::bytes img_bytes = py::cast<py::bytes>(rep[py::str("texture_image")]);
+        tex_storage.push_back(py::cast<std::string>(img_bytes));
+        item.texture_image = reinterpret_cast<const uint8_t *>(tex_storage.back().data());
+        item.texture_image_size = tex_storage.back().size();
+
+        if (rep.contains(py::str("texture_format")))
+            item.texture_format = py::cast<uint32_t>(rep[py::str("texture_format")]);
+        if (rep.contains(py::str("texture_width")))
+            item.texture_width = py::cast<uint32_t>(rep[py::str("texture_width")]);
+        if (rep.contains(py::str("texture_height")))
+            item.texture_height = py::cast<uint32_t>(rep[py::str("texture_height")]);
+        if (rep.contains(py::str("texture_function")))
+            item.texture_function = py::cast<uint32_t>(rep[py::str("texture_function")]);
+        if (rep.contains(py::str("texture_wrap_u")))
+            item.texture_wrap_u = py::cast<uint32_t>(rep[py::str("texture_wrap_u")]);
+        if (rep.contains(py::str("texture_wrap_v")))
+            item.texture_wrap_v = py::cast<uint32_t>(rep[py::str("texture_wrap_v")]);
+        if (rep.contains(py::str("texture_kind")))
+            item.texture_kind = py::cast<uint32_t>(rep[py::str("texture_kind")]);
+        if (rep.contains(py::str("texture_intensity")))
+            item.texture_intensity = py::cast<double>(rep[py::str("texture_intensity")]);
+
+        if (rep.contains(py::str("texture_scale")) && !rep[py::str("texture_scale")].is_none()) {
+            py::sequence s = py::cast<py::sequence>(rep[py::str("texture_scale")]);
+            if (py::len(s) != 2) throw std::runtime_error("texture_scale must have 2 elements");
+            item.texture_scale[0] = py::cast<double>(s[0]);
+            item.texture_scale[1] = py::cast<double>(s[1]);
+        }
+        if (rep.contains(py::str("texture_offset")) && !rep[py::str("texture_offset")].is_none()) {
+            py::sequence o = py::cast<py::sequence>(rep[py::str("texture_offset")]);
+            if (py::len(o) != 2) throw std::runtime_error("texture_offset must have 2 elements");
+            item.texture_offset[0] = py::cast<double>(o[0]);
+            item.texture_offset[1] = py::cast<double>(o[1]);
+        }
+
+        if (rep.contains(py::str("texture_layers")) && !rep[py::str("texture_layers")].is_none()) {
+            py::sequence layer_seq = py::cast<py::sequence>(rep[py::str("texture_layers")]);
+            layers_storage.emplace_back();
+            layer_bytes_storage.emplace_back();
+            auto &layers = layers_storage.back();
+            auto &lbytes = layer_bytes_storage.back();
+            layers.reserve(py::len(layer_seq));
+            lbytes.reserve(py::len(layer_seq));
+
+            for (py::handle lh : layer_seq) {
+                py::dict ld = py::cast<py::dict>(lh);
+                prc_api_write_texture_layer layer = {};
+                if (ld.contains(py::str("kind")))
+                    layer.kind = py::cast<uint32_t>(ld[py::str("kind")]);
+                py::bytes lb = py::cast<py::bytes>(ld[py::str("image")]);
+                lbytes.push_back(py::cast<std::string>(lb));
+                layer.image = reinterpret_cast<const uint8_t *>(lbytes.back().data());
+                layer.image_size = lbytes.back().size();
+                if (ld.contains(py::str("format")))
+                    layer.format = py::cast<uint32_t>(ld[py::str("format")]);
+                if (ld.contains(py::str("width")))
+                    layer.width = py::cast<uint32_t>(ld[py::str("width")]);
+                if (ld.contains(py::str("height")))
+                    layer.height = py::cast<uint32_t>(ld[py::str("height")]);
+                if (ld.contains(py::str("intensity")))
+                    layer.intensity = py::cast<double>(ld[py::str("intensity")]);
+                layers.push_back(layer);
+            }
+            item.texture_layers = layers.empty() ? nullptr : layers.data();
+            item.num_texture_layers = static_cast<uint32_t>(layers.size());
+        }
+    }
 }
 
 static std::unique_ptr<OwnedWriteNode> parse_write_node(const py::dict &d)
@@ -355,11 +734,34 @@ static std::unique_ptr<OwnedWriteNode> parse_write_node(const py::dict &d)
             item.biased_tessellation_index = py::cast<uint32_t>(rep[py::str("biased_tessellation_index")]);
             if (rep.contains(py::str("is_closed")))
                 item.is_closed = py::cast<bool>(rep[py::str("is_closed")]) ? 1 : 0;
+            parse_write_rep_item_appearance(
+                rep, item, out->rep_tex_storage, out->rep_tex_layers, out->rep_tex_layer_storage);
             out->rep_items.push_back(item);
         }
     }
 
     out->node.rep_items = out->rep_items.empty() ? nullptr : out->rep_items.data();
+
+    if (d.contains(py::str("markups")) && !d[py::str("markups")].is_none()) {
+        py::sequence mk_seq = py::cast<py::sequence>(d[py::str("markups")]);
+        size_t n = static_cast<size_t>(py::len(mk_seq));
+        out->markups.resize(n);
+        out->markup_names.resize(n);
+        for (size_t i = 0; i < n; ++i) {
+            py::dict md = py::cast<py::dict>(mk_seq[i]);
+            out->markups[i].biased_tessellation_index = py::cast<uint32_t>(md[py::str("biased_tessellation_index")]);
+            if (md.contains(py::str("name")) && !md[py::str("name")].is_none()) {
+                out->markup_names[i] = py::cast<std::string>(md[py::str("name")]);
+                out->markups[i].name = out->markup_names[i].c_str();
+            }
+            if (md.contains(py::str("markup_type")))
+                out->markups[i].markup_type = static_cast<prc_api_write_markup_type_t>(py::cast<int>(md[py::str("markup_type")]));
+            if (md.contains(py::str("markup_subtype")))
+                out->markups[i].markup_subtype = py::cast<uint32_t>(md[py::str("markup_subtype")]);
+        }
+        out->node.markups = out->markups.empty() ? nullptr : out->markups.data();
+        out->node.num_markups = static_cast<uint32_t>(out->markups.size());
+    }
     out->node.num_rep_items = static_cast<uint32_t>(out->rep_items.size());
 
     const double bbox_defaults_min[3] = {0.0, 0.0, 0.0};
@@ -473,9 +875,88 @@ public:
         prc_api_print_error_stack(ctx_);
     }
 
+    prc_api_quality get_exact_geom_quality() const {
+        return prc_api_get_exact_geom_quality(ctx_);
+    }
+
+    void set_exact_geom_quality(prc_api_quality quality) {
+        int rc = prc_api_set_exact_geom_quality(ctx_, quality);
+        if (rc == PRC_API_ERROR_UNSUPPORTED) {
+            throw std::runtime_error("Cannot change exact_geom_quality after exact geometry has already been approximated");
+        }
+        if (rc != 0) {
+            throw std::invalid_argument("Invalid exact_geom_quality value");
+        }
+    }
+
 private:
     prc_context* ctx_;
 };
+
+static py::dict decode_pdf_node_path_py(Context &ctx, const std::string &pdf_n_str) {
+    prc_pdf_node_path node_path{};
+    prc_pdf_node_path parent_path{};
+    int rc = prc_api_decode_pdf_node_path(ctx.raw(), pdf_n_str.c_str(), &node_path, &parent_path);
+    if (rc != 0) {
+        throw std::runtime_error("prc_api_decode_pdf_node_path failed");
+    }
+    py::dict res;
+    res["node_path"] = pdf_node_path_to_python(node_path);
+    res["parent_path"] = pdf_node_path_to_python(parent_path);
+    return res;
+}
+
+static bool context_mesh_has_nonmanifold_fans(
+    Context &ctx, const py::handle &positions_h, const py::handle &tri_indices_h,
+    const std::string &tol_mode, double tol_value)
+{
+    std::vector<double> positions = read_vec3d_array(positions_h, "positions");
+    std::vector<uint32_t> tri_indices = read_u32_index_array(tri_indices_h, "tri_indices");
+    if ((tri_indices.size() % 3) != 0)
+        throw std::runtime_error("tri_indices length must be divisible by 3");
+
+    prc_write_tolerance tol = parse_write_tolerance(tol_mode, tol_value);
+    int rc = prc_api_mesh_has_nonmanifold_fans(
+        ctx.raw(), positions.data(), static_cast<uint32_t>(positions.size() / 3),
+        tri_indices.data(), static_cast<uint32_t>(tri_indices.size() / 3), tol);
+    if (rc < 0)
+        throw std::runtime_error("prc_api_mesh_has_nonmanifold_fans failed");
+    return rc != 0;
+}
+
+static py::tuple context_mesh_weld_and_split(
+    Context &ctx, const py::handle &positions_h, const py::handle &tri_indices_h,
+    const std::string &tol_mode, double tol_value)
+{
+    std::vector<double> positions = read_vec3d_array(positions_h, "positions");
+    std::vector<uint32_t> tri_indices = read_u32_index_array(tri_indices_h, "tri_indices");
+    if ((tri_indices.size() % 3) != 0)
+        throw std::runtime_error("tri_indices length must be divisible by 3");
+
+    prc_write_tolerance tol = parse_write_tolerance(tol_mode, tol_value);
+    double *out_positions = nullptr;
+    uint32_t out_num_positions = 0;
+    uint32_t *out_tri_indices = nullptr;
+    uint32_t out_num_triangles = 0;
+
+    int rc = prc_api_mesh_weld_and_split(
+        ctx.raw(), positions.data(), static_cast<uint32_t>(positions.size() / 3),
+        tri_indices.data(), static_cast<uint32_t>(tri_indices.size() / 3), tol,
+        &out_positions, &out_num_positions, &out_tri_indices, &out_num_triangles);
+    if (rc != 0)
+        throw std::runtime_error("prc_api_mesh_weld_and_split failed");
+
+    py::array_t<double> pos_arr({ static_cast<py::ssize_t>(out_num_positions), static_cast<py::ssize_t>(3) });
+    if (out_num_positions > 0 && out_positions)
+        std::memcpy(pos_arr.mutable_data(), out_positions, static_cast<size_t>(out_num_positions) * 3 * sizeof(double));
+
+    py::array_t<uint32_t> tri_arr({ static_cast<py::ssize_t>(out_num_triangles), static_cast<py::ssize_t>(3) });
+    if (out_num_triangles > 0 && out_tri_indices)
+        std::memcpy(tri_arr.mutable_data(), out_tri_indices, static_cast<size_t>(out_num_triangles) * 3 * sizeof(uint32_t));
+
+    prc_api_mesh_weld_and_split_free(ctx.raw(), out_positions, out_tri_indices);
+    return py::make_tuple(std::move(pos_arr), std::move(tri_arr));
+}
 
 static std::vector<OwnedWriteTessellation> parse_write_tessellations(const py::sequence &tess_entries)
 {
@@ -550,6 +1031,54 @@ static py::bytes context_write_prc_buffer(
     py::bytes out(reinterpret_cast<const char*>(buf), out_size);
     prc_api_write_prc_buffer_free(ctx.raw(), buf);
     return out;
+}
+
+static py::object context_write_bounds(
+    Context &ctx,
+    const py::dict &root,
+    const py::sequence &tess_entries)
+{
+    std::vector<OwnedWriteTessellation> tess_owned = parse_write_tessellations(tess_entries);
+    std::vector<prc_api_write_tessellation> tess_raw;
+    tess_raw.reserve(tess_owned.size());
+    for (const auto &t : tess_owned)
+        tess_raw.push_back(t.tess);
+
+    std::unique_ptr<OwnedWriteNode> root_owned = parse_write_node(root);
+    double min_out[3] = { 0.0, 0.0, 0.0 };
+    double max_out[3] = { 0.0, 0.0, 0.0 };
+    uint8_t has_bounds = 0;
+
+    int code = prc_api_write_bounds(
+        ctx.raw(), &root_owned->node, tess_raw.data(),
+        static_cast<uint32_t>(tess_raw.size()), min_out, max_out, &has_bounds);
+    if (code != 0)
+        throw std::runtime_error("prc_api_write_bounds failed");
+    if (!has_bounds)
+        return py::none();
+
+    return py::make_tuple(
+        py::make_tuple(min_out[0], min_out[1], min_out[2]),
+        py::make_tuple(max_out[0], max_out[1], max_out[2]));
+}
+
+static py::dict pdf_view_from_bounds_py(const py::sequence &min_seq, const py::sequence &max_seq)
+{
+    if (py::len(min_seq) != 3 || py::len(max_seq) != 3)
+        throw std::invalid_argument("min and max must each have 3 elements");
+
+    double min_pt[3] = { py::cast<double>(min_seq[0]), py::cast<double>(min_seq[1]), py::cast<double>(min_seq[2]) };
+    double max_pt[3] = { py::cast<double>(max_seq[0]), py::cast<double>(max_seq[1]), py::cast<double>(max_seq[2]) };
+    prc_pdf_view_spec view{};
+    prc_api_pdf_view_from_bounds(min_pt, max_pt, &view);
+
+    py::dict d;
+    d["name"] = py::str(safe_string(view.name));
+    d["eye"] = py::make_tuple(view.eye[0], view.eye[1], view.eye[2]);
+    d["target"] = py::make_tuple(view.target[0], view.target[1], view.target[2]);
+    d["up"] = py::make_tuple(view.up[0], view.up[1], view.up[2]);
+    d["is_default"] = view.is_default != 0;
+    return d;
 }
 
 static void context_pdf_embed_prc(
@@ -719,6 +1248,14 @@ public:
         return (node_->behavior_bit_field2 & 0x20) != 0;
     }
 
+    bool visible() const {
+        return node_->visible != 0;
+    }
+
+    prc_api_product *raw() const {
+        return node_;
+    }
+
     py::object part_item_tree() const;  /* defined after Document */
 
     std::string repr() const {
@@ -869,6 +1406,53 @@ public:
 
     bool is_open() const {
         return data_ != nullptr;
+    }
+
+    bool written_by_nanoprc() const {
+        return prc_api_written_by_nanoprc(owner_->raw(), data_) != 0;
+    }
+
+    py::object item_placement(const prc_api_part *item) const {
+        if (!data_ || !item) {
+            return py::none();
+        }
+        prc_api_transform t{};
+        if (prc_api_get_item_placement(owner_->raw(), data_, item, &t) != 0 || t.is_identity) {
+            return py::none();
+        }
+        py::list m;
+        for (int i = 0; i < 16; ++i) {
+            m.append(t.matrix[i]);
+        }
+        return std::move(m);
+    }
+
+    py::dict find_node_by_pdf_name(const std::string &pdf_n_str) {
+        if (!model_tree_) {
+            throw std::runtime_error("Model tree must be created before matching PDF node names");
+        }
+        prc_api_pdf_node_match match{};
+        ensure_tessellations_counted();
+        int rc = prc_api_find_node_by_pdf_name(owner_->raw(), model_tree_, pdf_n_str.c_str(), &match);
+        if (rc != 0) {
+            throw std::runtime_error("prc_api_find_node_by_pdf_name failed");
+        }
+
+        py::dict result;
+        result["kind"] = py::int_(static_cast<int>(match.kind));
+        result["product"] = match.product
+            ? py::cast(std::make_shared<ModelNode>(shared_from_this(), match.product))
+            : py::none();
+        result["part_name"] = (match.part && match.part->name)
+            ? py::object(lenient_str(match.part->name))
+            : py::none();
+        result["tess_index"] = (match.part && match.part->biased_tess_index > 0)
+            ? py::cast(match.part->part_detail_index)
+            : py::none();
+        result["markup_name"] = (match.markup && match.markup->name)
+            ? py::object(lenient_str(match.markup->name))
+            : py::none();
+        return result;
     }
 
     uint32_t number_of_views() const {
@@ -1120,6 +1704,38 @@ public:
         result["has_transparency"] = face.has_transparency != 0;
         result["is_texture"] = face.is_texture != 0;
         result["material"] = material;
+        result["texture"] = face.is_texture ? py::object(texture_to_python(face.texture, owner)) : py::none();
+        return result;
+    }
+
+    py::list get_texture_layers(uint32_t tess_index, uint32_t face_index) {
+        initialize_tessellations();
+        const prc_api_face &face = get_face(get_tessellation(tess_index), face_index);
+        py::list layers;
+        if (!face.is_texture || face.texture.num_layers == 0) {
+            return layers;
+        }
+        py::object owner = py::cast(shared_from_this());
+        for (uint32_t i = 0; i < face.texture.num_layers; ++i) {
+            prc_api_texture layer_out{};
+            if (prc_api_get_texture_layer(owner_->raw(), &face.texture, i, &layer_out) != 0) {
+                throw std::runtime_error("prc_api_get_texture_layer failed");
+            }
+            layers.append(texture_to_python(layer_out, owner));
+        }
+        return layers;
+    }
+
+    py::dict get_markup_line_block(uint32_t tess_index, uint32_t line_index) {
+        initialize_tessellations();
+        const prc_api_tess &tess = get_tessellation(tess_index);
+        prc_api_markup_block block{};
+        if (prc_api_get_markup_line_block(owner_->raw(), data_, &tess, line_index, &block) != 0) {
+            throw std::runtime_error("prc_api_get_markup_line_block failed");
+        }
+        py::dict result;
+        result["mode"] = static_cast<int>(block.mode);
+        result["origin"] = py::make_tuple(block.origin[0], block.origin[1], block.origin[2]);
         return result;
     }
 
@@ -1439,6 +2055,8 @@ py::object ModelNode::part_item_tree() const {
         d["behavior_bit_field1"] = static_cast<uint32_t>(item->behavior_bit_field1);
         d["behavior_bit_field2"] = static_cast<uint32_t>(item->behavior_bit_field2);
         d["is_removed"] = (item->behavior_bit_field2 & 0x20) != 0;
+        d["visible"] = item->visible != 0;
+        d["item_placement"] = owner_ ? owner_->item_placement(item) : py::none();
         py::list items;
         for (size_t i = 0; i < item->num_rep_items; ++i) {
             py::dict child;
@@ -1465,40 +2083,161 @@ std::shared_ptr<Document> context_open(const std::shared_ptr<Context>& ctx, cons
 
 } // namespace
 
+
 PYBIND11_MODULE(_core, m) {
     m.doc() = "Initial nanoPRC Python bindings";
+
+    // --- [NEW IN BATCH 1: Module-level functions & enums] ---
+    m.def("get_version", &prc_api_get_version, "Return the nanoPRC library version string.");
+    m.def("quality_from_string", &quality_from_string_py, py::arg("name"),
+        "Parse 'fast', 'medium', or 'exact' into a Quality enum value.");
+    m.def("pdf_view_from_bounds", &pdf_view_from_bounds_py,
+        py::arg("min"), py::arg("max"),
+        "Compute a default camera view dict from a bounding box (min, max).");
+
+    py::enum_<prc_api_write_texture_format>(m, "WriteTextureFormat")
+        .value("RGB", PRC_API_WRITE_TEXTURE_RGB)
+        .value("RGBA", PRC_API_WRITE_TEXTURE_RGBA)
+        .value("PNG", PRC_API_WRITE_TEXTURE_PNG)
+        .value("JPEG", PRC_API_WRITE_TEXTURE_JPEG)
+        .export_values();
+
+    py::enum_<prc_api_write_texture_function>(m, "WriteTextureFunction")
+        .value("MODULATE", PRC_API_WRITE_TEXTURE_MODULATE)
+        .value("REPLACE", PRC_API_WRITE_TEXTURE_REPLACE)
+        .export_values();
+
+    py::enum_<prc_api_write_texture_wrap>(m, "WriteTextureWrap")
+        .value("REPEAT", PRC_API_WRITE_TEXTURE_WRAP_REPEAT)
+        .value("CLAMP_TO_BORDER", PRC_API_WRITE_TEXTURE_WRAP_CLAMP_TO_BORDER)
+        .export_values();
+
+    py::enum_<prc_api_write_texture_kind>(m, "WriteTextureKind")
+        .value("DIFFUSE", PRC_API_WRITE_TEXTURE_KIND_DIFFUSE)
+        .value("OPACITY", PRC_API_WRITE_TEXTURE_KIND_OPACITY)
+        .value("SPHERICAL_REFLECTION", PRC_API_WRITE_TEXTURE_KIND_SPHERICAL_REFLECTION)
+        .export_values();
+
+    py::enum_<prc_api_quality>(m, "Quality")
+        .value("FAST", PRC_API_QUALITY_FAST)
+        .value("MEDIUM", PRC_API_QUALITY_MEDIUM)
+        .value("EXACT", PRC_API_QUALITY_EXACT)
+        .export_values();
+
+    py::enum_<prc_api_pdf_match_kind_t>(m, "PdfMatchKind")
+        .value("NONE", PRC_API_PDF_MATCH_NONE)
+        .value("PRODUCT", PRC_API_PDF_MATCH_PRODUCT)
+        .value("PART", PRC_API_PDF_MATCH_PART)
+        .value("MARKUP", PRC_API_PDF_MATCH_MARKUP)
+        .export_values();
+
+    py::enum_<prc_api_texture_kind>(m, "TextureKind")
+        .value("DIFFUSE", PRC_API_TEXTURE_KIND_DIFFUSE)
+        .value("OPACITY", PRC_API_TEXTURE_KIND_OPACITY)
+        .value("SPHERICAL_REFLECTION", PRC_API_TEXTURE_KIND_SPHERICAL_REFLECTION)
+        .value("OTHER", PRC_API_TEXTURE_KIND_OTHER)
+        .export_values();
+
+    py::enum_<prc_api_text_block_mode_t>(m, "TextBlockMode")
+        .value("NO_MODE", PRC_API_TEXT_NO_MODE)
+        .value("FACE_VIEW_MODE", PRC_API_TEXT_FACE_VIEW_MODE)
+        .value("FRAME_DRAW_MODE", PRC_API_TEXT_FRAME_DRAW_MODE)
+        .value("FIXED_SIZE_MODE", PRC_API_TEXT_FIXED_SIZE_MODE)
+        .export_values();
+
+    py::enum_<prc_api_write_markup_block_t>(m, "WriteMarkupBlock")
+        .value("NO_BLOCK", PRC_API_WRITE_MARKUP_NO_BLOCK)
+        .value("FACE_VIEW", PRC_API_WRITE_MARKUP_FACE_VIEW)
+        .value("FRAME_DRAW", PRC_API_WRITE_MARKUP_FRAME_DRAW)
+        .value("FIXED_SIZE", PRC_API_WRITE_MARKUP_FIXED_SIZE)
+        .export_values();
+
+    py::enum_<prc_api_write_markup_element_kind_t>(m, "WriteMarkupElementKind")
+        .value("STROKE", PRC_API_WRITE_MARKUP_STROKE)
+        .value("TRIANGLES", PRC_API_WRITE_MARKUP_TRIANGLES)
+        .value("TEXT", PRC_API_WRITE_MARKUP_TEXT)
+        .export_values();
+
+    py::enum_<prc_api_write_markup_behavior_t>(m, "WriteMarkupBehavior", py::arithmetic())
+        .value("HIDDEN", PRC_API_WRITE_MARKUP_BEHAVIOR_HIDDEN)
+        .value("HAS_FRAME", PRC_API_WRITE_MARKUP_BEHAVIOR_HAS_FRAME)
+        .value("NOT_MODIFIABLE", PRC_API_WRITE_MARKUP_BEHAVIOR_NOT_MODIFIABLE)
+        .value("ZOOMABLE", PRC_API_WRITE_MARKUP_BEHAVIOR_ZOOMABLE)
+        .value("ON_TOP", PRC_API_WRITE_MARKUP_BEHAVIOR_ON_TOP)
+        .value("FLIPABLE", PRC_API_WRITE_MARKUP_BEHAVIOR_FLIPABLE)
+        .export_values();
+
+    py::enum_<prc_api_write_markup_type_t>(m, "WriteMarkupType")
+        .value("UNKNOWN", PRC_API_WRITE_MARKUP_TYPE_UNKNOWN)
+        .value("TEXT", PRC_API_WRITE_MARKUP_TYPE_TEXT)
+        .value("DIMENSION", PRC_API_WRITE_MARKUP_TYPE_DIMENSION)
+        .value("ARROW", PRC_API_WRITE_MARKUP_TYPE_ARROW)
+        .value("BALLOON", PRC_API_WRITE_MARKUP_TYPE_BALLOON)
+        .value("CIRCLE_CENTER", PRC_API_WRITE_MARKUP_TYPE_CIRCLE_CENTER)
+        .value("COORDINATE", PRC_API_WRITE_MARKUP_TYPE_COORDINATE)
+        .value("DATUM", PRC_API_WRITE_MARKUP_TYPE_DATUM)
+        .value("FASTENER", PRC_API_WRITE_MARKUP_TYPE_FASTENER)
+        .value("GDT", PRC_API_WRITE_MARKUP_TYPE_GDT)
+        .value("LOCATOR", PRC_API_WRITE_MARKUP_TYPE_LOCATOR)
+        .value("MEASUREMENT_POINT", PRC_API_WRITE_MARKUP_TYPE_MEASUREMENT_POINT)
+        .value("ROUGHNESS", PRC_API_WRITE_MARKUP_TYPE_ROUGHNESS)
+        .value("WELDING", PRC_API_WRITE_MARKUP_TYPE_WELDING)
+        .value("TABLE", PRC_API_WRITE_MARKUP_TYPE_TABLE)
+        .value("OTHER", PRC_API_WRITE_MARKUP_TYPE_OTHER)
+        .export_values();
+
+    // --------------------------------------------------------
 
     m.attr("PRC_API_ERROR_MEMORY") = py::int_(PRC_API_ERROR_MEMORY);
     m.attr("PRC_API_ERROR_PARAMETER") = py::int_(PRC_API_ERROR_PARAMETER);
     m.attr("PRC_API_ERROR_PARSER") = py::int_(PRC_API_ERROR_PARSER);
     m.attr("PRC_API_ERROR_UNSUPPORTED") = py::int_(PRC_API_ERROR_UNSUPPORTED);
-        m.attr("PRC_API_WRITE_RI_SURFACE") = py::int_(static_cast<int>(PRC_API_WRITE_RI_SURFACE));
-        m.attr("PRC_API_WRITE_RI_WIRE") = py::int_(static_cast<int>(PRC_API_WRITE_RI_WIRE));
-        m.attr("PRC_API_WRITE_TESS_KIND_TRIANGLES") = py::int_(static_cast<int>(PRC_API_WRITE_TESS_KIND_TRIANGLES));
-        m.attr("PRC_API_WRITE_TESS_KIND_WIRE") = py::int_(static_cast<int>(PRC_API_WRITE_TESS_KIND_WIRE));
-        m.attr("PRC_API_WRITE_TESS_KIND_COMPRESSED") = py::int_(static_cast<int>(PRC_API_WRITE_TESS_KIND_COMPRESSED));
-        m.attr("PRC_API_TESS_UNKNOWN") = py::int_(static_cast<int>(PRC_API_TESS_UNKNOWN));
-        m.attr("PRC_API_TESS_3D") = py::int_(static_cast<int>(PRC_API_TESS_3D));
-        m.attr("PRC_API_TESS_3D_Compressed") = py::int_(static_cast<int>(PRC_API_TESS_3D_Compressed));
-        m.attr("PRC_API_TESS_3D_Wire") = py::int_(static_cast<int>(PRC_API_TESS_3D_Wire));
-        m.attr("PRC_API_TESS_3D_Wire_Extra") = py::int_(static_cast<int>(PRC_API_TESS_3D_Wire_Extra));
-        m.attr("PRC_API_TESS_MarkUp") = py::int_(static_cast<int>(PRC_API_TESS_MarkUp));
-        m.attr("PRC_API_EXACT_GEOM") = py::int_(static_cast<int>(PRC_API_EXACT_GEOM));
+    m.attr("PRC_API_WRITE_RI_SURFACE") = py::int_(static_cast<int>(PRC_API_WRITE_RI_SURFACE));
+    m.attr("PRC_API_WRITE_RI_WIRE") = py::int_(static_cast<int>(PRC_API_WRITE_RI_WIRE));
+    m.attr("PRC_API_WRITE_TESS_KIND_TRIANGLES") = py::int_(static_cast<int>(PRC_API_WRITE_TESS_KIND_TRIANGLES));
+    m.attr("PRC_API_WRITE_TESS_KIND_WIRE") = py::int_(static_cast<int>(PRC_API_WRITE_TESS_KIND_WIRE));
+    m.attr("PRC_API_WRITE_TESS_KIND_COMPRESSED") = py::int_(static_cast<int>(PRC_API_WRITE_TESS_KIND_COMPRESSED));
+    m.attr("PRC_API_TESS_UNKNOWN") = py::int_(static_cast<int>(PRC_API_TESS_UNKNOWN));
+    m.attr("PRC_API_TESS_3D") = py::int_(static_cast<int>(PRC_API_TESS_3D));
+    m.attr("PRC_API_TESS_3D_Compressed") = py::int_(static_cast<int>(PRC_API_TESS_3D_Compressed));
+    m.attr("PRC_API_TESS_3D_Wire") = py::int_(static_cast<int>(PRC_API_TESS_3D_Wire));
+    m.attr("PRC_API_TESS_3D_Wire_Extra") = py::int_(static_cast<int>(PRC_API_TESS_3D_Wire_Extra));
+    m.attr("PRC_API_TESS_MarkUp") = py::int_(static_cast<int>(PRC_API_TESS_MarkUp));
+    m.attr("PRC_API_EXACT_GEOM") = py::int_(static_cast<int>(PRC_API_EXACT_GEOM));
+    m.attr("PRC_API_WRITE_TESS_KIND_MARKUP") = py::int_(static_cast<int>(PRC_API_WRITE_TESS_KIND_MARKUP));
 
     py::class_<Context, std::shared_ptr<Context>>(m, "Context")
         .def(py::init<>())
         .def("open", &context_open, py::arg("infile"), "Open PRC/PDF contents")
         .def("print_error_stack", &Context::print_error_stack,
-               "Print current nanoPRC error stack to stdout")
-           .def("write_prc_file", &context_write_prc_file,
-               py::arg("filename"), py::arg("model_name"), py::arg("root"), py::arg("tess_entries"),
-               "Write a PRC file using write-node/tessellation dictionaries.")
-           .def("write_prc_buffer", &context_write_prc_buffer,
-               py::arg("model_name"), py::arg("root"), py::arg("tess_entries"),
-               "Encode PRC bytes in memory and return them as Python bytes.")
-           .def("pdf_embed_prc", &context_pdf_embed_prc,
-               py::arg("pdf_path"), py::arg("prc_bytes"), py::arg("options") = py::none(),
-               "Embed PRC bytes into a single-page 3D PDF file.");
+            "Print current nanoPRC error stack to stdout")
+        // --- [NEW IN BATCH 1: Context properties & methods] ---
+        .def_property("exact_geom_quality", &Context::get_exact_geom_quality, &Context::set_exact_geom_quality,
+            "Exact geometry tessellation quality level (FAST, MEDIUM, or EXACT).")
+        .def("decode_pdf_node_path", &decode_pdf_node_path_py, py::arg("pdf_n_str"),
+            "Decode a PDF /3DNode /N string into node_path and parent_path dicts.")
+        // ------------------------------------------------------
+        .def("write_prc_file", &context_write_prc_file,
+            py::arg("filename"), py::arg("model_name"), py::arg("root"), py::arg("tess_entries"),
+            "Write a PRC file using write-node/tessellation dictionaries.")
+        .def("write_prc_buffer", &context_write_prc_buffer,
+            py::arg("model_name"), py::arg("root"), py::arg("tess_entries"),
+            "Encode PRC bytes in memory and return them as Python bytes.")
+        .def("pdf_embed_prc", &context_pdf_embed_prc,
+            py::arg("pdf_path"), py::arg("prc_bytes"), py::arg("options") = py::none(),
+            "Embed PRC bytes into a single-page 3D PDF file.")
+        .def("mesh_has_nonmanifold_fans", &context_mesh_has_nonmanifold_fans,
+            py::arg("positions"), py::arg("tri_indices"),
+            py::arg("tol_mode") = "relative", py::arg("tol_value") = 1e-6,
+            "Return True if any vertex is touched by multiple disconnected triangle fans.")
+        .def("write_bounds", &context_write_bounds,
+            py::arg("root"), py::arg("tess_entries"),
+            "Return ((min_x, min_y, min_z), (max_x, max_y, max_z)) for the write tree, or None if empty.")
+        .def("mesh_weld_and_split", &context_mesh_weld_and_split,
+            py::arg("positions"), py::arg("tri_indices"),
+            py::arg("tol_mode") = "relative", py::arg("tol_value") = 1e-6,
+            "Weld coincident vertices, split non-manifold fan vertices, and return (positions, tri_indices).");
+
 
     py::class_<View>(m, "View")
         .def_property_readonly("name", &View::name)
@@ -1512,12 +2251,12 @@ PYBIND11_MODULE(_core, m) {
         .def_property_readonly("num_children", &ModelNode::num_children)
         .def_property_readonly("num_markups", &ModelNode::num_markups)
         .def_property_readonly("has_part", &ModelNode::has_part)
-           .def_property_readonly("part_name", &ModelNode::part_name)
-           .def_property_readonly("part_name_same_as_product", &ModelNode::part_name_same_as_product)
-           .def("attributes", &ModelNode::attributes,
-               "Return model-node attributes as a list of {base_title, entries[]} dictionaries.")
-           .def("part_attributes", &ModelNode::part_attributes,
-               "Return part attributes as a list of {base_title, entries[]} dictionaries.")
+        .def_property_readonly("part_name", &ModelNode::part_name)
+        .def_property_readonly("part_name_same_as_product", &ModelNode::part_name_same_as_product)
+        .def("attributes", &ModelNode::attributes,
+            "Return model-node attributes as a list of {base_title, entries[]} dictionaries.")
+        .def("part_attributes", &ModelNode::part_attributes,
+            "Return part attributes as a list of {base_title, entries[]} dictionaries.")
         .def_property_readonly("location", &ModelNode::location,
             "This node's placement relative to its parent: 16 doubles, column-major, or None for none.")
         .def_property_readonly("behavior_bit_field1", &ModelNode::behavior_bit_field1)
@@ -1525,16 +2264,25 @@ PYBIND11_MODULE(_core, m) {
         .def_property_readonly("is_removed", &ModelNode::is_removed,
             "True when the product is marked removed (PRC_GRAPHICS_Removed); Adobe Acrobat draws "
             "neither it nor anything under it.")
+        // --- [NEW IN BATCH 1: ModelNode visible property] ---
+        .def_property_readonly("visible", &ModelNode::visible,
+            "True when the node is visible by default after resolving hierarchy inheritance.")
+        // ----------------------------------------------------
         .def("part_item_tree", &ModelNode::part_item_tree,
             "Return the node's part and its representation items as nested dicts (name, tess_index, "
-            "tess_file_index, biased_local_coordinate_index, local_coordinate_system, behavior_bit_field1/2, "
-            "is_removed, items), or None when it has no part. An item's local_coordinate_system places its "
-            "vertices within its parent's frame.")
+            "tess_file_index, biased_local_coordinate_index, local_coordinate_system, item_placement, "
+            "behavior_bit_field1/2, is_removed, visible, items), or None when it has no part.")
         .def("children", &ModelNode::children)
         .def("__repr__", &ModelNode::repr);
 
     py::class_<Document, std::shared_ptr<Document>>(m, "Document")
         .def_property_readonly("is_open", &Document::is_open)
+        // --- [NEW IN BATCH 1: Document properties & methods] ---
+        .def_property_readonly("written_by_nanoprc", &Document::written_by_nanoprc,
+            "True if the opened PRC header identifies nanoPRC as the producer.")
+        .def("find_node_by_pdf_name", &Document::find_node_by_pdf_name, py::arg("pdf_n_str"),
+            "Resolve a PDF 3DView /NA /N string to a matching product, part, or markup.")
+        // -------------------------------------------------------
         .def_property_readonly("number_of_views", &Document::number_of_views)
         .def("get_view", &Document::get_view, py::arg("view_index"), "Return metadata for a named view.")
         .def("local_coordinate_system", &Document::local_coordinate_system,
@@ -1542,65 +2290,71 @@ PYBIND11_MODULE(_core, m) {
             "Return the matrix of a part's or representation item's local coordinate system "
             "(its tess_file_index and biased_local_coordinate_index): 16 doubles, column-major, or None.")
         .def("prepare_model_tree", &Document::prepare_model_tree,
-             "Compute model tree counts required before tree creation.")
+            "Compute model tree counts required before tree creation.")
         .def("has_model_tree", &Document::has_model_tree,
-             "Return whether a model tree has already been created.")
+            "Return whether a model tree has already been created.")
         .def("create_model_tree", &Document::create_model_tree,
-             "Create the model tree and return its root node.")
+            "Create the model tree and return its root node.")
         .def_property("exact_geom_only", &Document::exact_geom_only, &Document::set_exact_geom_only,
-             "If True, tessellation is always rebuilt from exact geometry, even for RIs that also "
-             "have stored tessellation data. A part that has only stored tessellation (no faces in its exact "
-             "geometry) is left out. Must be set before tessellations are accessed.")
+            "If True, tessellation is always rebuilt from exact geometry, even for RIs that also "
+            "have stored tessellation data. A part that has only a stored tessellation is left out."
+            "Must be set before tessellations are accessed.")
         .def("tessellation_counts", &Document::tessellation_counts,
-             "Return a tuple (num_tess, num_line_tess) after the model tree exists.")
-           .def("exact_geometry_tessellation_count", &Document::exact_geometry_tessellation_count,
-               "Return the number of exact-geometry tessellations.")
+            "Return a tuple (num_tess, num_line_tess) after the model tree exists.")
+        .def("exact_geometry_tessellation_count", &Document::exact_geometry_tessellation_count,
+            "Return the number of exact-geometry tessellations.")
         .def("number_of_faces", &Document::number_of_faces, py::arg("tess_index"),
-             "Return the number of faces in a tessellation. For a PRC_API_TESS_3D_Compressed "
-             "tessellation every face gives the whole mesh, so walk face 0 alone.")
+            "Return the number of faces in a tessellation. For a PRC_API_TESS_3D_Compressed "
+            "tessellation every face gives the whole mesh, so walk face 0 alone.")
         .def("tessellation_vertex_count", &Document::tessellation_vertex_count, py::arg("tess_index"),
-             "Return the number of vertices in the tessellation vertex buffer.")
+            "Return the number of vertices in the tessellation vertex buffer.")
         .def("tessellation_vertex_positions", &Document::tessellation_vertex_positions, py::arg("tess_index"),
-             "Return a zero-copy (n,3) float array of tessellation vertex positions.")
+            "Return a zero-copy (n,3) float array of tessellation vertex positions.")
         .def("tessellation_vertex_normals", &Document::tessellation_vertex_normals, py::arg("tess_index"),
-             "Return a zero-copy (n,3) float array of tessellation vertex normals.")
+            "Return a zero-copy (n,3) float array of tessellation vertex normals.")
         .def("tessellation_vertex_colors", &Document::tessellation_vertex_colors, py::arg("tess_index"),
-             "Return a zero-copy (n,4) float array of tessellation vertex colors.")
+            "Return a zero-copy (n,4) float array of tessellation vertex colors.")
         .def("tessellation_vertex_uvs", &Document::tessellation_vertex_uvs, py::arg("tess_index"),
-             "Return a zero-copy (n,2) float array of tessellation vertex UV coordinates.")
-           .def("tessellation_info", &Document::tessellation_info, py::arg("tess_index"),
-               "Return metadata for one tessellation (name, type and source indices).")
-       .def("exact_geometry_tessellation_info", &Document::exact_geometry_tessellation_info, py::arg("exact_tess_index"),
-           "Return metadata for one exact-geometry tessellation.")
-       .def("exact_geometry_vertex_count", &Document::exact_geometry_vertex_count, py::arg("exact_tess_index"),
-           "Return the number of vertices in one exact-geometry tessellation.")
-       .def("exact_geometry_vertex_positions", &Document::exact_geometry_vertex_positions, py::arg("exact_tess_index"),
-           "Return a zero-copy (n,3) float array of exact-geometry vertex positions.")
+            "Return a zero-copy (n,2) float array of tessellation vertex UV coordinates.")
+        .def("tessellation_info", &Document::tessellation_info, py::arg("tess_index"),
+            "Return metadata for one tessellation (name, type and source indices).")
+        .def("exact_geometry_tessellation_info", &Document::exact_geometry_tessellation_info, py::arg("exact_tess_index"),
+            "Return metadata for one exact-geometry tessellation.")
+        .def("exact_geometry_vertex_count", &Document::exact_geometry_vertex_count, py::arg("exact_tess_index"),
+            "Return the number of vertices in one exact-geometry tessellation.")
+        .def("exact_geometry_vertex_positions", &Document::exact_geometry_vertex_positions, py::arg("exact_tess_index"),
+            "Return a zero-copy (n,3) float array of exact-geometry vertex positions.")
         .def("face_vertex_count", &Document::face_vertex_count,
-             py::arg("tess_index"), py::arg("face_index"),
-             "Return the number of vertices in a tessellation face.")
+            py::arg("tess_index"), py::arg("face_index"),
+            "Return the number of vertices in a tessellation face.")
         .def("face_vertex_positions", &Document::face_vertex_positions,
-             py::arg("tess_index"), py::arg("face_index"),
-             "Return a zero-copy (m,3) float array of face vertex positions.")
-           .def("face_vertex_normals", &Document::face_vertex_normals,
-               py::arg("tess_index"), py::arg("face_index"),
-               "Return a zero-copy (m,3) float array of face vertex normals.")
+            py::arg("tess_index"), py::arg("face_index"),
+            "Return a zero-copy (m,3) float array of face vertex positions.")
+        .def("face_vertex_normals", &Document::face_vertex_normals,
+            py::arg("tess_index"), py::arg("face_index"),
+            "Return a zero-copy (m,3) float array of face vertex normals.")
         .def("face_vertices", &Document::face_vertices,
-             py::arg("tess_index"), py::arg("face_index"),
-             "Return a list of vertex positions for a tessellation face.")
+            py::arg("tess_index"), py::arg("face_index"),
+            "Return a list of vertex positions for a tessellation face.")
         .def("face_material", &Document::face_material,
-             py::arg("tess_index"), py::arg("face_index"),
-             "Return material and style metadata for a tessellation face.")
+            py::arg("tess_index"), py::arg("face_index"),
+            "Return material and style metadata for a tessellation face.")
         .def("face_graphics_primitive_count", &Document::face_graphics_primitive_count,
-             py::arg("tess_index"), py::arg("face_index"),
-             "Return the number of graphics primitives for a tessellation face.")
+            py::arg("tess_index"), py::arg("face_index"),
+            "Return the number of graphics primitives for a tessellation face.")
         .def("get_graphics_primitive", &Document::get_graphics_primitive,
-             py::arg("tess_index"), py::arg("face_index"), py::arg("primitive_index"),
-             "Return a graphics primitive descriptor with index buffer.")
+            py::arg("tess_index"), py::arg("face_index"), py::arg("primitive_index"),
+            "Return a graphics primitive descriptor with index buffer.")
         .def("number_of_text_primitives", &Document::number_of_text_primitives,
-             py::arg("tess_index"),
-             "Return the number of text primitives for a tessellation.")
+            py::arg("tess_index"),
+            "Return the number of text primitives for a tessellation.")
+        .def("get_texture_layers", &Document::get_texture_layers,
+            py::arg("tess_index"), py::arg("face_index"),
+            "Return a list of subsequent texture layers chained after a face's primary texture.")
+        .def("get_markup_line_block", &Document::get_markup_line_block,
+            py::arg("tess_index"), py::arg("line_index"),
+            "Return the markup block mode and origin for one line primitive of a markup tessellation.")
         .def("get_text_primitive", &Document::get_text_primitive,
-             py::arg("tess_index"), py::arg("text_index"),
-             "Return text primitive metadata for a tessellation.");
+            py::arg("tess_index"), py::arg("text_index"),
+            "Return text primitive metadata for a tessellation.");
 }

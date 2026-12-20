@@ -208,9 +208,9 @@ def write_teapot_prc(output_path: Path, samples: int = 9, output_pdf_path: Path 
     output_path.write_bytes(prc_bytes)
 
     if output_pdf_path is not None:
-        pdf_options = {
-            "views": [_default_pdf_view(bbox_min, bbox_max)],
-        }
+        bounds = ctx.write_bounds(root, [tess])
+        views = [nanoprc_py.pdf_view_from_bounds(*bounds)] if bounds is not None else []
+        pdf_options = {"views": views}
         try:
             ctx.pdf_embed_prc(str(output_pdf_path), prc_bytes, pdf_options)
         except RuntimeError as exc:

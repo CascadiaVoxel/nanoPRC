@@ -10,17 +10,14 @@ import argparse
 
 import nanoprc_py
 
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Open a PRC/PDF file with nanoprc_py")
     parser.add_argument("path", help="Path to input PRC/PDF file")
     return parser.parse_args()
 
-
 def main() -> int:
     args = parse_args()
     ctx = nanoprc_py.Context()
-
     try:
         doc = ctx.open(args.path)
     except RuntimeError as exc:
@@ -31,8 +28,8 @@ def main() -> int:
 
     print("Opened:", args.path)
     print("Document handle valid:", doc.is_open)
+    print("Written by nanoPRC:", doc.written_by_nanoprc)
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

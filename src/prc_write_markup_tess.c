@@ -149,6 +149,8 @@ prc_write_collect_markup_colors(prc_context *ctx, prc_write_global_tables *table
             const prc_api_write_markup_element *el = &t->markup_elements[k];
             prc_rgb_color rgb;
 
+            if (el->kind == PRC_API_WRITE_MARKUP_TEXT)
+                tables->has_markup_text = 1;
             if (!el->has_color)
                 continue;
             memset(&rgb, 0, sizeof(rgb));
@@ -195,6 +197,19 @@ prc_write_markup_tess_ex(prc_context *ctx, prc_bit_write_state *s,
     {
         prc_error(ctx, PRC_ERROR_INTERNAL, "prc_write_markup_tess_ex: invalid arguments\n");
         return PRC_ERROR_INTERNAL;
+    }
+
+    /* A markup with text selects the file's font first, as every real file with markup text does: a Font
+       entity (one inner code, no doubles) whose code is the 1-based font index. Acrobat refuses to open a
+       file whose text has no font. */
+    for (i = 0; i < num_elements; i++)
+        if (elements[i].kind == PRC_API_WRITE_MARKUP_TEXT)
+            break;
+    if (i < num_elements)
+    {
+        if ((code = prc_mkpw_push_code(ctx, &buf, PRC_MKPW_EXTRA(PRC_FONT_ENTITY, 1))) != 0) goto fail_code;
+        if ((code = prc_mkpw_push_code(ctx, &buf, 0)) != 0) goto fail_code;
+        if ((code = prc_mkpw_push_code(ctx, &buf, 1)) != 0) goto fail_code;
     }
 
     /* One extra pass at i == num_elements, with e == NULL, to flush a block

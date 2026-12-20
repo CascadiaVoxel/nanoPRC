@@ -954,9 +954,27 @@ prc_write_globals_to_stream(prc_context *ctx, prc_bit_write_state *s, const prc_
     if (prc_bitwrite_double(ctx, s, 2000.0) != 0) goto fail;
     if (prc_bitwrite_double(ctx, s, 40.0) != 0) goto fail;
 
-    /* serialize_help: no markup font-key data in this phase */
+    /* serialize_help: default_font_family_name is absent. A file with no markup text has no font keys; one
+       with markup text has the single font its text selects (font index 1, see prc_write_markup_tess_ex) */
     if (prc_bitwrite_string(ctx, s, NULL) != 0) goto fail;   /* default_font_family_name: absent */
-    if (prc_bitwrite_uint32(ctx, s, 0) != 0) goto fail;      /* font_keys_count */
+    if (!tables->has_markup_text)
+    {
+        if (prc_bitwrite_uint32(ctx, s, 0) != 0) goto fail;  /* font_keys_count */
+    }
+    else
+    {
+        prc_string font_name;
+
+        memset(&font_name, 0, sizeof(font_name));
+        font_name.string = (unsigned char *)PRC_WRITE_MARKUP_FONT_NAME;
+        font_name.size = (prc_unsigned_int)strlen(PRC_WRITE_MARKUP_FONT_NAME);
+        if (prc_bitwrite_uint32(ctx, s, 1) != 0) goto fail;                          /* font_keys_count */
+        if (prc_bitwrite_string(ctx, s, &font_name) != 0) goto fail;                 /* font_name */
+        if (prc_bitwrite_uint32(ctx, s, PRC_WRITE_MARKUP_FONT_CHARSET) != 0) goto fail; /* character_set */
+        if (prc_bitwrite_uint32(ctx, s, 1) != 0) goto fail;                          /* key_count */
+        if (prc_bitwrite_uint32(ctx, s, PRC_WRITE_MARKUP_FONT_SIZE) != 0) goto fail; /* font_size */
+        if (prc_bitwrite_uint8(ctx, s, PRC_WRITE_MARKUP_FONT_ATTRIBUTES) != 0) goto fail; /* font_attributes */
+    }
 
     /* colors -- prc_parse_rgb(..., has_alpha=false): 3 doubles/entry, no alpha */
     if (prc_bitwrite_uint32(ctx, s, tables->color_count) != 0) goto fail;

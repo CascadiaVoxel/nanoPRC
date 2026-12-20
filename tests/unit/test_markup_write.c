@@ -27,6 +27,7 @@
 #include "prc_test.h"
 #include "prc_api.h"
 #include "prc_context.h"
+#include "prc_data.h"
 
 static const char *TEST_FILENAME = "test_markup_write.prc";
 
@@ -255,6 +256,21 @@ main(void)
         PRC_ASSERT(text.text_height == 8.0);
         PRC_ASSERT_EQ(text.mode, PRC_API_TEXT_FRAME_DRAW_MODE);
         PRC_ASSERT(text.origin[0] == 5.0 && text.origin[1] == 5.0 && text.origin[2] == 0.0);
+    }
+
+    printf("  sub-case: a markup with text has the font its text selects, which Acrobat needs\n");
+    {
+        const prc_data *pd = (const prc_data *)data;
+        const prc_markup_serialization_helper *help;
+
+        PRC_ASSERT(pd->file_structure_count >= 1);
+        PRC_ASSERT_NOT_NULL(pd->file_struct[0].globals);
+        help = &pd->file_struct[0].globals->global_data.serialize_help;
+        PRC_ASSERT_EQ(help->font_keys_count, 1u);
+        PRC_ASSERT_NOT_NULL(help->font_keys_of_font[0].font_name.string);
+        PRC_ASSERT(strcmp((const char *)help->font_keys_of_font[0].font_name.string, "Arial") == 0);
+        PRC_ASSERT_EQ(help->font_keys_of_font[0].key_count, 1u);
+        PRC_ASSERT_EQ(help->font_keys_of_font[0].font_key_list[0].font_size, 11u);
     }
 
     prc_api_release_data(ctx, data, tesses, num_tess, NULL, 0, NULL, 0, model_tree);

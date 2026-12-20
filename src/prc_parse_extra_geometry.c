@@ -575,6 +575,7 @@ prc_parse_hcg_composite_curve(prc_context *ctx, prc_bit_state *bit_state,
 {
     int code;
     uint32_t k;
+    uint8_t saved_is_a_compressed_face;
 
     /* There is an opp optional item in the spec with regard to the tag */
     if (read_tag)
@@ -645,6 +646,10 @@ prc_parse_hcg_composite_curve(prc_context *ctx, prc_bit_state *bit_state,
             return PRC_ERROR_PARSE;
         }
         compressed_data->curve_nesting_depth++;
+        /* A curve within a composite curve has its start and end stored as points, not vertices,
+           even in a compressed brep (the composite's own start and end are vertices) */
+        saved_is_a_compressed_face = compressed_data->is_a_compressed_face;
+        compressed_data->is_a_compressed_face = 0;
 
         for (k = 0; k < data->number_of_curves; k++)
         {
@@ -653,10 +658,12 @@ prc_parse_hcg_composite_curve(prc_context *ctx, prc_bit_state *bit_state,
             if (code < 0)
             {
                 prc_error(ctx, code, "Failed in prc_parse_ref_or_compressed_curve\n");
+                compressed_data->is_a_compressed_face = saved_is_a_compressed_face;
                 compressed_data->curve_nesting_depth--;
                 return code;
             }
         }
+        compressed_data->is_a_compressed_face = saved_is_a_compressed_face;
         compressed_data->curve_nesting_depth--;
     }
     return 0;

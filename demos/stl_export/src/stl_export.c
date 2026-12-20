@@ -80,7 +80,8 @@ static int g_skip_hidden = 0;
 
 /* --quality fast|medium|exact: how finely exact geometry is tessellated (prc_api_set_exact_geom_quality). Left at the
    library's default (FAST) without the option. --exact-geom-only builds every part's triangles from its exact geometry
-   and ignores stored tessellations, to see what the exact geometry gives. */
+   and ignores stored tessellations, to see what the exact geometry gives; a part that has only a stored
+   tessellation (no faces in its exact geometry) is therefore left out. */
 static int g_have_quality = 0;
 static prc_api_quality g_quality = PRC_API_QUALITY_FAST;
 static int g_exact_geom_only = 0;
@@ -605,7 +606,8 @@ int main(int argc, char *argv[])
                         "                     entity reference), not only those marked removed\n"
                         "  --quality LEVEL    how finely geometry stored only as exact geometry is tessellated;\n"
                         "                     fast (the default), medium or exact\n"
-                        "  --exact-geom-only  tessellate every part from its exact geometry, ignoring stored tessellations\n");
+                        "  --exact-geom-only  tessellate every part from its exact geometry, ignoring stored tessellations\n"
+                        "                     (a part that has only a stored tessellation is left out)\n");
         return 1;
     }
 

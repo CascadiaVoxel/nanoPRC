@@ -1048,7 +1048,10 @@ PRC_EXPORT int prc_api_quality_from_string(const char *name, prc_api_quality *qu
  * @param exact_geom_only If non-zero, ignore all stored tessellation data and
  *        build every RI's tessellation from its exact geometry instead, even
  *        for RIs that have stored tessellation data. Useful for debugging the
- *        exact geometry tessellation path in isolation.
+ *        exact geometry tessellation path in isolation. A part whose
+ *        tessellation is stored but whose exact geometry has no faces (a
+ *        body that is empty, or a part with no body) is left out, since
+ *        there is nothing to build it from.
  * @return 0 on success, negative PRC_API_ERROR_* code on failure.
  */
 PRC_EXPORT int prc_api_get_number_tessellations(prc_context *ctx, prc_api_data data, prc_api_product *modeltree, uint32_t *num_tess, uint32_t *num_line_tess, uint32_t *num_exact_geom_tess, uint8_t exact_geom_only);

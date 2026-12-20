@@ -1549,7 +1549,8 @@ PYBIND11_MODULE(_core, m) {
              "Create the model tree and return its root node.")
         .def_property("exact_geom_only", &Document::exact_geom_only, &Document::set_exact_geom_only,
              "If True, tessellation is always rebuilt from exact geometry, even for RIs that also "
-             "have stored tessellation data. Must be set before tessellations are accessed.")
+             "have stored tessellation data. A part that has only stored tessellation (no faces in its exact "
+             "geometry) is left out. Must be set before tessellations are accessed.")
         .def("tessellation_counts", &Document::tessellation_counts,
              "Return a tuple (num_tess, num_line_tess) after the model tree exists.")
            .def("exact_geometry_tessellation_count", &Document::exact_geometry_tessellation_count,

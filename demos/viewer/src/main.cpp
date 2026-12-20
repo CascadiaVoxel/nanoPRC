@@ -590,7 +590,8 @@ int main(int argc, char *argv[])
     /* Parse args: first non-option is file, --batch/--headless enable batch mode,
        --output specifies PNG output, --MemoryLeak enables leak-based exit code,
        --exact-geom-only forces tessellation to be rebuilt from exact geometry
-       only (ignoring any stored tessellation data), for debugging. */
+       only (ignoring any stored tessellation data), for debugging; a part that has
+       only a stored tessellation is left out. */
     for (int i = 1; i < argc; ++i)
     {
         if (strcmp(argv[i], "--batch") == 0 || strcmp(argv[i], "--headless") == 0)

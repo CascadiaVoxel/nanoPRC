@@ -2140,6 +2140,7 @@ prc_construct_loop_from_iso_curves(prc_context *ctx, prc_content_compressed_face
 
     uint8_t deduce_curve3 = face->iso_face.third_trim_curve_is_not_yet_saved;
     uint8_t deduce_curve4 = face->iso_face.fourth_trim_curve_is_not_yet_saved;
+    uint8_t is_degenerate_face = 0;
 
     /* 1. Load the first two curves (always explicitly provided or referenced) */
     code = prc_get_compressed_curve(ctx, &face->iso_face.first_trim_curve,
@@ -2186,7 +2187,10 @@ prc_construct_loop_from_iso_curves(prc_context *ctx, prc_content_compressed_face
             prc_error(ctx, PRC_ERROR_PARSE, "IsoNURBS trim curve used before its IsoNURBS face gave it ends\n");
             return PRC_ERROR_PARSE;
         }
-        return 1; /* Degenerate zero-area ISO face: signal caller to skip */
+        /* The face has no area and is not drawn, but it still owns the placeholders of
+           its third and fourth curves, and a face later in the file may reference one of
+           them. Go on to deduce them, and signal the skip after that */
+        is_degenerate_face = 1;
     }
 
     /* A referenced curve normally runs against its stored direction, but one
@@ -2416,6 +2420,11 @@ prc_construct_loop_from_iso_curves(prc_context *ctx, prc_content_compressed_face
                 curve_deduced[3] = 1;
             }
         }
+    }
+
+    if (is_degenerate_face)
+    {
+        return 1; /* Degenerate zero-area ISO face: signal caller to skip */
     }
 
     /* 4. Assemble the synthetic loop */

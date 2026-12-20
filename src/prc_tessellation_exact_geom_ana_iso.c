@@ -1113,25 +1113,30 @@ prc_decompress_knot_vector(prc_context *ctx, uint32_t degree, uint32_t num_contr
 
     if (comp_knot_vector->is_uniform)
     {
-        /* Clamped uniform knot vector construction (0.0 at start, 1.0 at end) */
-        /* First (degree + 1) entries are 0.0 */
-        for (i = 0; i <= degree; i++)
-        {
-            output_knot_vector[i] = 0.0;
-        }
+        /* Uniform: the distinct knots are equally spaced from 0.0 to 1.0, and each
+           is repeated by its stored multiplicity (4 3 4 on 7 control points of
+           degree 3 gives 0 0 0 0 .5 .5 .5 1 1 1 1, the knots of a circle in
+           two cubic arcs; ignoring the multiplicities gave a uniform B-spline
+           with the same control points, which is not a circle). */
+        uint32_t knot_pos = 0;
 
-        /* Inner uniform steps */
-        uint32_t num_inner_steps = num_control_points - degree;
-        for (i = 1; i < num_inner_steps; i++)
+        if (number_stored_knots < 2)
         {
-            double value = (double)i / (double)num_inner_steps;
-            output_knot_vector[degree + i] = value;
+            prc_error(ctx, PRC_ERROR_PARSE, "Invalid number of stored knots in decompression\n");
+            return PRC_ERROR_PARSE;
         }
-
-        /* Last (degree + 1) entries are 1.0 */
-        for (i = num_control_points; i < total_knots; i++)
+        for (i = 0; i < number_stored_knots; i++)
         {
-            output_knot_vector[i] = 1.0;
+            double value = (double)i / (double)(number_stored_knots - 1);
+
+            for (j = 0; j < mult_array[i].multiplicity && knot_pos < total_knots; j++)
+            {
+                output_knot_vector[knot_pos++] = value;
+            }
+        }
+        while (knot_pos < total_knots)
+        {
+            output_knot_vector[knot_pos++] = 1.0;
         }
         return 0;
     }

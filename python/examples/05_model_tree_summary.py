@@ -1,3 +1,4 @@
+
 """Create and print a simple model-tree summary from a PRC/PDF file.
 
 Run:
@@ -10,19 +11,20 @@ import argparse
 
 import nanoprc_py
 
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Print model tree information for a nanoprc_py document")
     parser.add_argument("path", help="Path to input PRC/PDF file")
     return parser.parse_args()
 
-
 def print_node(node: nanoprc_py.ModelNode, indent: int = 0) -> None:
     prefix = " " * indent
-    print(f"{prefix}- {node.name} (model={node.is_model}, children={node.num_children}, markups={node.num_markups}, has_part={node.has_part})")
+    print(
+    f"{prefix}- {node.name} (model={node.is_model}, visible={node.visible}, "
+    f"removed={node.is_removed}, children={node.num_children}, "
+    f"markups={node.num_markups}, has_part={node.has_part})"
+    )
     for child in node.children():
         print_node(child, indent + 2)
-
 
 def main() -> int:
     args = parse_args()
@@ -40,7 +42,6 @@ def main() -> int:
     tess_counts = doc.tessellation_counts()
     print(f"Tessellation counts: tess={tess_counts[0]}, line_tess={tess_counts[1]}")
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

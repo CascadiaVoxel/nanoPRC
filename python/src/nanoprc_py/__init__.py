@@ -108,12 +108,48 @@ PRC_API_TESS_3D_Wire = getattr(_core_mod, "PRC_API_TESS_3D_Wire", 3)
 PRC_API_TESS_3D_Wire_Extra = getattr(_core_mod, "PRC_API_TESS_3D_Wire_Extra", 4)
 PRC_API_TESS_MarkUp = getattr(_core_mod, "PRC_API_TESS_MarkUp", 5)
 PRC_API_EXACT_GEOM = getattr(_core_mod, "PRC_API_EXACT_GEOM", 6)
+PRC_API_WRITE_TESS_KIND_MARKUP = getattr(_core_mod, "PRC_API_WRITE_TESS_KIND_MARKUP", 3)
+
+# Functions
+get_version = getattr(_core_mod, "get_version", None)
+quality_from_string = getattr(_core_mod, "quality_from_string", None)
+pdf_view_from_bounds = getattr(_core_mod, "pdf_view_from_bounds", None)
+
+# Enums
+Quality = getattr(_core_mod, "Quality", None)
+PdfMatchKind = getattr(_core_mod, "PdfMatchKind", None)
+TextureKind = getattr(_core_mod, "TextureKind", None)
+TextBlockMode = getattr(_core_mod, "TextBlockMode", None)
+WriteTextureFormat = getattr(_core_mod, "WriteTextureFormat", None)
+WriteTextureFunction = getattr(_core_mod, "WriteTextureFunction", None)
+WriteTextureWrap = getattr(_core_mod, "WriteTextureWrap", None)
+WriteTextureKind = getattr(_core_mod, "WriteTextureKind", None)
+WriteMarkupBlock = getattr(_core_mod, "WriteMarkupBlock", None)
+WriteMarkupElementKind = getattr(_core_mod, "WriteMarkupElementKind", None)
+WriteMarkupBehavior = getattr(_core_mod, "WriteMarkupBehavior", None)
+WriteMarkupType = getattr(_core_mod, "WriteMarkupType", None)
+
 
 __all__ = [
     "Context",
     "Document",
     "ModelNode",
     "View",
+    "get_version",
+    "quality_from_string",
+    "pdf_view_from_bounds",
+    "Quality",
+    "PdfMatchKind",
+    "TextureKind",
+    "TextBlockMode",
+    "WriteTextureFormat",
+    "WriteTextureFunction",
+    "WriteTextureWrap",
+    "WriteTextureKind",
+    "WriteMarkupBlock",
+    "WriteMarkupElementKind",
+    "WriteMarkupBehavior",
+    "WriteMarkupType",
     "PRC_API_ERROR_MEMORY",
     "PRC_API_ERROR_PARAMETER",
     "PRC_API_ERROR_PARSER",
@@ -123,6 +159,7 @@ __all__ = [
     "PRC_API_WRITE_TESS_KIND_TRIANGLES",
     "PRC_API_WRITE_TESS_KIND_WIRE",
     "PRC_API_WRITE_TESS_KIND_COMPRESSED",
+    "PRC_API_WRITE_TESS_KIND_MARKUP",
     "PRC_API_TESS_UNKNOWN",
     "PRC_API_TESS_3D",
     "PRC_API_TESS_3D_Compressed",

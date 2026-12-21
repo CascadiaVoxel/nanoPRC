@@ -2116,6 +2116,17 @@ prc_emit_grid_all_triangles(prc_context *ctx, const prc_regular_grid *grid, uint
     return 0;
 }
 
+/* Whether a loop's winding counts as positive for the side it bounds: see side_by_axis */
+static int
+prc_wrapping_wind_is_positive(const prc_loop_samples *loop, uint8_t wrap_axis, int32_t wind)
+{
+    int positive = (wind > 0);
+
+    if (loop->side_by_axis && wrap_axis == 1)
+        positive = !positive;
+    return positive;
+}
+
 /* Finds where a loop that winds once around uv axis wrap_axis crosses the
    query point's own coordinate on that axis, and reports whether the query
    point is on the loop's material side there (interior-on-the-left
@@ -2154,7 +2165,7 @@ prc_wrapping_loop_side(const prc_loop_samples *loop, uint8_t wrap_axis, int32_t 
             double t = (ai1 != ai) ? (qa_shifted - ai) / (ai1 - ai) : 0.0;
             double b_curve = bi + t * (bi1 - bi);
 
-            return (wind > 0) ? (qb >= b_curve - eps) : (qb <= b_curve + eps);
+            return prc_wrapping_wind_is_positive(loop, wrap_axis, wind) ? (qb >= b_curve - eps) : (qb <= b_curve + eps);
         }
     }
 
@@ -2165,7 +2176,7 @@ prc_wrapping_loop_side(const prc_loop_samples *loop, uint8_t wrap_axis, int32_t 
             (wrap_axis ? loop->uv_samples[0].x : loop->uv_samples[0].y) :
             (wrap_axis ? loop->uv_samples[count].x : loop->uv_samples[count].y);
 
-        return (wind > 0) ? (qb >= b_curve - eps) : (qb <= b_curve + eps);
+        return prc_wrapping_wind_is_positive(loop, wrap_axis, wind) ? (qb >= b_curve - eps) : (qb <= b_curve + eps);
     }
 }
 
@@ -4011,7 +4022,7 @@ prc_subdivide_trim_boundary_triangle(prc_context *ctx, uint32_t num_loops, const
    {
        double qb = wrap_axis ? q.x : q.y;
        double b_curve = prc_eval_wrapping_loop_curve(loop, wrap_axis, q);
-       return (wind > 0) ? (qb - b_curve) : (b_curve - qb);
+       return prc_wrapping_wind_is_positive(loop, wrap_axis, wind) ? (qb - b_curve) : (b_curve - qb);
    }
 
    /* Clips one UV grid triangle against all wrapping loops using Sutherland-Hodgman
@@ -6996,7 +7007,9 @@ prc_unwrap_closed_nurbs_loop(prc_loop_samples *loop_samples, uint32_t loop_idx,
 /* A band of a surface that is periodic on both axes (a torus) is bounded by two loops that
    each wind once round the same axis, one winding the opposite way to the other. The side test
    (prc_wrapping_loop_side) takes the positive one to bound the band from below on the other
-   axis and the negative one from above, so the band is the stretch from one to the other, and
+   axis and the negative one from above, when the loops wind in u; when they wind in v it is the
+   other way round, the positive one is the upper edge (see side_by_axis), so the band is the
+   stretch from one to the other, and
    the two must be written as one stretch of that axis, inside the grid's domain [0, period).
    Each loop's other-axis coordinate was reduced on its own, so one can come out below 0 and
    the other at 0, which is not a stretch of the domain at all and keeps no grid point. This
@@ -7022,13 +7035,21 @@ prc_lift_wrapping_band(prc_loop_samples *loop_samples, uint32_t num_loops, int l
         if (along == 0 || across != 0 || loop_samples[k].num_samples == 0)
             continue;
         count++;
-        if (along > 0)
+        if ((along > 0) == (loops_wind_u != 0))
             lower = k;
         else
             upper = k;
     }
     if (count != 2 || lower == num_loops || upper == num_loops)
         return;
+
+    /* A pair of loops that wind in v bound the band between them, which is on the side of each that
+       is the reverse of the one that a pair winding in u has */
+    if (!loops_wind_u)
+    {
+        loop_samples[lower].side_by_axis = 1;
+        loop_samples[upper].side_by_axis = 1;
+    }
 
     b_lower = loops_wind_u ? loop_samples[lower].uv_samples[0].y : loop_samples[lower].uv_samples[0].x;
     b_upper = loops_wind_u ? loop_samples[upper].uv_samples[0].y : loop_samples[upper].uv_samples[0].x;

@@ -1,0 +1,89 @@
+name: npm-publish
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build_and_publish_npm:
+    name: Build & Publish WASM to npm
+    runs-on: ubuntu-latest
+    environment:
+      name: npm
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Set up Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+
+      - name: Install Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Ensure thirdparty dependencies are present
+        shell: bash
+        run: |
+          set -euo pipefail
+          GH="https://github.com"
+          [ -d thirdparty/zlib ] || git clone --depth 1 "${GH}/madler/zlib.git" thirdparty/zlib
+          [ -d thirdparty/SDL ] || git clone --depth 1 "${GH}/libsdl-org/SDL.git" thirdparty/SDL
+          [ -d thirdparty/imgui ] || git clone --depth 1 "${GH}/ocornut/imgui.git" thirdparty/imgui
+          [ -d thirdparty/MatrixUtil ] || git clone --depth 1 "${GH}/evrhel/MatrixUtil.git" thirdparty/MatrixUtil
+
+
+      - name: Configure and build WASM
+        shell: bash
+        run: |
+          set -euo pipefail
+          emcmake cmake -S . -B build-wasm -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DNANOPRC_BUILD_MOBILE_VIEWER=ON \
+            -DNANOPRC_BUILD_DEMOS=OFF \
+            -DNANOPRC_BUILD_TESTS=OFF
+          cmake --build build-wasm --target mobile_viewer
+
+      - name: Stage npm package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p npm-dist
+          cp wasm/package.json wasm/README.md LICENSE THIRD_PARTY_NOTICES.md npm-dist/
+          cp build-wasm/bin/mobile_viewer.js \
+             build-wasm/bin/mobile_viewer.wasm \
+             build-wasm/bin/mobile_viewer.data \
+             npm-dist/
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            cd npm-dist
+            npm version "${TAG_VERSION}" --no-git-tag-version --allow-same-version
+          fi
+
+      - name: Verify npm package contents
+        working-directory: npm-dist
+        run: |
+          npm pack --dry-run
+
+      - name: Publish to npm
+        working-directory: npm-dist
+        run: |
+          npm --version
+          npm publish --provenance --access public

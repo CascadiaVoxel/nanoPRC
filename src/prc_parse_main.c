@@ -505,13 +505,28 @@ prc_unique_id unique_id_application;
 prc_unsigned_int file_count;
 prc_uncomp_file* files;
 
+/* Read one length-prefixed block. end is one past the last byte the caller
+   owns; the length comes from the file, so it is checked against what is
+   left before it sizes an allocation or a copy. Returns NULL on failure. */
 static uint8_t*
-prc_parse_uncomp_file(prc_context *ctx, uint8_t *ptr, prc_uncomp_block *file)
+prc_parse_uncomp_file(prc_context *ctx, uint8_t *ptr, const uint8_t *end,
+                      prc_uncomp_block *file)
 {
-    uint32_t k;
-    int code;
-
+    if ((size_t)(end - ptr) < 4u)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE,
+            "File structure header ends inside an embedded block's length\n");
+        return NULL;
+    }
     ptr = prc_read_32bits_unsigned(ctx, ptr, &file->block_size);
+
+    if ((size_t)(end - ptr) < (size_t)file->block_size)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE,
+            "Embedded block of %lu bytes runs past the end of the file structure header\n",
+            (unsigned long)file->block_size);
+        return NULL;
+    }
 
     if (file->block_size > 0)
     {
@@ -528,13 +543,44 @@ prc_parse_uncomp_file(prc_context *ctx, uint8_t *ptr, prc_uncomp_block *file)
     return ptr;
 }
 
+/* Everything in a file structure header before its embedded blocks: the
+   3-byte signature, two uint32 versions, two 16-byte unique ids and the
+   uint32 file_count. */
+#define PRC_FILESTRUCT_HEADER_FIXED_BYTES (3u + 4u + 4u + 16u + 16u + 4u)
+
+/* Free a header that was only partly built. blocks_started is how many
+   entries of header->files may hold an allocation. */
+static void
+prc_discard_file_struct_header(prc_context *ctx, prc_file_structure_header *header,
+                               uint32_t blocks_started)
+{
+    uint32_t j;
+
+    for (j = 0; header->files != NULL && j < blocks_started; j++)
+    {
+        prc_free(ctx, header->files[j].block);
+    }
+    prc_free(ctx, header->files);
+    prc_free(ctx, header);
+}
+
+/* avail is the number of bytes from buff to the end of the file. Every read
+   is held to it: the offset that led here is checked only to lie inside the
+   file, and file_count and each block length are taken from the file. */
 prc_file_structure_header*
-prc_parse_filestruct_header(prc_context *ctx, uint8_t* buff)
+prc_parse_filestruct_header(prc_context *ctx, uint8_t* buff, size_t avail)
 {
     prc_file_structure_header* header;
     uint8_t* ptr;
+    const uint8_t* end = buff + avail;
     uint32_t k;
-    int code;
+
+    if (avail < PRC_FILESTRUCT_HEADER_FIXED_BYTES)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE,
+            "File structure header is cut short by the end of the file\n");
+        return NULL;
+    }
 
     if (buff[0] != 'P' || buff[1] != 'R' || buff[2] != 'C')
     {
@@ -558,18 +604,31 @@ prc_parse_filestruct_header(prc_context *ctx, uint8_t* buff)
     /* This is where the texture images are stored! Spec is wrong on the type of these */
     if (header->file_count > 0)
     {
+        /* Each block costs at least its 4-byte length, so a count the rest of
+           the file cannot hold is refused before it sizes an allocation. */
+        if (header->file_count > (size_t)(end - ptr) / 4u)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE,
+                "File structure header declares %lu embedded blocks; the file holds fewer\n",
+                (unsigned long)header->file_count);
+            prc_free(ctx, header);
+            return NULL;
+        }
         header->files = prc_calloc(ctx, header->file_count, sizeof(prc_uncomp_block));
         if (header->files == NULL)
         {
             prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate header->files\n");
+            prc_free(ctx, header);
             return NULL;
         }
         for (k = 0; k < header->file_count; k++)
         {
-            ptr = prc_parse_uncomp_file(ctx, ptr, &header->files[k]);
+            ptr = prc_parse_uncomp_file(ctx, ptr, end, &header->files[k]);
             if (ptr == NULL)
             {
-                prc_error(ctx, PRC_ERROR_MEMORY, "Failed in prc_parse_uncomp_file\n");
+                /* The callee has reported the cause. Entry k may hold an
+                   allocation too, if the failure came after it was made. */
+                prc_discard_file_struct_header(ctx, header, k + 1);
                 return NULL;
             }
         }
@@ -976,7 +1035,8 @@ prc_open_contents(prc_context *ctx, const char* infile)
                     return NULL;
                 }
                 ptr = &buff[header->file_info[k].section_offset[0]];
-                file_struct[k].header = prc_parse_filestruct_header(ctx, ptr);
+                file_struct[k].header = prc_parse_filestruct_header(ctx, ptr,
+                    size - (size_t)header->file_info[k].section_offset[0]);
 
                 /* The parser returns NULL for a header that does not start
                    with the "PRC" signature, and for one it cannot allocate or

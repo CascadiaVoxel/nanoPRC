@@ -545,6 +545,23 @@ static SDL_Window *createWindow(Config &config, bool show)
     return window;
 }
 
+/* Names the file in the window's title, so that several viewers open at once (a file and the same file rebuilt
+   from its exact geometry, say) can be told apart on the task bar and in the window frame. Only the file's own
+   name is used, not its folder, which would be cut off. exactGeomOnly is marked because it changes what is drawn */
+static void setWindowTitle(SDL_Window *window, const char *file, bool exactGeomOnly)
+{
+    const char *name = file;
+    char title[512];
+
+    for (const char *p = file; *p != '\0'; ++p)
+    {
+        if (*p == '/' || *p == '\\')
+            name = p + 1;
+    }
+    snprintf(title, sizeof title, "%s%s - nanoprc", name, exactGeomOnly ? " [exact geometry only]" : "");
+    SDL_SetWindowTitle(window, title);
+}
+
 static SDL_GLContext createGLContext(Config &config, SDL_Window *window)
 {
     SDL_GLContext gl = SDL_GL_CreateContext(window);
@@ -637,6 +654,7 @@ int main(int argc, char *argv[])
     initSDL();
 
     SDL_Window *window = createWindow(config, !batchMode);
+    setWindowTitle(window, file, exactGeomOnly);
     SDL_GLContext gl = createGLContext(config, window);
 
     SDL_GL_SetSwapInterval(1); // Force vsync

@@ -573,6 +573,64 @@ static SDL_GLContext createGLContext(Config &config, SDL_Window *window)
     return gl;
 }
 
+/* The model tree shows each part's name as the file has it, and files made in Chinese, Japanese and Korean CAD
+   systems have names in those scripts. ImGui's built-in font has only Latin glyphs and draws "?" for anything else.
+   Fonts that have the glyphs are far too large to ship with the viewer, so one is taken from the system's own fonts
+   and merged into the built-in one (the first of each group that exists). If none is found the built-in font is
+   used alone, as before. ImGui loads the glyphs of a merged font as they are first drawn, so no ranges are given */
+static bool mergeFirstFont(const char *dir, const char *const *names, const ImFontConfig *config)
+{
+    char path[512];
+    SDL_PathInfo info;
+
+    for (; *names != nullptr; ++names)
+    {
+        snprintf(path, sizeof path, "%s%s", dir, *names);
+        if (!SDL_GetPathInfo(path, &info) || info.type != SDL_PATHTYPE_FILE)
+            continue;
+        if (ImGui::GetIO().Fonts->AddFontFromFileTTF(path, 0.0f, config) != nullptr)
+            return true;
+    }
+    return false;
+}
+
+static void loadCjkFonts()
+{
+    ImGuiIO &io = ImGui::GetIO();
+    ImFontConfig merge;
+    char dir[256];
+
+    merge.MergeMode = true;
+    io.Fonts->AddFontDefault();
+
+#if defined(_WIN32)
+    const char *windir = SDL_getenv("WINDIR");
+    snprintf(dir, sizeof dir, "%s\\Fonts\\", windir != nullptr ? windir : "C:\\Windows");
+    static const char *const chineseJapanese[] = { "msyh.ttc", "msjh.ttc", "YuGothR.ttc", "meiryo.ttc", "simsun.ttc", nullptr };
+    static const char *const korean[] = { "malgun.ttf", nullptr };
+    mergeFirstFont(dir, chineseJapanese, &merge);
+    mergeFirstFont(dir, korean, &merge);
+#elif defined(__APPLE__)
+    static const char *const chineseJapanese[] = { "PingFang.ttc", "Hiragino Sans GB.ttc", "STHeiti Medium.ttc", nullptr };
+    static const char *const korean[] = { "AppleSDGothicNeo.ttc", nullptr };
+    snprintf(dir, sizeof dir, "/System/Library/Fonts/");
+    mergeFirstFont(dir, chineseJapanese, &merge);
+    mergeFirstFont(dir, korean, &merge);
+#else
+    static const char *const dirs[] = { "/usr/share/fonts/opentype/noto/", "/usr/share/fonts/noto-cjk/",
+        "/usr/share/fonts/truetype/noto/", "/usr/share/fonts/google-noto-cjk/", "/usr/share/fonts/truetype/wqy/",
+        "/usr/share/fonts/truetype/droid/", nullptr };
+    static const char *const names[] = { "NotoSansCJK-Regular.ttc", "wqy-microhei.ttc", "DroidSansFallbackFull.ttf", nullptr };
+    /* Noto CJK has all three scripts, so there is no separate group for Korean */
+    for (const char *const *d = dirs; *d != nullptr; ++d)
+    {
+        snprintf(dir, sizeof dir, "%s", *d);
+        if (mergeFirstFont(dir, names, &merge))
+            break;
+    }
+#endif
+}
+
 int main(int argc, char *argv[])
 {
     const char *file = nullptr;
@@ -643,6 +701,7 @@ int main(int argc, char *argv[])
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
+    loadCjkFonts();
     ImGui_ImplSDL3_InitForOpenGL(window, gl);
     ImGui_ImplOpenGL3_Init();
 

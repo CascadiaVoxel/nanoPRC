@@ -97,6 +97,7 @@ static bool _revealSelected = false;
 
 static void run(Config &config, SDL_Window *window, const char *file, bool headless = false, const char *output_file = NULL, bool memoryLeakCheck = false, bool exactGeomOnly = false);
 static void debugMenu(float time, float deltaTime);
+static void fitToView();
 static void applyAtmosphereToScene();
 
 struct PickResult
@@ -1089,6 +1090,10 @@ static void run(Config &config, SDL_Window *window, const char *file, bool headl
                 {
                 default:
                     break;
+                case SDL_SCANCODE_F:
+                    if (!ImGui::GetIO().WantTextInput)
+                        fitToView();
+                    break;
                 case SDL_SCANCODE_0:
                     _scene.normalDebugMode() = 0;
                     break;
@@ -1954,6 +1959,27 @@ static void applyAtmosphereToScene()
     sky->setSunTightness(_atmosphere.sunTightness);
 }
 
+/* Puts the whole model in view: undoes whatever the mouse has done to the model (rotation, zoom)
+   and moves the camera, keeping the direction it looks in, to where the model's bounding box
+   fits the window. Does nothing while the camera is travelling to another view. */
+static void fitToView()
+{
+    if (_scene.models() == nullptr || _scene.mumProducts() == 0)
+        return;
+    if (_camera.getCurrentViewIndex() != _camera.getNewViewIndex())
+        return;
+
+    Vector3 bMin = _scene.bboxMin();
+    Vector3 bMax = _scene.bboxMax();
+    if (!(std::isfinite(bMin.x) && std::isfinite(bMin.y) && std::isfinite(bMin.z) &&
+        std::isfinite(bMax.x) && std::isfinite(bMax.y) && std::isfinite(bMax.z) &&
+        bMax.x >= bMin.x && bMax.y >= bMin.y && bMax.z >= bMin.z))
+        return;
+
+    _scene.models()[0].setModel(Matrix4(1.0f));
+    _camera.fitToBounds(bMin, bMax);
+}
+
 static void debugMenu(float time, float deltaTime)
 {
     /* Debug menu */
@@ -1997,6 +2023,8 @@ static void debugMenu(float time, float deltaTime)
             ImGui::SliderInt("Normal Debug Mode", &_scene.normalDebugMode(), 0, 7);
             ImGui::Text("Hotkeys: 0=Off, 1=Normal RGB, 2=Normal Length, 3=Degenerate Mask, 4=Branch, 5=Front/Back, 6=Raw Normal, 7=Geom vs Imported");
             ImGui::Text("Triangle Pick: Ctrl+LeftClick (prints vertices/normals)");
+            if (ImGui::Button("Fit to View (F)"))
+                fitToView();
 
             ImGui::EndTabItem();
         }

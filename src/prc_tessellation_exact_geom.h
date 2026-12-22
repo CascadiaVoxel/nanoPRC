@@ -214,6 +214,11 @@ typedef struct prc_loop_samples_s
        uv mapping, both of which are numerically unstable or meaningless for
        a degenerate single point */
     uint8_t is_point_loop;
+    /* Set for the two loops of a band of a torus that wind in v. A loop travelling in the increasing
+       direction of u has the material on its left at larger v, but one travelling in the increasing
+       direction of v has it at smaller u, so for these loops the side that a positive winding bounds
+       is the reverse of the one a loop that winds in u bounds. A single loop that winds is not marked */
+    uint8_t side_by_axis;
 } prc_loop_samples;
 
 /* Marks the outer loop of a planar face from how its loops nest in uv; with allow_regions

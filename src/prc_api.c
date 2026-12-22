@@ -589,7 +589,6 @@ prc_api_set_transform(prc_context *ctx, prc_api_transform *location,
         return PRC_ERROR_MEMORY;
     }
 
-    uint8_t other_flags_set = 0;
     double *matrix = location->matrix;
     location->is_identity = 0;
 
@@ -636,8 +635,6 @@ prc_api_set_transform(prc_context *ctx, prc_api_transform *location,
             matrix[8] = prc_trans->cartesian.non_ortho_matrix[2].x;
             matrix[9] = prc_trans->cartesian.non_ortho_matrix[2].y;
             matrix[10] = prc_trans->cartesian.non_ortho_matrix[2].z;
-
-            other_flags_set = 1;
         }
 
         if (behavior & PRC_TRANSFORMATION_Rotate)
@@ -666,24 +663,19 @@ prc_api_set_transform(prc_context *ctx, prc_api_transform *location,
             matrix[8] = z_axis.x;
             matrix[9] = z_axis.y;
             matrix[10] = z_axis.z;
-
-            other_flags_set = 1;
         }
 
         if (behavior & PRC_TRANSFORMATION_NonUniformScale)
         {
-            if (other_flags_set)
+            /* Each column of the 3x3 part is multiplied by its factor: mat(i,0) is x, mat(i,1) is y and
+               mat(i,2) is z, for i in 0..2. matrix[] is column-major, so column c is matrix[4 * c + i].
+               Scaling only the diagonal, as this once did, leaves the rest of each column unscaled when a
+               rotation or a non-orthogonal matrix is also present. */
+            for (int i = 0; i < 3; i++)
             {
-                matrix[0] = matrix[0] * prc_trans->cartesian.non_uniform_scale.x;
-                matrix[5] = matrix[5] * prc_trans->cartesian.non_uniform_scale.y;
-                matrix[10] = matrix[10] * prc_trans->cartesian.non_uniform_scale.z;
-            }
-            else
-            {
-                matrix[0] = prc_trans->cartesian.non_uniform_scale.x;
-                matrix[5] = prc_trans->cartesian.non_uniform_scale.y;
-                matrix[10] = prc_trans->cartesian.non_uniform_scale.z;
-                other_flags_set = 1;
+                matrix[i] *= prc_trans->cartesian.non_uniform_scale.x;
+                matrix[4 + i] *= prc_trans->cartesian.non_uniform_scale.y;
+                matrix[8 + i] *= prc_trans->cartesian.non_uniform_scale.z;
             }
         }
 
@@ -698,9 +690,11 @@ prc_api_set_transform(prc_context *ctx, prc_api_transform *location,
 
         if (behavior & PRC_TRANSFORMATION_Scale)
         {
-            for (int i = 0; i < 11; i++)
+            /* The 3x3 submatrix only; the bottom row is the homogeneous coordinate, which is not scaled */
+            for (int c = 0; c < 3; c++)
             {
-                matrix[i] = matrix[i] * prc_trans->cartesian.scale;
+                for (int i = 0; i < 3; i++)
+                    matrix[4 * c + i] *= prc_trans->cartesian.scale;
             }
         }
     }

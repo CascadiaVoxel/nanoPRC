@@ -115,6 +115,7 @@ public:
     double getCurrentViewCenterOrbitZ(void);
     Matrix4 getCurrentViewCameraMatrix(void);
     void upDateView(Product &product);
+    void fitToBounds(const Vector3 &boxMin, const Vector3 &boxMax);
 
     constexpr void setNewViewIndex(uint32_t index) { _newViewIndex = index; }
     constexpr void setCurrentViewIndex(uint32_t index) { _currentViewIndex = index; }

@@ -428,6 +428,58 @@ void Camera::upDateView(Product &product)
 }
 
 
+/* Moves the camera, keeping the direction it looks in, to where the whole box is in view with a
+   margin round it: along the view axis for a perspective view, and by the size of the view
+   volume for an orthographic one. The box must be in the space the camera is in (the root
+   product's model matrix is identity). Call update() afterwards. */
+void Camera::fitToBounds(const Vector3 &boxMin, const Vector3 &boxMax)
+{
+    constexpr float kMargin = 1.1f;
+    Vector3 center = (boxMin + boxMax) * 0.5f;
+    float halfW = 0.0f, halfH = 0.0f, halfD = 0.0f;
+    float aspect = (_aspect > 1e-5f) ? _aspect : 1.0f;
+    float tanV = std::tan(mutil::radians(_fov) * 0.5f);
+    float tanH = tanV * aspect;
+    float depthNeeded = 0.0f; /* how far the camera must be from the centre, for the corners to fit the view */
+
+    /* The camera's axes for its current orientation, which update() would give */
+    Vector3 front = mutil::normalize(mutil::rotatevector(_orientation, Vector3(0.0f, 0.0f, 1.0f)));
+    Vector3 up = mutil::normalize(mutil::rotatevector(_orientation, Vector3(0.0f, 1.0f, 0.0f)));
+    Vector3 right = mutil::normalize(mutil::cross(front, up));
+
+    for (int c = 0; c < 8; ++c)
+    {
+        Vector3 d((c & 1) ? boxMax.x : boxMin.x, (c & 2) ? boxMax.y : boxMin.y, (c & 4) ? boxMax.z : boxMin.z);
+        d = d - center;
+        halfW = std::max(halfW, std::fabs(mutil::dot(d, right)));
+        halfH = std::max(halfH, std::fabs(mutil::dot(d, up)));
+        halfD = std::max(halfD, std::fabs(mutil::dot(d, front)));
+        depthNeeded = std::max(depthNeeded, std::max(std::fabs(mutil::dot(d, right)) / tanH, std::fabs(mutil::dot(d, up)) / tanV) * kMargin - mutil::dot(d, front));
+    }
+
+    float dist;
+
+    if (_isOrthographic)
+    {
+        float half = std::max(std::max(halfH, halfW / aspect), 1e-4f) * kMargin;
+        setOrthoSize(half);
+        clearExplicitOrthoSize();
+        dist = halfD * kMargin + 1e-3f;
+    }
+    else
+    {
+        dist = std::max(depthNeeded, halfD * 1.1f + 1e-3f);
+        float nearestGap = dist - halfD;
+        if (nearestGap < _near)
+            _near = std::max(nearestGap * 0.5f, 1e-4f);
+        if (dist + halfD > _far)
+            _far = (dist + halfD) * 2.0f;
+    }
+
+    _position = center - front * dist;
+    update();
+}
+
 void Camera::setView(int index)
 {
     if (index < 0 || index >= (int)_numViews)

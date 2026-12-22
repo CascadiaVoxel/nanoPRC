@@ -71,6 +71,11 @@ typedef struct prc_write_global_tables_s
     prc_graph_style     *styles;
     uint32_t             style_count, style_cap;
 
+    /* Line patterns: the dash and gap lengths a line stipple names through a style. The lengths are copied
+       into each entry and owned by these tables. */
+    prc_graph_line_pattern *line_patterns;
+    uint32_t             line_pattern_count, line_pattern_cap;
+
     /* Embedded uncompressed files, written into the file-structure header
        rather than the globals section. This is where raster images live: a
        prc_graph_picture above carries only format and dimensions, and points
@@ -126,6 +131,16 @@ uint32_t prc_write_add_item_style(prc_context *ctx, prc_write_global_tables *tab
 
 uint32_t prc_write_style_add(prc_context *ctx, prc_write_global_tables *tables,
     const prc_graph_style *style);
+
+/* A line pattern of `count` (>= 2) alternating dash and gap lengths, deduplicated on the lengths. Returns the
+   1-based biased index, or 0 on error. */
+uint32_t prc_write_line_pattern_add(prc_context *ctx, prc_write_global_tables *tables,
+    const double *lengths, uint32_t count);
+
+/* The style a line stipple of that pattern names: no colour, material or transparency of its own, only the
+   pattern (so it does not change what the line is drawn in). Returns the 1-based biased style index, or 0. */
+uint32_t prc_write_line_stipple_style_add(prc_context *ctx, prc_write_global_tables *tables,
+    const double *lengths, uint32_t count);
 
 /* No deduplication. For PNG/JPEG, `picture->data` is parsed here (validating
    the PNG signature/IHDR chunk or the JPEG SOI marker + a scanned SOF

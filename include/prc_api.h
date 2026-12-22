@@ -1929,6 +1929,26 @@ typedef struct prc_api_write_markup_element_s
     uint8_t has_line_width;
     double line_width;
 
+    /** STROKE only: 1 to draw this stroke as dashes, with the Line Stipple entity (extra-data type 12) in the
+        form of the entity's own description: one inner code, a line style counted from 1, to start the
+        stipple, and none to end it. That is the form Adobe Acrobat draws (Datalogics' mkpstip files,
+        10 December 2026); the other form the standard shows, 10 doubles and no inner code, Acrobat reads and
+        draws no dashes for. Consecutive strokes with the same stipple share one start and end. Only with
+        block == PRC_API_WRITE_MARKUP_NO_BLOCK: the stipple is not written inside a billboard block.
+        Adobe Acrobat (26.003.22110) gave every stroke the same dashes when several strokes with different
+        stipples shared one markup tessellation, and gave each its own pattern when each stroke had a
+        tessellation and a markup of its own. To get different patterns in Acrobat, write one markup per
+        stroke. */
+    uint8_t has_line_stipple;
+    /** With has_line_stipple: the dash and gap lengths, alternately, of the line pattern the stipple names
+        (a line pattern and a style naming it are added to the file; patterns with the same lengths share
+        one). num_stipple_lengths is at least 2, the lengths are not negative and do not all vanish. Acrobat
+        takes only the proportions of the lengths and fits about 29 repeats of the pattern to each segment,
+        whatever its length. NULL and 0 write the start with line style 0, which Acrobat draws as a dash and
+        a gap of equal length of its own. */
+    const double *stipple_lengths;
+    uint32_t num_stipple_lengths;
+
     /** PRC_API_WRITE_MARKUP_NO_BLOCK, or one of the three billboard blocks;
         see prc_api_write_markup_block_t. Required (non-NO_BLOCK) for TEXT. */
     prc_api_write_markup_block_t block;

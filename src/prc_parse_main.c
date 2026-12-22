@@ -978,6 +978,26 @@ prc_open_contents(prc_context *ctx, const char* infile)
                 ptr = &buff[header->file_info[k].section_offset[0]];
                 file_struct[k].header = prc_parse_filestruct_header(ctx, ptr);
 
+                /* The parser returns NULL for a header that does not start
+                   with the "PRC" signature, and for one it cannot allocate or
+                   read. The offset above is only known to lie inside the file,
+                   not to point at a header, so a corrupt offset reaches here
+                   with no header and the version test below would dereference
+                   NULL. */
+                if (file_struct[k].header == NULL)
+                {
+                    prc_error(ctx, PRC_ERROR_PARSE,
+                        "File structure %u has no valid header at offset %llu\n",
+                        (unsigned)k,
+                        (unsigned long long)header->file_info[k].section_offset[0]);
+                    prc_free(ctx, buff);
+                    output->header = header;
+                    output->file_struct = file_struct;
+                    output->file_structure_count = k + 1;
+                    prc_release_data(ctx, output);
+                    return NULL;
+                }
+
                 if (file_struct[k].header->min_vers_for_read > ctx->internal.reader_version)
                 {
                     prc_error(ctx, PRC_FILE_VERS, "File version not supported\n");

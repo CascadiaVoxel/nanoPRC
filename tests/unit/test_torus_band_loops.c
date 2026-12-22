@@ -148,6 +148,22 @@ main(void)
     prc_free(ctx, loops[0].uv_samples);
     prc_free(ctx, loops[1].uv_samples);
 
+    /* The same band with its lower edge at the seam, where the angle comes out a hair below a whole turn
+       (here 3e-14 under 2 * pi) and not at 0. The band is pi / 2 wide from there, and the lower edge has to
+       be put at the start of the domain, not left at the far end where the band would lie wholly outside
+       the grid and no cell would be inside it */
+    make_meridian(&loops[0], pts_a, 3.0, 1.0, -3e-14, 0);
+    make_meridian(&loops[1], pts_b, 3.0, 1.0, PI / 2.0 - 3e-14, 1);
+
+    PRC_ASSERT_EQ(prc_map_loops_to_surface(ctx, NULL, 0, &surface, 2, loops), 0);
+    va = loops[0].uv_samples[0].x;
+    vb = loops[1].uv_samples[0].x;
+    PRC_ASSERT(va > -1e-9 && va < 1e-9);
+    PRC_ASSERT_NEAR(vb - va, PI / 2.0, 1e-6);
+
+    prc_free(ctx, loops[0].uv_samples);
+    prc_free(ctx, loops[1].uv_samples);
+
     PRC_ASSERT_EQ(prc_api_release_context(ctx), 0);
     PRC_TEST_END;
 }

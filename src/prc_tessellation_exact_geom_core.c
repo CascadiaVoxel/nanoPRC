@@ -7110,7 +7110,10 @@ prc_lift_wrapping_band(prc_loop_samples *loop_samples, uint32_t num_loops, int l
     b_lower = loops_wind_u ? loop_samples[lower].uv_samples[0].y : loop_samples[lower].uv_samples[0].x;
     b_upper = loops_wind_u ? loop_samples[upper].uv_samples[0].y : loop_samples[upper].uv_samples[0].x;
 
-    shift_lower = -period * floor(b_lower / period);
+    /* A loop at the seam can come out a hair below the period (3e-14 in one file, from the wrapping of the
+       angle) and not at 0; floor would leave it at the far end, the band would lie wholly in the next period,
+       and no grid point would be inside it. A tolerance puts it at the start of the domain, a hair below 0 */
+    shift_lower = -period * floor((b_lower + 1e-9 * period) / period);
     b_lower += shift_lower;
     shift_upper = period * ceil((b_lower - b_upper - 1e-9) / period);
     if (shift_lower == 0.0 && shift_upper == 0.0)

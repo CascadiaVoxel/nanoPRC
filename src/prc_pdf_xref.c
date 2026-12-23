@@ -118,6 +118,18 @@ pdf_parse_xref_non_compressed(prc_context *ctx, uint8_t *pdf_buff_in,
             prc_error(ctx, PRC_ERROR_PARSE, "Failed to find number of objects in PDF file\n");
             return PRC_ERROR_PARSE;
         }
+
+        /* Every entry takes PDF_XREF_ENTRY_LENGTH bytes before the trailer, so a
+           count larger than that, or a running total that the table cannot
+           hold, is refused. This also keeps the total from wrapping, and the
+           loop below from running on a count near the largest 32-bit number. */
+        if ((uint64_t)xref_num_objects > (uint64_t)(xref_end - ptr) / PDF_XREF_ENTRY_LENGTH ||
+            (uint64_t)total_xref_objects + xref_num_objects >
+                (uint64_t)(xref_end - ptr_start) / PDF_XREF_ENTRY_LENGTH)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Number of xref entries is larger than the xref table in PDF file\n");
+            return PRC_ERROR_PARSE;
+        }
         total_xref_objects += xref_num_objects;
 
         /* Skip over xref_num_objects lines */
@@ -180,6 +192,18 @@ pdf_parse_xref_non_compressed(prc_context *ctx, uint8_t *pdf_buff_in,
             if (strncmp((char *)ptr, PDF_TRAILER_NAME, PDF_TRAILER_NAME_LEN) == 0)
             {
                 break;
+            }
+
+            /* The second pass finds subsections and entries by a different rule
+               than the first, so do not trust that it agrees with the count
+               the array was sized from: stay inside the array, and inside the
+               table, for every entry written and read. */
+            if (object_count >= total_xref_objects || ptr >= xref_end ||
+                (size_t)(xref_end - ptr) < PDF_XREF_ENTRY_LENGTH)
+            {
+                prc_error(ctx, PRC_ERROR_PARSE, "Xref entries run past the xref table in PDF file\n");
+                code = PRC_ERROR_PARSE;
+                goto fail;
             }
             code = sscanf((const char*) ptr, "%u %u", &object_byte_offset, &object_generation_num);
             if (code != 2)

@@ -309,6 +309,18 @@ prc_bitread_count_fits(const prc_bit_state *state, uint64_t count)
     return count <= (uint64_t)state->bit_count && count <= UINT32_MAX;
 }
 
+/* Whether count elements of bits_each bits each can still be read: they must fit in the bits the stream has left.
+   The count is a 32-bit number the file chose, so it is divided out in 64 bits. prc_bitread_count_fits above
+   allows one bit to an element, so a count a little under the bits left passes it even when each element takes
+   eight or sixteen. */
+static int
+prc_bitread_elements_fit(const prc_bit_state *state, uint64_t count, uint64_t bits_each)
+{
+    if (state->bit_count <= 0)
+        return count == 0;
+    return count <= (uint64_t)state->bit_count / bits_each;
+}
+
 double
 prc_bitread_double(prc_context *ctx, prc_bit_state *state)
 {
@@ -972,6 +984,10 @@ prc_bitread_character_array(prc_context *ctx, prc_bit_state *state, uint32_t *da
     uint32_t huffman_array_size;
     uint32_t array_size;
 
+    /* Every way out that returns no data reports a size of zero, so a caller that reads the size after a failed
+       read never sees what it held before. The Huffman decoder leaves it alone when it fails. */
+    *data_size = 0;
+
     /* Get the is_compressed bit. */
     if (has_comp_bit)
         compressed = prc_bitread_bit(ctx, state);
@@ -1026,10 +1042,21 @@ prc_bitread_character_array(prc_context *ctx, prc_bit_state *state, uint32_t *da
     }
     else
     {
+        /* One byte to an element: a count that needs more bits than the stream has left is not real, and must not
+           size the allocation or the loop below. */
+        if (!prc_bitread_elements_fit(state, array_size, 8))
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Character array count is larger than the rest of the section\n");
+            *data_size = 0;
+            state->overrun = 1;
+            return NULL;
+        }
+
         data = (uint8_t*)prc_malloc(ctx, sizeof(uint8_t) * *data_size);
         if (data == NULL)
         {
             prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error of prc_bitread_character_array data\n");
+            *data_size = 0;
             return NULL;
         }
 
@@ -1313,9 +1340,11 @@ uint32_t*
 prc_bitread_compressed_integer_array(prc_context *ctx, prc_bit_state *state, uint32_t *data_size)
 {
     uint8_t *bit_lengths;
-    uint32_t size;
+    uint32_t size = 0;
     uint32_t k;
     uint32_t *data;
+
+    *data_size = 0;
 
     /* First get the bit length storages. These could be Huffman encoded */
     bit_lengths = prc_bitread_character_array(ctx, state, &size, 6, true, 0);
@@ -1324,7 +1353,10 @@ prc_bitread_compressed_integer_array(prc_context *ctx, prc_bit_state *state, uin
 
     data = (uint32_t*)prc_calloc(ctx, size, sizeof(uint32_t));
     if (data == NULL)
+    {
+        prc_free(ctx, bit_lengths);
         return NULL;
+    }
 
     /* Now get the integers of variable lengths */
    // DEBUG_LOG("prc_bitread_compressed_integer_array\n");
@@ -1362,6 +1394,8 @@ prc_bitread_short_array(prc_context *ctx, prc_bit_state *state, uint32_t *data_s
     uint32_t size;
     uint8_t compressed;
     int32_t *output;
+
+    *data_size = 0;
 
     /* Get the is_compressed bit. */
     if (has_comp_bit)
@@ -1404,6 +1438,14 @@ prc_bitread_short_array(prc_context *ctx, prc_bit_state *state, uint32_t *data_s
         uint32_t j;
         int32_t temp1, temp2;
 
+        /* Two bytes to an element: see the same check in prc_bitread_character_array. */
+        if (!prc_bitread_elements_fit(state, size, 16))
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Short array count is larger than the rest of the section\n");
+            state->overrun = 1;
+            return NULL;
+        }
+
         /* Need better error handling here */
         output = (int32_t *)prc_calloc(ctx, size, sizeof(int32_t));
         if (output == NULL)
@@ -1430,11 +1472,13 @@ prc_bitread_compressed_indice_array(prc_context *ctx, prc_bit_state *state,
                                     uint32_t num_known)
 {
     char *bit_lengths;
-    uint32_t size;
+    uint32_t size = 0;
     uint32_t k;
     int32_t *data;
     int32_t temp;
     char bit_count;
+
+    *data_size = 0;
 
     /* First get the bit length storages. These could be Huffman encoded.
        They are difference encoded */
@@ -1442,13 +1486,18 @@ prc_bitread_compressed_indice_array(prc_context *ctx, prc_bit_state *state,
        here is zero. I would suspect we would not do the readings here then. */
     bit_lengths = (char*) prc_bitread_character_array(ctx, state, &size, 6, has_comp_bit,
                                                       num_known);
-    *data_size = size;
     if (bit_lengths == NULL || size == 0)
+    {
+        prc_free(ctx, bit_lengths);
         return NULL;
+    }
 
     data = (int32_t*)prc_calloc(ctx, size, sizeof(int32_t));
     if (data == NULL)
+    {
+        prc_free(ctx, bit_lengths);
         return NULL;
+    }
 
     /* This is not clear in the spec bit lengths must be less than 32 which
        is 1 for the sign bit and 31 for the unsignedinteger.  Make sure we
@@ -1482,6 +1531,7 @@ prc_bitread_compressed_indice_array(prc_context *ctx, prc_bit_state *state,
 
     prc_free(ctx, bit_lengths);
 
+    *data_size = size;
     return data;
 }
 

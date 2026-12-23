@@ -2591,7 +2591,7 @@ struct prc_surf_blend03_s
     uint8_t reserved_char_0;
     uint8_t reserved_char_1;
     uint8_t reserved_char_2;
-    int32_t number_of_supplemental_doubles;
+    uint32_t number_of_supplemental_doubles;
     double *supplemental_doubles;
     prc_blend03_layout layout_offsets;
 };

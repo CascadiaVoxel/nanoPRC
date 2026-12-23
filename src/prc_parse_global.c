@@ -341,11 +341,11 @@ prc_parse_fills(prc_context *ctx, prc_bit_state *bit_state, prc_graph_fill_patte
         pat_data->is_material = prc_bitread_bit(ctx, bit_state);
         if (pat_data->is_material)
         {
-            pat_data->biased_material_index = prc_bitread_int32(ctx, bit_state);
+            pat_data->biased_material_index = prc_bitread_uint32(ctx, bit_state);
         }
         else
         {
-            pat_data->biased_color_index = prc_bitread_int32(ctx, bit_state);
+            pat_data->biased_color_index = prc_bitread_uint32(ctx, bit_state);
         }
     }
     else if (data->fill_pattern_type == PRC_TYPE_GRAPH_VpicturePattern)

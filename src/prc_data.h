@@ -2591,7 +2591,7 @@ struct prc_surf_blend03_s
     uint8_t reserved_char_0;
     uint8_t reserved_char_1;
     uint8_t reserved_char_2;
-    int32_t number_of_supplemental_doubles;
+    uint32_t number_of_supplemental_doubles;
     double *supplemental_doubles;
     prc_blend03_layout layout_offsets;
 };
@@ -3090,6 +3090,8 @@ struct prc_crv_transform_s
     prc_exact_geom_transform exact_geom_transform;
     prc_parameterization parameterization;
     prc_ptr_curve base_curve;
+    void *base_func; /* For evaluating the base */
+    void *base_params; /* For evaluating the base */
     prc_math_fct_3d math_transformation;
 };
 

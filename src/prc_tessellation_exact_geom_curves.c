@@ -827,6 +827,40 @@ prc_evaluate_offset_curve(prc_context *ctx, void *params, double input)
     return output;
 }
 
+/* Evaluate a transformed curve at a single point: the base curve's point,
+   moved by the curve's 3D function, then by the curve's own placement. */
+static prc_vec3
+prc_evaluate_crv_transform(prc_context *ctx, void *params, double input)
+{
+    prc_vec3 output = { 0.0, 0.0, 0.0 };
+    prc_crv_transform *xf = (prc_crv_transform *)params;
+    prc_vec3 base_point;
+    curve_func base_func;
+    int code;
+
+    if (xf->base_func == NULL || xf->base_params == NULL)
+    {
+        prc_error(ctx, PRC_ERROR_INTERNAL, "Missing base curve evaluator in prc_evaluate_crv_transform\n");
+        return output;
+    }
+
+    base_func = (curve_func)xf->base_func;
+    base_point = base_func(ctx, xf->base_params, input);
+    code = prc_apply_math_transform(ctx, &xf->math_transformation, base_point, &output);
+    if (code < 0)
+    {
+        prc_error(ctx, PRC_ERROR_INTERNAL, "Failed to apply math transform in prc_evaluate_crv_transform\n");
+        return base_point;
+    }
+
+    if (xf->has_transform && !xf->exact_geom_transform.is_identity)
+    {
+        output = prc_exact_geom_apply_transform(ctx, &xf->exact_geom_transform, output);
+    }
+
+    return output;
+}
+
 /* Evaluate circle at a single point */
 static prc_vec3
 prc_evaluate_circle(prc_context *ctx, void *params, double input)
@@ -1761,6 +1795,42 @@ prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
         break;
     }
 
+    case PRC_TYPE_CRV_Transform:
+    {
+        prc_crv_transform *xf = ptr_curve->crv_transform;
+        prc_ptr_curve base_curve = xf->base_curve;
+        curve_func base_eval_func = NULL;
+        double base_min, base_max;
+
+        /* A transformed curve of a transformed curve is not supported; this
+           also keeps the recursion shallow */
+        if (base_curve.curve_type == PRC_TYPE_CRV_Transform)
+        {
+            prc_error(ctx, PRC_ERROR_INTERNAL, "Invalid base base curve type in prc_get_curve_sample_info\n");
+            return PRC_ERROR_INTERNAL;
+        }
+
+        /* The sampling range and count are those of the base curve */
+        code = prc_get_curve_sample_info(ctx, &base_curve, sample_info);
+        if (code < 0)
+        {
+            return code;
+        }
+
+        /* The base curve's evaluator, with its own placement set up */
+        code = prc_get_curve_eval_func(ctx, &base_curve, &base_eval_func,
+            &xf->base_params, &base_min, &base_max);
+        if (code < 0)
+        {
+            return code;
+        }
+        xf->base_func = (void *)base_eval_func;
+
+        sample_info->curve_params = (void *)xf;
+        sample_info->curve_eval_func = prc_evaluate_crv_transform;
+        break;
+    }
+
     case PRC_TYPE_CRV_Composite:
     {
         prc_crv_composite *composite = ptr_curve->crv_composite;
@@ -2128,6 +2198,16 @@ prc_sample_curve(prc_context *ctx, prc_content_wire_edge *curve,
         offset->base_params = sample_info.curve_params;
         curve_eval_func = prc_evaluate_offset_curve;
         curve_params = (void *)offset;
+        break;
+    }
+
+    case PRC_TYPE_CRV_Transform:
+    {
+        prc_crv_transform *xf = curve->ptr_curve.crv_transform;
+
+        /* The sample info already holds the transformed evaluator */
+        exact_geom_trans = &xf->exact_geom_transform;
+        transform = &xf->transform;
         break;
     }
 
@@ -2509,6 +2589,31 @@ prc_get_curve_eval_func(prc_context *ctx, prc_ptr_curve *curve,
         *params = (void *)offset;
         *min_u = offset->parameterization.interval.min_value;
         *max_u = offset->parameterization.interval.max_value;
+        return 0;
+    }
+    case PRC_TYPE_CRV_Transform:
+    {
+        prc_crv_transform *xf = curve->crv_transform;
+        prc_ptr_curve base_curve = xf->base_curve;
+        curve_func base_eval_func = NULL;
+
+        if (base_curve.curve_type == PRC_TYPE_CRV_Transform)
+            return PRC_ERROR_INTERNAL;
+
+        code = prc_get_curve_eval_func(ctx, &base_curve, &base_eval_func,
+            &xf->base_params, min_u, max_u);
+        if (code < 0)
+            return code;
+
+        xf->base_func = (void *)base_eval_func;
+        if (xf->has_transform)
+        {
+            code = prc_exact_geom_set_transform(ctx, &xf->exact_geom_transform, &xf->transform);
+            if (code < 0)
+                return code;
+        }
+        *eval_func = prc_evaluate_crv_transform;
+        *params = (void *)xf;
         return 0;
     }
     default:

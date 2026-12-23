@@ -151,6 +151,12 @@ prc_write_collect_markup_colors(prc_context *ctx, prc_write_global_tables *table
 
             if (el->kind == PRC_API_WRITE_MARKUP_TEXT)
                 tables->has_markup_text = 1;
+            if (el->has_line_stipple && el->num_stipple_lengths != 0 &&
+                prc_write_line_stipple_style_add(ctx, tables, el->stipple_lengths, el->num_stipple_lengths) == 0)
+            {
+                prc_error(ctx, PRC_ERROR_MEMORY, "prc_write_collect_markup_colors: allocation error\n");
+                return PRC_ERROR_MEMORY;
+            }
             if (!el->has_color)
                 continue;
             memset(&rgb, 0, sizeof(rgb));
@@ -184,6 +190,8 @@ prc_write_markup_tess_ex(prc_context *ctx, prc_bit_write_state *s,
     uint32_t block_header_idx = 0;
     uint32_t block_entities = 0;
     uint32_t block_doubles = 0;
+    uint8_t stipple_open = 0;
+    uint32_t stipple_style = 0; /* the inner code of the open stipple: 0 for Acrobat's own dash */
     uint32_t i, v;
     int code = 0;
     int ret = PRC_ERROR_INTERNAL;
@@ -221,6 +229,8 @@ prc_write_markup_tess_ex(prc_context *ctx, prc_bit_write_state *s,
         const double *want_origin = (e != NULL) ? e->block_origin : cur_block_origin;
         int origin_changed;
         int is_polygon_loop = 0;
+        uint8_t want_stipple = (e != NULL && e->has_line_stipple) ? 1 : 0;
+        uint32_t want_stipple_style = 0;
 
         if (e != NULL)
         {
@@ -270,7 +280,44 @@ prc_write_markup_tess_ex(prc_context *ctx, prc_bit_write_state *s,
                         "not a positive multiple of 3\n", i);
                     goto fail_internal;
                 }
-                if (e->kind == PRC_API_WRITE_MARKUP_STROKE && e->is_closed && e->num_vertices == 3)
+                if (e->has_line_stipple)
+            {
+                uint32_t q;
+                double sum = 0.0;
+
+                if (e->kind != PRC_API_WRITE_MARKUP_STROKE || e->block != PRC_API_WRITE_MARKUP_NO_BLOCK)
+                {
+                    prc_error(ctx, PRC_ERROR_INTERNAL,
+                        "prc_write_markup_tess_ex: element %u has a line stipple but is not a STROKE with "
+                        "no block (the stipple is not written inside a billboard block)\n", i);
+                    goto fail_internal;
+                }
+                if ((e->stipple_lengths == NULL) != (e->num_stipple_lengths == 0) ||
+                    (e->num_stipple_lengths != 0 && e->num_stipple_lengths < 2))
+                {
+                    prc_error(ctx, PRC_ERROR_INTERNAL,
+                        "prc_write_markup_tess_ex: element %u has a line stipple whose lengths are not "
+                        "NULL and 0 (Acrobat's own dash) or at least 2 lengths\n", i);
+                    goto fail_internal;
+                }
+                for (q = 0; q < e->num_stipple_lengths; q++)
+                {
+                    if (!(e->stipple_lengths[q] >= 0.0))
+                    {
+                        prc_error(ctx, PRC_ERROR_INTERNAL,
+                            "prc_write_markup_tess_ex: element %u has a negative or undefined line stipple length\n", i);
+                        goto fail_internal;
+                    }
+                    sum += e->stipple_lengths[q];
+                }
+                if (e->num_stipple_lengths != 0 && !(sum > 0.0))
+                {
+                    prc_error(ctx, PRC_ERROR_INTERNAL,
+                        "prc_write_markup_tess_ex: element %u has line stipple lengths that are all 0\n", i);
+                    goto fail_internal;
+                }
+            }
+            if (e->kind == PRC_API_WRITE_MARKUP_STROKE && e->is_closed && e->num_vertices == 3)
                 {
                     prc_error(ctx, PRC_ERROR_INTERNAL,
                         "prc_write_markup_tess_ex: element %u is a closed 3-vertex STROKE, which this "
@@ -280,6 +327,30 @@ prc_write_markup_tess_ex(prc_context *ctx, prc_bit_write_state *s,
                 }
                 is_polygon_loop = (e->kind == PRC_API_WRITE_MARKUP_STROKE && e->is_closed);
             }
+        }
+
+        /* The style a stipple names is in the tables already (prc_write_collect_markup_colors added it), so
+           this finds it. The one for Acrobat's own dash is style 0 and needs none. */
+        if (want_stipple && e->num_stipple_lengths != 0)
+        {
+            want_stipple_style = prc_write_line_stipple_style_add(ctx, tables, e->stipple_lengths,
+                e->num_stipple_lengths);
+            if (want_stipple_style == 0) { code = PRC_ERROR_MEMORY; goto fail_code; }
+            if (!prc_mkpw_fits_mask(want_stipple_style))
+            {
+                prc_error(ctx, PRC_ERROR_INTERNAL,
+                    "prc_write_markup_tess_ex: too many styles for this format's line style index\n");
+                goto fail_internal;
+            }
+        }
+
+        /* A stipple ends before anything that is not a stroke in the same stipple, a billboard block
+           included. It is started below, after the colour and line width, as Datalogics' files have it. */
+        if (stipple_open && (!want_stipple || want_stipple_style != stipple_style))
+        {
+            if ((code = prc_mkpw_push_code(ctx, &buf, PRC_MKPW_EXTRA(PRC_LINE_STIPPLE_ENTITY, 0))) != 0) goto fail_code;
+            if ((code = prc_mkpw_push_code(ctx, &buf, 0)) != 0) goto fail_code;
+            stipple_open = 0;
         }
 
         origin_changed = cur_block != PRC_API_WRITE_MARKUP_NO_BLOCK &&
@@ -369,6 +440,15 @@ prc_write_markup_tess_ex(prc_context *ctx, prc_bit_write_state *s,
             }
             cur_lw_set = 1;
             cur_lw = e->line_width;
+        }
+
+        if (want_stipple && !stipple_open)
+        {
+            if ((code = prc_mkpw_push_code(ctx, &buf, PRC_MKPW_EXTRA(PRC_LINE_STIPPLE_ENTITY, 1))) != 0) goto fail_code;
+            if ((code = prc_mkpw_push_code(ctx, &buf, 0)) != 0) goto fail_code;
+            if ((code = prc_mkpw_push_code(ctx, &buf, want_stipple_style)) != 0) goto fail_code;
+            stipple_open = 1;
+            stipple_style = want_stipple_style;
         }
 
         switch (e->kind)

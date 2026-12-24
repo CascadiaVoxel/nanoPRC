@@ -1220,6 +1220,15 @@ prc_diag_dump_tess_arrays(const prc_tess_3d_compressed *data, uint32_t file_stru
         fclose(f);
 }
 
+/* How many floats the decoded point colour array holds: four to each five bytes of the stored array. The stored size
+   is a 32-bit count from the file, and four times it wraps from 0x40000000 up, so it is worked out in 64 bits. A
+   count that wrapped gave an array far smaller than the loop that fills it writes. */
+uint32_t
+prc_decoded_point_color_count(uint32_t point_color_array_size)
+{
+    return (uint32_t)((uint64_t)point_color_array_size * 4 / 5);
+}
+
 /* Table 174 PRC_TYPE_TESS_3D_COMPRESSED. To compute the compressed point mesh we need
    tolerance, point_array, edge_status_array, point_reference_array, reference_array_size,
    and point_is_a_reference */
@@ -1581,7 +1590,7 @@ prc_parse_tess_3d_compressed(prc_context *ctx, prc_bit_state *bit_state, prc_tes
            vertex. First character says if alpha was included.  The next three are
            RGB the last one is alpha or should be ignored depending upon the first
            character */
-        data->decoded_point_color_array_size = data->point_color_array_size * 4 / 5;
+        data->decoded_point_color_array_size = prc_decoded_point_color_count(data->point_color_array_size);
         data->decoded_point_color_array = (float *)prc_calloc(ctx,
             data->decoded_point_color_array_size, sizeof(float));
         if (data->decoded_point_color_array == NULL)

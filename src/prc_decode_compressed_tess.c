@@ -1274,6 +1274,26 @@ prc_handle_empty_stack_decode(prc_context *ctx, prc_tess_3d_compressed *data,
     num_ref_points = point_is_ref[0] + point_is_ref[1] + point_is_ref[2];
     *points_is_reference_index += 3;
 
+    /* Each corner that is not a reference takes one entry of the point array
+       and gives one vertex. The count of triangles that drives this call is a
+       separate number from the count of points, so check there is room in both
+       before any case reads or writes. The same check guards the ordinary step
+       in the main loop. */
+    {
+        uint32_t points_total = data->point_array_size / 3;
+        uint32_t points_needed = (num_ref_points <= 3) ? (uint32_t)(3 - num_ref_points) : 3;
+
+        if (*vertex_treatment_count < 0 ||
+            *point_array_count > points_total ||
+            (uint32_t)(*vertex_treatment_count) > points_total ||
+            points_needed > points_total - *point_array_count ||
+            points_needed > points_total - (uint32_t)(*vertex_treatment_count))
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "point_array_count/vertex_treatment_count out of range\n");
+            return PRC_ERROR_PARSE;
+        }
+    }
+
     if (ctx->trace_reversed)
     {
         fprintf(stderr, "DEC_CHAINSTART r=(%u,%u,%u) num_refs=%u "
@@ -2726,6 +2746,11 @@ prc_decode_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *data, uint8
     uint32_t *uv_indices = NULL;
     const float *colors_in = NULL;
     float *point_colors = NULL;
+    /* These three are freed at cleanup, which the first goto below can reach,
+       so they must already be NULL there. */
+    double *decoded_angles = NULL;
+    uint8_t *face_normal_decoded = NULL;
+    prc_vec3 *face_normals = NULL;
 
     memset(&texture_state, 0, sizeof(texture_state));
 
@@ -2734,6 +2759,17 @@ prc_decode_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *data, uint8
 
     edge_list.edge = NULL;
     edge_list.capacity = 0;
+
+    /* The first triangle takes three points from the point array and gives
+       three vertices, so there must be room for them. The file states the
+       point count and nothing else requires it to be that many. */
+    if (num_points < 3)
+    {
+        code = PRC_ERROR_PARSE;
+        prc_error(ctx, code, "Fewer than three points for the first triangle in prc_decode_compressed_tess\n");
+        goto cleanup;
+    }
+
     num_edges = num_points / 2;
 	edge_list.edge = (treated_edge *)prc_calloc(ctx, num_edges, sizeof(treated_edge));
 	if (edge_list.edge == NULL)
@@ -2750,7 +2786,6 @@ prc_decode_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *data, uint8
     int must_calculate_normals = data->must_recalculate_normals;
     uint32_t normal_angle_array_size = data->normal_angle_array_size;
     int normal_bin_data_index = 0;
-    double *decoded_angles = NULL;
 
     /* Items needed to deal with case where we have planar faces. In this
        case, we have one normal per face */
@@ -2758,8 +2793,6 @@ prc_decode_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *data, uint8
     uint32_t number_faces = data->face_number;
     uint32_t triangle_face_array_size = data->triangle_face_array_size;
     uint32_t *triangle_face_array = data->triangle_face_array;
-    uint8_t *face_normal_decoded = NULL;
-    prc_vec3 *face_normals = NULL;
 	uint32_t *face_normal_indices = NULL;
     uint8_t face_is_planar = 0;
     uint8_t previous_face_normal = 0;

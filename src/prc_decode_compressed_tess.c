@@ -1613,6 +1613,24 @@ prc_handle_normal_calculation(prc_context *ctx, prc_tess_3d_compressed *data,
     }
     else
     {
+        /* multiple_normals is indexed by the vertex index of each corner, and
+           the array was sized from the number of triangles, a count the file
+           states apart from the number of points. A vertex index is checked
+           against the number of points where it is made, so check it against
+           this array here, where it is used. */
+        if (multiple_normals != NULL)
+        {
+            for (k = 0; k < 3; k++)
+            {
+                if (treated_tri->treated_index[k] < 0 ||
+                    (uint32_t)treated_tri->treated_index[k] >= normal_state->multiple_normals_size)
+                {
+                    prc_error(ctx, PRC_ERROR_PARSE, "vertex index beyond the multiple normals table\n");
+                    return PRC_ERROR_PARSE;
+                }
+            }
+        }
+
         /* Now we need to make use of normal_bin_data.  Note that we can have planar
            normal data mixed in with non-planar normal data. And the non-planar
            data can reference the planar normals in the references. So we need
@@ -2109,7 +2127,8 @@ static void
 prc_initialize_normal_state(prc_context *ctx, prc_tess_3d_compressed *data,
     prc_normal_state *normal_state, prc_vec3 *normals_vertex, double *decoded_angles,
     uint8_t *face_normal_decoded, prc_vec3 *face_normals,
-    decoded_normal_info *multiple_norms, uint32_t *face_normal_indices)
+    decoded_normal_info *multiple_norms, uint32_t multiple_norms_size,
+    uint32_t *face_normal_indices)
 {
     normal_state->must_calculate_normals = data->must_recalculate_normals;
     normal_state->normals_vertex_count = 0;
@@ -2126,6 +2145,7 @@ prc_initialize_normal_state(prc_context *ctx, prc_tess_3d_compressed *data,
     normal_state->normals_vertex = normals_vertex;
     normal_state->normal_is_reversed = data->normal_is_reversed;
     normal_state->multiple_normals = multiple_norms;
+    normal_state->multiple_normals_size = multiple_norms_size;
 }
 
 static int
@@ -3127,7 +3147,8 @@ prc_decode_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *data, uint8
 
     /* Initialize the normal structure */
     prc_initialize_normal_state(ctx, data, &normal_state, normals_vertex, decoded_angles,
-        face_normal_decoded, face_normals, multiple_normals, face_normal_indices);
+        face_normal_decoded, face_normals, multiple_normals, multiple_normals_size,
+        face_normal_indices);
 
     /* Deal with the normal calculation for all the various cases */
     code = prc_handle_normal_calculation(ctx, data, &treated_tri, vertex_normal_indices,

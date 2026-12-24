@@ -73,6 +73,7 @@ struct prc_normal_state_s
     uint32_t decoded_angles_count; /* entries in decoded_angles */
     uint8_t *normal_is_reversed;
     decoded_normal_info *multiple_normals;
+    uint32_t multiple_normals_size; /* entries in multiple_normals */
 };
 
 struct edge_entry_s

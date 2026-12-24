@@ -298,6 +298,11 @@ target_link_libraries(test_has_vertex_colors prc_static)
 target_include_directories(test_has_vertex_colors PRIVATE tests)
 add_test(NAME test_has_vertex_colors COMMAND test_has_vertex_colors)
 
+add_executable(test_compressed_multiple_normals_bound tests/unit/test_compressed_multiple_normals_bound.c)
+target_link_libraries(test_compressed_multiple_normals_bound prc_static)
+target_include_directories(test_compressed_multiple_normals_bound PRIVATE tests)
+add_test(NAME test_compressed_multiple_normals_bound COMMAND test_compressed_multiple_normals_bound)
+
 add_executable(test_polyline_point tests/unit/test_polyline_point.c)
 target_link_libraries(test_polyline_point prc_static)
 target_include_directories(test_polyline_point PRIVATE tests)

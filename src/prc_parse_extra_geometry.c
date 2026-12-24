@@ -5601,7 +5601,7 @@ prc_parse_surf_blend03(prc_context *ctx, prc_bit_state *bit_state,
     data->reserved_char_0 = prc_bitread_uint8(ctx, bit_state);
     data->reserved_char_1 = prc_bitread_uint8(ctx, bit_state);
     data->reserved_char_2 = prc_bitread_uint8(ctx, bit_state);
-    data->number_of_supplemental_doubles = prc_bitread_int32(ctx, bit_state);
+    data->number_of_supplemental_doubles = prc_bitread_uint32(ctx, bit_state);
     if (data->number_of_supplemental_doubles > 0)
     {
         if (!prc_bitread_count_fits(bit_state, (uint64_t)(data->number_of_supplemental_doubles)))
@@ -5615,7 +5615,7 @@ prc_parse_surf_blend03(prc_context *ctx, prc_bit_state *bit_state,
             prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_parse_surf_blend03\n");
             return PRC_ERROR_MEMORY;
         }
-        for (int32_t k = 0; k < data->number_of_supplemental_doubles; k++)
+        for (uint32_t k = 0; k < data->number_of_supplemental_doubles; k++)
         {
             data->supplemental_doubles[k] = prc_bitread_double(ctx, bit_state);
         }

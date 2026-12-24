@@ -773,6 +773,21 @@ prc_huffman_decode_core(prc_context *ctx, prc_bit_state *state, uint8_t num_bits
     {
         leaf_values[k] = prc_bitread_huff_data(ctx, &huff_state, num_bits);
         code_length[k] = prc_bitread_huff_data(ctx, &huff_state, max_code_length);
+
+        /* A code is held in 32 bits (see the bound on max_code_length above), so a longer one is not a code. The
+           field that holds the length is as wide as max_code_length, so it can say up to 4294967295: that many
+           bits would be read for the code, and the tree below would be sized from the lengths added up. Refuse
+           it before either happens. */
+        if (code_length[k] > 32)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "huffman code_length is invalid\n");
+            prc_free(ctx, huffman_array);
+            prc_free(ctx, leaf_values);
+            prc_free(ctx, code_length);
+            prc_free(ctx, code_values);
+            return NULL;
+        }
+
         code_values[k] = prc_bitread_huff_data(ctx, &huff_state, code_length[k]);
     }
 
@@ -834,7 +849,7 @@ prc_huffman_decode_core(prc_context *ctx, prc_bit_state *state, uint8_t num_bits
         curr_node = root_node;
         for (j = code_length[k] - 1; j >= 0; j--)
         {
-            bit_mask = 1 << j;
+            bit_mask = (uint32_t)1 << j;
             bit = code_values[k] & bit_mask;
             if (bit == 0)
             {

@@ -383,14 +383,22 @@ pdf_get_stream_data(prc_context *ctx, uint8_t *ptr_in_obj, uint8_t *boundary,
 
     if (!must_deflate)
     {
-        /* The stream is not encoded */
-        *buff_out = (uint8_t *)prc_malloc(ctx, stream_length);
+        /* The stream is not encoded. The copy is given one byte more, set to zero: the readers of PDF
+           dictionaries that are handed this buffer (pdf_object_is_rich_media) use sscanf, which reads to the
+           end of a run of digits, and a stream that ends in digits would be read past its end. */
+        if (stream_length == UINT32_MAX)
+        {
+            prc_error(ctx, PRC_ERROR_MEMORY, "PDF stream too large\n");
+            return PRC_ERROR_MEMORY;
+        }
+        *buff_out = (uint8_t *)prc_malloc(ctx, (size_t)stream_length + 1);
         if (*buff_out == NULL)
         {
             prc_error(ctx, PRC_ERROR_MEMORY, "Did not allocate buff_out\n");
             return PRC_ERROR_MEMORY;
         }
         memcpy(*buff_out, ptr_in_stream, stream_length);
+        (*buff_out)[stream_length] = 0;
         *size_out = stream_length;
     }
     else
@@ -3465,7 +3473,7 @@ pdf_object_is_rich_media(prc_context *ctx, prc_pdf_decrypt_params *decrypt_param
     uint8_t *ptr_rich_media_assets;
     uint8_t *ptr_rich_media_names;
     uint8_t *ptr_rich_media_settings;
-    uint8_t *ptr_activation_settings;
+    uint8_t *ptr_activation_settings = NULL;
     uint8_t *dict_end;
     uint32_t size_out;
     uint8_t is_object_stream_item;
@@ -3569,11 +3577,14 @@ pdf_object_is_rich_media(prc_context *ctx, prc_pdf_decrypt_params *decrypt_param
 
     /* Get the dictionary at the rich media content. That should have a list
        of embedded file names, one of which could be a prc file */
+    /* The offsets in the cross-reference table count from the start of the file. The caller hands this
+       function the object it is looking at, or a decoded stream, as pdf_buff_in, and an offset added to that
+       lands somewhere else. Objects are looked up in the file. */
     pdf_state.decrypt_params = decrypt_params;
     pdf_state.head_xref = head_xref;
     pdf_state.stream_list = stream_list;
-    pdf_state.pdf_buff_in = pdf_buff_in;
-    pdf_state.size_in = size_in;
+    pdf_state.pdf_buff_in = file_start;
+    pdf_state.size_in = file_size;
     ptr_rich_media_assets = prc_pdf_get_ptr_to_obj(ctx, &pdf_state, object_num_media,
                                             &size_out, &is_object_stream_item);
     if (ptr_rich_media_assets == NULL)
@@ -3640,7 +3651,14 @@ pdf_object_is_rich_media(prc_context *ctx, prc_pdf_decrypt_params *decrypt_param
         return PRC_ERROR_PARSE;
     }
 
-    *prc_offset = ptr - file_start;
+    /* The stream is given to the caller as an offset into the file. An object inside an object stream is in a
+       decoded copy of that stream, so there is no offset to give, and a stream may not be one in any case. */
+    if (is_object_stream_item || ptr < file_start || ptr >= file_start + file_size)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "The prc file object is not a stream in the PDF file\n");
+        return PRC_ERROR_PARSE;
+    }
+    *prc_offset = (uint32_t)(ptr - file_start);
 
     if (has_settings)
     {
@@ -3656,14 +3674,20 @@ pdf_object_is_rich_media(prc_context *ctx, prc_pdf_decrypt_params *decrypt_param
             ptr_rich_media_settings + size_out, PDF_ACTIVATION_NAME,
             &ptr_activation_settings, &dict_end);
 
-        /* Now look for the \View object num gen num in this dictionary */
-        code = prc_pdf_dict_get_ref(ctx, ptr_activation_settings,
-            ptr_activation_settings + size_out, PDF_VIEW_NAME,
-            rich_media_view_obj_num, rich_media_view_gen_num);
+        /* Now look for the \View object num gen num in this dictionary. Settings with no /Activation
+           give no view, and are not an error. The result of the search for it was not looked at, so the
+           pointer was used though nothing had set it, and the end was measured from the settings object
+           rather than from the dictionary the pointer is in. */
+        if (code >= 0)
+        {
+            code = prc_pdf_dict_get_ref(ctx, ptr_activation_settings,
+                dict_end, PDF_VIEW_NAME,
+                rich_media_view_obj_num, rich_media_view_gen_num);
+        }
         if (code < 0)
         {
-            rich_media_view_obj_num = 0;
-            rich_media_view_gen_num = 0;
+            *rich_media_view_obj_num = 0;
+            *rich_media_view_gen_num = 0;
         }
     }
 
@@ -3868,7 +3892,10 @@ pdf_check_for_dict_int_entry(prc_context *ctx, uint8_t *ptr_in, uint8_t *boundar
     int code;
     int ret_count;
 
-    if (strncmp((const char *)ptr, (const char *)tag_name, tag_name_len) == 0)
+    /* strncmp reads as far as the first byte that differs, which for a buffer that ends in the first letters
+       of the tag is past its end. Look at the length first. */
+    if (ptr < boundary && (size_t)(boundary - ptr) >= tag_name_len &&
+        strncmp((const char *)ptr, (const char *)tag_name, tag_name_len) == 0)
     {
         ptr += tag_name_len;
         code = pdf_eat_white_space(ctx, &ptr, boundary);
@@ -4537,7 +4564,8 @@ pdf_extract_prc_internal(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_i
                going to be in an inuse section. It can by deflated and/or encrypted */
             for (j = 0; j < head_xref.num_objects; j++)
             {
-                if (head_xref.xref_objects[j].type == PRC_PDF_XREF_USED_TYPE)
+                if (head_xref.xref_objects[j].type == PRC_PDF_XREF_USED_TYPE &&
+                    head_xref.xref_objects[j].byte_offset < size_in)
                 {
                     ptr = pdf_buff_in + head_xref.xref_objects[j].byte_offset;
                     length = file_end - ptr;
@@ -4563,7 +4591,8 @@ pdf_extract_prc_internal(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_i
                    This needs a little more work. */
                 for (j = 0; j < head_xref.num_objects; j++)
                 {
-                    if (head_xref.xref_objects[j].type == PRC_PDF_XREF_USED_TYPE)
+                    if (head_xref.xref_objects[j].type == PRC_PDF_XREF_USED_TYPE &&
+                        head_xref.xref_objects[j].byte_offset < size_in)
                     {
                         uint8_t *ptr_stream_local;
                         uint32_t stream_length_local;
@@ -4786,8 +4815,10 @@ pdf_extract_prc_internal(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_i
             }
 
             /* And now parse the camera view object */
+            /* The view may be in an object stream, a decoded copy that ends well before the file does. Its
+               length came back with its address. */
             code = pdf_parse_view_prc(ctx, &pdf_state, rich_media_view_obj_num,
-                rich_media_view_gen_num, ptr, pdf_buff_in + size_in, &cam_views[0]);
+                rich_media_view_gen_num, ptr, ptr + stream_length, &cam_views[0]);
             if (code < 0)
             {
                 prc_error(ctx, code, "Did not parse rich media view\n");

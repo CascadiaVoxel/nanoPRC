@@ -47,3 +47,14 @@ ranges (`blenddom-vnarrow`, `blenddom-uhalf`), nothing above the curves (`blendd
 sections that lean where one curve ends before the other (`blenddom-r2-oshort`, `blenddom-r2-cshort`), and one
 surface for a NULL tangent curve written inline or as a reference with identifier 0 (`blenddom-r2-tannull`,
 `blenddom-r2-tanref0`). It checks heights and widths of the face, not the picture.
+
+## The m911 files (22 December 2026)
+
+Five files made by Datalogics, used here with the same permission and credit, to ask which order Adobe Acrobat reads the
+matrix of a 3D Linear function (type 911) in. Each holds one circle of radius 15; in four of them it is the base curve of a
+transformed curve (PRC_TYPE_CRV_Transform). The README is Datalogics' own, unchanged: `m911-README.md`; it gives the
+SHA-256 of each file and the picture Acrobat gives.
+
+Acrobat reads the nine stored numbers by column: `m911-C` tilts, `m911-R` stays flat, and `m911-vect` is lifted by its
+vector. `tests/unit/test_datalogics_m911_files.c` checks that nanoPRC draws the same: the points of each circle, flat, tilted
+to z = 0.5 x, or lifted to z = 10. It checks the points, not the picture.

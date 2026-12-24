@@ -1386,7 +1386,15 @@ prc_decode_normal(prc_context *ctx, prc_tess_3d_compressed *data,
                                     x_reversed, y_reversed, &vertex_normal);
     if (code < 0)
     {
-        return code;
+        /* The normal is built from the triangle's three edge vectors, and each
+           one is normalised. A triangle with two corners at (or within
+           FLT_EPSILON of) the same place has an edge that cannot be
+           normalised, and it has no normal direction to rebuild. Like the
+           fallback in prc_derive_normal, use a fixed unit normal and carry on:
+           the triangle has no area to shade, and returning the error here
+           threw away every other triangle in the tessellation. */
+        prc_vec_set(&vertex_normal, 0.0, 0.0, 1.0);
+        code = 0;
     }
 
     /* Store this normal */

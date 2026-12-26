@@ -65,7 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p npm-dist
-          cp wasm/package.json wasm/README.md LICENSE THIRD_PARTY_NOTICES.md npm-dist/
+          cp wasm/package.json wasm/README.md wasm/index.js wasm/index.d.ts LICENSE THIRD_PARTY_NOTICES.md npm-dist/
           cp build-wasm/bin/mobile_viewer.js \
              build-wasm/bin/mobile_viewer.wasm \
              build-wasm/bin/mobile_viewer.data \

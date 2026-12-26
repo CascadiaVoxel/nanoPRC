@@ -3,7 +3,7 @@
 #
 # One-time setup this script assumes (not automated, since it's a machine-level
 # toolchain install rather than part of the repo):
-#   git clone https://github.com/emscripten-core/emsdk.git <EmsdkPath>
+#   git clone https://github.com <EmsdkPath>
 #   <EmsdkPath>/emsdk.bat install latest
 #   <EmsdkPath>/emsdk.bat activate latest
 #   pip install ninja   # the depot_tools "ninja" some machines have on PATH is a
@@ -79,25 +79,21 @@ if ($LASTEXITCODE -ne 0) { Write-Error "Build failed."; exit 1 }
 $OutDir = Join-Path $BuildDir "bin"
 Write-Host "Done. Output in $OutDir (mobile_viewer.html/.js/.wasm/.data)" -ForegroundColor Green
 
-if ($Serve) {
-    Write-Host "[4/4] Serving at http://localhost:$Port/mobile_viewer.html (Ctrl+C to stop)..." -ForegroundColor Yellow
-    Push-Location $OutDir
-    try {
-        python -m http.server $Port
-    } finally {
-        Pop-Location
-    }
-} else {
-    Write-Host "[4/4] Skipped serving (pass -Serve to also start a local server)." -ForegroundColor Gray
+$WasmPkgDir = Join-Path $RepoRoot "wasm"
+if (Test-Path (Join-Path $WasmPkgDir "index.js")) {
+    Copy-Item (Join-Path $WasmPkgDir "index.js") $OutDir -Force
 }
 
-
-Write-Host "[3/4] Building mobile_viewer..." -ForegroundColor Yellow
-cmake --build $BuildDir --target mobile_viewer
-if ($LASTEXITCODE -ne 0) { Write-Error "Build failed."; exit 1 }
-
-$OutDir = Join-Path $BuildDir "bin"
-Write-Host "Done. Output in $OutDir (mobile_viewer.html/.js/.wasm/.data)" -ForegroundColor Green
+if (-not $Debug) {
+    if (Test-Path $WasmPkgDir) {
+        Copy-Item (Join-Path $OutDir "mobile_viewer.js") $WasmPkgDir -Force
+        Copy-Item (Join-Path $OutDir "mobile_viewer.wasm") $WasmPkgDir -Force
+        Copy-Item (Join-Path $OutDir "mobile_viewer.data") $WasmPkgDir -Force
+        Copy-Item (Join-Path $RepoRoot "LICENSE") $WasmPkgDir -Force
+        Copy-Item (Join-Path $RepoRoot "THIRD_PARTY_NOTICES.md") $WasmPkgDir -Force
+        Write-Host "      Staged Release WASM artifacts into $WasmPkgDir" -ForegroundColor Gray
+    }
+}
 
 if ($Serve) {
     Write-Host "[4/4] Serving at http://localhost:$Port/mobile_viewer.html (Ctrl+C to stop)..." -ForegroundColor Yellow

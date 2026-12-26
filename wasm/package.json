@@ -1,14 +1,24 @@
 {
   "name": "nanoprc",
-  "version": "0.1.3",
-  "description": "WebAssembly viewer and bindings for nanoPRC 3D and PDF-embedded PRC data",
-  "main": "./mobile_viewer.js",
+  "version": "0.2.0",
+  "description": "Zero-dependency WebAssembly SDK for parsing, tessellating, and rendering 3D PDF (PRC) files in the browser",
+  "type": "module",
+  "main": "./index.js",
+  "module": "./index.js",
+  "types": "./index.d.ts",
   "exports": {
-    ".": "./mobile_viewer.js",
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js",
+      "default": "./index.js"
+    },
+    "./mobile_viewer.js": "./mobile_viewer.js",
     "./mobile_viewer.wasm": "./mobile_viewer.wasm",
     "./mobile_viewer.data": "./mobile_viewer.data"
   },
   "files": [
+    "index.js",
+    "index.d.ts",
     "mobile_viewer.js",
     "mobile_viewer.wasm",
     "mobile_viewer.data",
@@ -18,19 +28,23 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/CascadiaVoxel/nanoPRC.git"
+    "url": "git+https://github.com"
   },
   "homepage": "https://nanoprc.org",
   "bugs": {
-    "url": "https://github.com/CascadiaVoxel/nanoPRC/issues"
+    "url": "https://github.com"
   },
   "keywords": [
     "prc",
+    "3d-pdf",
     "pdf",
     "3d",
     "cad",
+    "brep",
+    "nurbs",
     "wasm",
     "webassembly",
+    "webgl",
     "nanoprc"
   ],
   "author": "Cascadia Voxel LLC",

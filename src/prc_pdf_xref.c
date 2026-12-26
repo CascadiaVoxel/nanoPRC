@@ -225,9 +225,13 @@ pdf_parse_xref_non_compressed(prc_context *ctx, uint8_t *pdf_buff_in,
             }
             else if (strncmp((char *)ptr + PDF_XREF_ENTRY_LENGTH - 3, PDF_IN_USE_OBJECT_NAME, PDF_IN_USE_OBJECT_NAME_LEN) == 0)
             {
-                xref_objects[object_count].is_free = 0;
+                /* An entry that points outside the file names no object. Keep its place in the
+                   table, as a free entry. */
+                int in_file = object_byte_offset < size_in;
+
+                xref_objects[object_count].is_free = in_file ? 0 : 1;
                 xref_objects[object_count].is_compressed = 0;
-                xref_objects[object_count].type = PRC_PDF_XREF_USED_TYPE;
+                xref_objects[object_count].type = in_file ? PRC_PDF_XREF_USED_TYPE : PRC_PDF_XREF_FREE_TYPE;
             }
             else
             {
@@ -296,6 +300,27 @@ fail:
     return (code < 0) ? code : PRC_ERROR_PARSE;
 }
 
+/* Where object `index` of an object stream starts and how long it is, or 0 if the stream's offsets
+   do not describe an object inside it. Each object runs to the next one's offset, or to the end of
+   the stream for the last, so the offsets must not run backwards or past the stream. */
+static int
+pdf_object_stream_item(const prc_pdf_uncompressed_object_stream *ustream, uint32_t index,
+    uint32_t *offset_out, uint32_t *size_out)
+{
+    uint32_t offset;
+    uint32_t end;
+
+    if (index >= ustream->n || ustream->object_offsets == NULL || ustream->stream == NULL)
+        return 0;
+    offset = ustream->object_offsets[index].offset;
+    end = (index == ustream->n - 1) ? ustream->stream_length : ustream->object_offsets[index + 1].offset;
+    if (end > ustream->stream_length || offset >= end)
+        return 0;
+    *offset_out = offset;
+    *size_out = end - offset;
+    return 1;
+}
+
 uint8_t*
 prc_pdf_get_ptr_to_obj(prc_context *context, prc_pdf_state *pdf_state,
                        int32_t object_number, uint32_t *size_out,
@@ -323,7 +348,8 @@ prc_pdf_get_ptr_to_obj(prc_context *context, prc_pdf_state *pdf_state,
     {
         /* First check the non-compressed streams */
         if (head_xref->xref_objects[j].object_number == object_number &&
-            head_xref->xref_objects[j].type == PRC_PDF_XREF_USED_TYPE)
+            head_xref->xref_objects[j].type == PRC_PDF_XREF_USED_TYPE &&
+            head_xref->xref_objects[j].byte_offset < size_in)
         {
             /* Found the object in the xref table */
             ptr_temp = pdf_buff_in + head_xref->xref_objects[j].byte_offset;
@@ -343,23 +369,16 @@ prc_pdf_get_ptr_to_obj(prc_context *context, prc_pdf_state *pdf_state,
             {
                 if (stream_list->ustream[j].object_offsets[k].object_number == object_number)
                 {
-                    /* Found the object in the compressed stream list */
-                    ptr_temp = stream_list->ustream[j].stream +
-                        stream_list->ustream[j].object_offsets[k].offset;
+                    uint32_t item_offset, item_size;
 
-                    /* The size in this case is the actual size for this object
-                       only, not the whole stream. */
-                    /* Check if it is the last object */
-                    if (k == stream_list->ustream[j].n - 1)
-                    {
-                        *size_out = stream_list->ustream[j].stream_length -
-                                    stream_list->ustream[j].object_offsets[k].offset;
-                    }
-                    else
-                    {
-                        *size_out = stream_list->ustream[j].object_offsets[k + 1].offset -
-                                    stream_list->ustream[j].object_offsets[k].offset;
-                    }
+                    /* Found the object in the compressed stream list. The size in this
+                       case is the actual size for this object only, not the whole
+                       stream. Offsets that do not describe an object inside the stream
+                       leave it not found. */
+                    if (!pdf_object_stream_item(&stream_list->ustream[j], (uint32_t)k, &item_offset, &item_size))
+                        continue;
+                    ptr_temp = stream_list->ustream[j].stream + item_offset;
+                    *size_out = item_size;
                     found_object = 1;
                     *is_object_stream_item = 1;
                     break;
@@ -385,24 +404,15 @@ prc_pdf_get_ptr_to_obj(prc_context *context, prc_pdf_state *pdf_state,
                     {
                         if (stream_list->ustream[k].stream_object_number == stream_object_number)
                         {
-                            if (stream_index >= stream_list->ustream[k].n)
+                            uint32_t item_offset, item_size;
+
+                            if (!pdf_object_stream_item(&stream_list->ustream[k], stream_index, &item_offset, &item_size))
                             {
                                 continue;
                             }
 
-                            ptr_temp = stream_list->ustream[k].stream +
-                                stream_list->ustream[k].object_offsets[stream_index].offset;
-
-                            if (stream_index == stream_list->ustream[k].n - 1)
-                            {
-                                *size_out = stream_list->ustream[k].stream_length -
-                                    stream_list->ustream[k].object_offsets[stream_index].offset;
-                            }
-                            else
-                            {
-                                *size_out = stream_list->ustream[k].object_offsets[stream_index + 1].offset -
-                                    stream_list->ustream[k].object_offsets[stream_index].offset;
-                            }
+                            ptr_temp = stream_list->ustream[k].stream + item_offset;
+                            *size_out = item_size;
                             found_object = 1;
                             *is_object_stream_item = 1;
                             break;
@@ -424,7 +434,7 @@ static int
 prc_pdf_xref_stream_parse(prc_context *context, prc_pdf_head_xref *xref,
     int32_t *entry_subsections, uint32_t number_subsections,
     int32_t byte_widths[], const uint8_t *data, size_t data_size,
-    uint32_t *num_content_streams, uint32_t *xref_head_offset)
+    uint32_t *num_content_streams, uint32_t *xref_head_offset, uint32_t size_in)
 {
     int k;
     int j;
@@ -438,6 +448,7 @@ prc_pdf_xref_stream_parse(prc_context *context, prc_pdf_head_xref *xref,
     uint32_t first_entry_subsection;
     uint32_t xref_object_index;
     uint32_t prev_num_xref_objects = xref->num_objects;
+    uint64_t entry_width;
 
     *num_content_streams = 0;
 
@@ -451,6 +462,15 @@ prc_pdf_xref_stream_parse(prc_context *context, prc_pdf_head_xref *xref,
     {
         return PRC_ERROR_PDF;
     }
+
+    /* An entry takes the three widths together, and the stream holds only data_size bytes, so it cannot hold
+       more entries than that. A width that is negative, or a count that asks for more than the data has,
+       is refused before anything is sized from it. */
+    if (byte_widths[2] < 0)
+    {
+        return PRC_ERROR_PDF;
+    }
+    entry_width = (uint64_t)byte_widths[0] + (uint64_t)byte_widths[1] + (uint64_t)byte_widths[2];
 
     /* Validate subsection metadata and add up number of objects safely.
        The /Index array is signed in our parser; reject negative or overflowing values. */
@@ -472,7 +492,13 @@ prc_pdf_xref_stream_parse(prc_context *context, prc_pdf_head_xref *xref,
         xref_num_objects += (uint32_t)subsection_count;
     }
 
-    if (xref_num_objects > (UINT32_MAX - xref->num_objects))
+    if ((uint64_t)xref_num_objects * entry_width > (uint64_t)data_size)
+    {
+        return PRC_ERROR_PDF;
+    }
+
+    if (xref_num_objects > (UINT32_MAX - xref->num_objects) ||
+        (uint64_t)xref->num_objects + xref_num_objects > SIZE_MAX / sizeof(prc_pdf_xref))
     {
         return PRC_ERROR_PDF;
     }
@@ -585,6 +611,17 @@ prc_pdf_xref_stream_parse(prc_context *context, prc_pdf_head_xref *xref,
                 xref_object->generation_number = generation_number_index;
                 xref_object->byte_offset = 0; /* free objects have no byte offset */
                 xref_object->is_compressed = 0;
+            }
+            else if (type == 0x01 && object_number_byte_offset >= size_in)  /* in use, but not in the file */
+            {
+                /* An entry that points outside the file names no object. Keep its place in the
+                   table, as a free entry. */
+                xref_object->type = PRC_PDF_XREF_FREE_TYPE;
+                xref_object->is_free = 1;
+                xref_object->is_compressed = 0;
+                xref_object->object_number = k + first_entry_subsection;
+                xref_object->generation_number = generation_number_index;
+                xref_object->byte_offset = 0;
             }
             else if (type == 0x01)  /* in-use object */
             {
@@ -878,7 +915,7 @@ pdf_parse_xref(prc_context *ctx, uint8_t *pdf_buff_in,uint32_t size_in,
         /* Now we deal with the decoding of the cross-reference stream */
         code = prc_pdf_xref_stream_parse(ctx, xref_head, (int32_t*) index,
             num_in_array / 2, (int32_t *)byte_widths, buff_out_xref_decode, size_out_xref_decode,
-            &num_object_streams, &xref_head_offset);
+            &num_object_streams, &xref_head_offset, size_in);
         if (code < 0)
         {
             prc_error(ctx, PRC_ERROR_PARSE, "Failed to parse xref stream in PDF file\n");

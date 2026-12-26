@@ -626,6 +626,16 @@ prc_pdf_object_stream_decompress(prc_context *ctx, uint8_t *pdf_data,
                 }
             }
 
+            /* Each of the N pairs of integers takes at least four bytes of the decoded stream (two digits and the
+               two spaces between them, less the last space). /N was used as it stood, so a stream of a few bytes
+               that gave an /N of four billion asked for 32 gigabytes before the first pair was read. */
+            if ((uint64_t)ustream->n * 4u > (uint64_t)ustream->stream_length + 1u)
+            {
+                prc_error(ctx, PRC_ERROR_PARSE, "/N in PDF object stream is larger than the stream can hold\n");
+                pdf_stream_release_object_stream(ctx, ustream);
+                return PRC_ERROR_PARSE;
+            }
+
             /* Now get the N pairs of integers */
             ustream->object_offsets = (prc_pdf_object_stream_offsets *)prc_calloc(ctx,
                 ustream->n, sizeof(prc_pdf_object_stream_offsets));
@@ -665,14 +675,15 @@ prc_pdf_object_stream_decompress(prc_context *ctx, uint8_t *pdf_data,
                     return PRC_ERROR_PARSE;
                 }
 
-                /* This skips us over the pairs of indices */
-                ustream->object_offsets[j].offset += ustream->first;
-                if (ustream->object_offsets[j].offset >= ustream->stream_length)
+                /* This skips us over the pairs of indices. The sum is made in 64 bits: in 32 it can wrap to a small
+                   number that passes the check, and the object is then read from the wrong place */
+                if ((uint64_t)ustream->object_offsets[j].offset + ustream->first >= ustream->stream_length)
                 {
                     prc_error(ctx, PRC_ERROR_PARSE, "Parsed object offset exceeds decoded stream size\n");
                     pdf_stream_release_object_stream(ctx, ustream);
                     return PRC_ERROR_PARSE;
                 }
+                ustream->object_offsets[j].offset += ustream->first;
 
                 while (ptr < stream_end && (*ptr == ' ' || *ptr == '\n' ||
                     *ptr == '\r' || *ptr == '\t'))
@@ -712,7 +723,7 @@ pdf_get_decode_params(prc_context *ctx, uint8_t *pdf_buff_in, uint8_t *file_end,
     /* Between << and >> look for the keywords */
 
     /* Now we should be at the start of the dictionary */
-    if (*ptr != '<' || *(ptr + 1) != '<')
+    if (ptr + 1 >= file_end || ptr[0] != '<' || ptr[1] != '<')
     {
         prc_error(ctx, PRC_ERROR_PARSE, "Failed to find << in PDF file\n");
         return PRC_ERROR_PARSE;
@@ -726,8 +737,10 @@ pdf_get_decode_params(prc_context *ctx, uint8_t *pdf_buff_in, uint8_t *file_end,
     }
 
     /* Now read until we hit >> */
-    while (ptr < file_end && strncmp((char *)ptr, ">>", 2) != 0)
+    while (ptr < file_end && !(ptr + 1 < file_end && ptr[0] == '>' && ptr[1] == '>'))
     {
+        uint8_t *pass_start = ptr;
+
         code = pdf_check_for_dict_int_entry(ctx, ptr, file_end,
             (uint8_t*)PDF_PREDICTOR_NAME, PDF_PREDICTOR_NAME_LEN, &decode_params->predictor);
         if (code > 0)
@@ -783,6 +796,14 @@ pdf_get_decode_params(prc_context *ctx, uint8_t *pdf_buff_in, uint8_t *file_end,
         else if (code < 0)
         {
             return code;
+        }
+
+        /* Only these five keys are looked for. A pass that finds none of them, because the next thing is a key
+           that is not one of them, or a space, has not moved, and the next pass would find the same, for ever.
+           Step over one byte. */
+        if (ptr == pass_start)
+        {
+            ptr++;
         }
 
         if (ptr >= file_end)

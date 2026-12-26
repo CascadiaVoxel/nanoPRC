@@ -1,11 +1,11 @@
 <!doctype html>
 <html lang="en">
 <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>nanoPRC Web Viewer</title>
     <style>
-        html, body {
+        body, html {
             margin: 0;
             padding: 0;
             width: 100%;
@@ -19,6 +19,7 @@
             display: block;
             width: 100vw;
             height: 100vh;
+            touch-action: none;
         }
 
         #status {
@@ -26,33 +27,67 @@
             top: 50%;
             left: 50%;
             transform: translate(-50%, -50%);
+            padding: 10px 18px;
+            border-radius: 8px;
+            background: rgba(15, 20, 28, 0.85);
             color: #e0e6f0;
-            font-size: 16px;
+            font-size: 15px;
             pointer-events: none;
+            z-index: 200;
         }
 
         #hud-banner {
             position: fixed;
-            top: 14px;
+            top: 12px;
             left: 50%;
             transform: translateX(-50%);
-            padding: 8px 16px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            max-width: calc(100vw - 24px);
+            padding: 8px 14px;
             border-radius: 8px;
-            background: rgba(15, 20, 28, 0.72);
-            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(15, 20, 28, 0.78);
+            border: 1px solid rgba(255, 255, 255, 0.16);
             color: #e6ecf5;
             font-size: 13px;
             letter-spacing: 0.2px;
-            text-align: center;
-            pointer-events: none;
             z-index: 100;
             backdrop-filter: blur(4px);
-            white-space: nowrap;
         }
 
             #hud-banner strong {
-                color: #ffffff;
+                color: #fff;
             }
+
+            #hud-banner a {
+                color: #7cc0ff;
+                text-decoration: none;
+            }
+
+                #hud-banner a:hover {
+                    text-decoration: underline;
+                }
+
+        .hud-control {
+            background: rgba(30, 39, 54, 0.95);
+            color: #e6ecf5;
+            border: 1px solid rgba(255, 255, 255, 0.24);
+            border-radius: 6px;
+            padding: 5px 10px;
+            font-size: 13px;
+            cursor: pointer;
+        }
+
+            .hud-control:hover {
+                border-color: #4da3ff;
+            }
+
+        .hud-divider {
+            color: rgba(255, 255, 255, 0.25);
+        }
 
         #drop-overlay {
             display: none;
@@ -61,9 +96,9 @@
             border: 3px dashed #4da3ff;
             border-radius: 12px;
             background: rgba(20, 40, 70, 0.55);
-            color: #ffffff;
+            color: #fff;
             font-size: 22px;
-            font-weight: bold;
+            font-weight: 700;
             align-items: center;
             justify-content: center;
             pointer-events: none;
@@ -73,76 +108,136 @@
             #drop-overlay.active {
                 display: flex;
             }
+
+        @media (max-width: 640px) {
+            .desktop-hint {
+                display: none;
+            }
+        }
     </style>
 </head>
 <body>
     <div id="status">loading...</div>
+
     <div id="hud-banner">
-        <strong>Powered by nanoPRC.</strong> Drag and drop PRC or PDF files onto page.
+        <span><strong>Powered by <a href="https://nanoprc.org">nanoPRC</a>.</strong><span class="desktop-hint"> Drop PRC/PDF or choose:</span></span>
+        <select id="sample-select" class="hud-control" aria-label="Select sample model">
+            <option value="triangle.pdf">Sample: Triangle</option>
+            <option value="cube.pdf">Sample: Cube</option>
+            <option value="helicopter.pdf">Sample: Helicopter</option>
+            <option value="shoe.pdf">Sample: Shoe</option>
+        </select>
+        <button id="open-file-btn" class="hud-control" type="button">Open File...</button>
+        <input id="file-input" type="file" accept=".pdf,.prc" style="display:none">
+        <span class="hud-divider desktop-hint">|</span>
+        <span class="desktop-hint">
+            <a href="https://npmjs.com" target="_blank" rel="noopener">npm</a> ·
+            <a href="https://cascadiavoxel.com" target="_blank" rel="noopener">Commercial License</a>
+        </span>
     </div>
+
     <div id="drop-overlay">Drop .pdf or .prc file to view</div>
     <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
 
     {{{ SCRIPT }}}
+    <script type="module">
+        import { createNanoPRCViewer } from "./index.js";
 
-    <script>
-        const statusEl = document.getElementById('status');
-        const dropOverlay = document.getElementById('drop-overlay');
-        const canvasEl = document.getElementById('canvas');
-        let wasmInstance = null;
+        // Uses "../samples/" on your live website, or falls back to "../../examples/" when testing locally from build-wasm/bin
+        const SAMPLE_BASE_URL = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"
+            ? "../../examples/"
+            : "../samples/";
+
+        const statusEl = document.getElementById("status");
+        const dropOverlay = document.getElementById("drop-overlay");
+        const canvasEl = document.getElementById("canvas");
+        const sampleSelect = document.getElementById("sample-select");
+        const openFileBtn = document.getElementById("open-file-btn");
+        const fileInput = document.getElementById("file-input");
+
+        let viewer = null;
         let dragCounter = 0;
 
-        NanoPRCViewerModule({
-            canvas: canvasEl,
-            onRuntimeInitialized: function () {
-                wasmInstance = this;
-                statusEl.style.display = 'none';
+        function showStatus(text) {
+            if (!text) {
+                statusEl.style.display = "none";
+            } else {
+                statusEl.textContent = text;
+                statusEl.style.display = "block";
             }
-        }).then(function (instance) {
-            wasmInstance = instance;
-            statusEl.style.display = 'none';
+        }
+
+        async function loadSampleFromUrl(filename) {
+            if (!viewer) return;
+            showStatus("Downloading " + filename + "...");
+            try {
+                await new Promise((r) => requestAnimationFrame(r));
+                await viewer.loadUrl(SAMPLE_BASE_URL + filename);
+            } catch (err) {
+                console.error("Failed to load sample:", filename, err);
+                alert("Could not download " + filename + " (" + err.message + ")");
+            } finally {
+                showStatus("");
+            }
+        }
+
+        viewer = await createNanoPRCViewer({
+            canvas: canvasEl,
+            locateFile: (path) => `./${path}`,
+            onStatus: (text) => showStatus(text),
+        });
+        showStatus("");
+
+        sampleSelect.addEventListener("change", () => {
+            if (sampleSelect.value) {
+                loadSampleFromUrl(sampleSelect.value);
+            }
         });
 
-        window.addEventListener('dragenter', function (e) {
+        openFileBtn.addEventListener("click", () => {
+            fileInput.click();
+        });
+
+        fileInput.addEventListener("change", async () => {
+            const file = fileInput.files?.[0];
+            if (!file || !viewer) return;
+            showStatus("Opening " + file.name + "...");
+            await new Promise((r) => requestAnimationFrame(r));
+            await viewer.loadFile(file);
+            showStatus("");
+            fileInput.value = "";
+        });
+
+        window.addEventListener("dragenter", (e) => {
             e.preventDefault();
             dragCounter++;
-            dropOverlay.classList.add('active');
+            dropOverlay.classList.add("active");
         });
 
-        window.addEventListener('dragleave', function (e) {
+        window.addEventListener("dragleave", (e) => {
             e.preventDefault();
             dragCounter--;
             if (dragCounter <= 0) {
                 dragCounter = 0;
-                dropOverlay.classList.remove('active');
+                dropOverlay.classList.remove("active");
             }
         });
 
-        window.addEventListener('dragover', function (e) {
+        window.addEventListener("dragover", (e) => {
             e.preventDefault();
-            if (e.dataTransfer) {
-                e.dataTransfer.dropEffect = 'copy';
-            }
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
         });
 
-        window.addEventListener('drop', async function (e) {
+        window.addEventListener("drop", async (e) => {
             e.preventDefault();
             dragCounter = 0;
-            dropOverlay.classList.remove('active');
-
-            if (!wasmInstance || !e.dataTransfer || !e.dataTransfer.files || e.dataTransfer.files.length === 0) {
-                return;
-            }
-
-            const file = e.dataTransfer.files[0];
-            const buffer = await file.arrayBuffer();
-            const bytes = new Uint8Array(buffer);
-
-            try { wasmInstance.FS.mkdir('/tmp'); } catch (err) { }
-            const virtualPath = '/tmp/' + file.name;
-            wasmInstance.FS.writeFile(virtualPath, bytes);
-
-            wasmInstance.ccall('OnWebFileDropped', null, ['string'], [virtualPath]);
+            dropOverlay.classList.remove("active");
+            const file = e.dataTransfer?.files?.[0];
+            if (!viewer || !file) return;
+            showStatus("Opening " + file.name + "...");
+            await new Promise((r) => requestAnimationFrame(r));
+            await viewer.loadFile(file);
+            showStatus("");
         });
     </script>
 </body>

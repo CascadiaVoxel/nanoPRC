@@ -124,6 +124,7 @@ elseif(EMSCRIPTEN)
         "-sEXPORTED_FUNCTIONS=[\"_main\",\"_OnWebFileDropped\"]"
         "-sEXPORTED_RUNTIME_METHODS=[\"FS\",\"ccall\",\"cwrap\"]"
         "-sMODULARIZE=1"
+        "-sEXPORT_ES6=1"
         "-sEXPORT_NAME=NanoPRCViewerModule"
         "--preload-file=${CMAKE_SOURCE_DIR}/examples/triangle.pdf@/triangle.pdf"
         "--shell-file=${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html"

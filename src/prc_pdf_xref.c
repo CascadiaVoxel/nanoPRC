@@ -43,6 +43,14 @@ pdf_xref_free_stream_buffers(prc_context *ctx, uint8_t **buff_out_xref,
     *buff_out_xref_decode = NULL;
 }
 
+/* Whether the len bytes of tag are at ptr, without reading past end. strncmp reads as far as the first byte that
+   differs, which for a file that ends in the first few letters of the tag is past the end of the buffer. */
+static int
+pdf_xref_tag_at(const uint8_t *ptr, const uint8_t *end, const char *tag, size_t len)
+{
+    return ptr <= end && (size_t)(end - ptr) >= len && memcmp(ptr, tag, len) == 0;
+}
+
 /* Non compressed xref parsing */
 static int
 pdf_parse_xref_non_compressed(prc_context *ctx, uint8_t *pdf_buff_in,
@@ -72,7 +80,7 @@ pdf_parse_xref_non_compressed(prc_context *ctx, uint8_t *pdf_buff_in,
     ptr = pdf_buff_in + xref_offset;
     while (ptr < pdf_buff_in + size_in)
     {
-        if (strncmp((char *)ptr, PDF_TRAILER_NAME, PDF_TRAILER_NAME_LEN) == 0)
+        if (pdf_xref_tag_at(ptr, file_end, PDF_TRAILER_NAME, PDF_TRAILER_NAME_LEN))
         {
             found_trailer = 1;
             break;
@@ -87,7 +95,7 @@ pdf_parse_xref_non_compressed(prc_context *ctx, uint8_t *pdf_buff_in,
     xref_end = ptr;
 
     ptr = pdf_buff_in + xref_offset;
-    if (strncmp((char *)ptr, PDF_XREF_NAME, PDF_XREF_NAME_LEN) != 0)
+    if (!pdf_xref_tag_at(ptr, file_end, PDF_XREF_NAME, PDF_XREF_NAME_LEN))
     {
         prc_error(ctx, PRC_ERROR_PARSE, "Failed to find xref in PDF file\n");
         return PRC_ERROR_PARSE;
@@ -189,7 +197,7 @@ pdf_parse_xref_non_compressed(prc_context *ctx, uint8_t *pdf_buff_in,
 
         for (k = 0; k < xref_num_objects; k++)
         {
-            if (strncmp((char *)ptr, PDF_TRAILER_NAME, PDF_TRAILER_NAME_LEN) == 0)
+            if (pdf_xref_tag_at(ptr, file_end, PDF_TRAILER_NAME, PDF_TRAILER_NAME_LEN))
             {
                 break;
             }
@@ -278,8 +286,17 @@ pdf_parse_xref_non_compressed(prc_context *ctx, uint8_t *pdf_buff_in,
     }
     else
     {
+        /* The two counts are added in 32 bits and the sum is then multiplied by the size of an entry, in a
+           size_t that may be 32 bits as well. Neither may wrap, or the array is smaller than the count */
+        if (total_xref_objects > UINT32_MAX - prev_num_xref_objects ||
+            (uint64_t)prev_num_xref_objects + total_xref_objects > SIZE_MAX / sizeof(prc_pdf_xref))
+        {
+            prc_free(ctx, xref_objects);
+            prc_error(ctx, PRC_ERROR_PARSE, "Too many xref objects in PDF file\n");
+            return PRC_ERROR_PARSE;
+        }
         merged_xref_objects = (prc_pdf_xref *)prc_realloc(ctx, xref_head->xref_objects,
-            (prev_num_xref_objects + total_xref_objects) * sizeof(prc_pdf_xref));
+            ((size_t)prev_num_xref_objects + total_xref_objects) * sizeof(prc_pdf_xref));
         if (merged_xref_objects == NULL)
         {
             prc_free(ctx, xref_objects);
@@ -439,15 +456,16 @@ prc_pdf_xref_stream_parse(prc_context *context, prc_pdf_head_xref *xref,
     int k;
     int j;
     int m;
-    uint8_t type;
-    uint32_t object_number_byte_offset;
-    uint32_t generation_number_index;
+    uint64_t type;
+    uint64_t object_number_byte_offset;
+    uint64_t generation_number_index;
     uint32_t content_stream_obj[PRC_PDF_MAX_NUM_CONTENT_STREAMS];
     uint8_t already_added = 0;
     uint32_t xref_num_objects = 0;
     uint32_t first_entry_subsection;
     uint32_t xref_object_index;
     uint32_t prev_num_xref_objects = xref->num_objects;
+    uint32_t new_num_objects;
     uint64_t entry_width;
 
     *num_content_streams = 0;
@@ -467,6 +485,12 @@ prc_pdf_xref_stream_parse(prc_context *context, prc_pdf_head_xref *xref,
        more entries than that. A width that is negative, or a count that asks for more than the data has,
        is refused before anything is sized from it. */
     if (byte_widths[2] < 0)
+    {
+        return PRC_ERROR_PDF;
+    }
+    /* A field is read into 64 bits, a byte at a time, so one wider than that would lose its high bytes without
+       a word. The spec gives a few bytes at most. */
+    if (byte_widths[0] > 8 || byte_widths[1] > 8 || byte_widths[2] > 8)
     {
         return PRC_ERROR_PDF;
     }
@@ -503,11 +527,14 @@ prc_pdf_xref_stream_parse(prc_context *context, prc_pdf_head_xref *xref,
         return PRC_ERROR_PDF;
     }
 
-    xref->num_objects += xref_num_objects;
+    /* The count is stored only once the array has that many entries. A count stored first and an allocation
+       that then fails leaves the structure claiming entries it does not have, and the loops that walk it read
+       past the end of the array, or through a null pointer. */
+    new_num_objects = xref->num_objects + xref_num_objects;
     if (prev_num_xref_objects > 0)
     {
         prc_pdf_xref *new_xref_objects = (prc_pdf_xref *)prc_realloc(context,
-            xref->xref_objects, xref->num_objects * sizeof(prc_pdf_xref));
+            xref->xref_objects, (size_t)new_num_objects * sizeof(prc_pdf_xref));
         if (new_xref_objects == NULL)
         {
             return PRC_ERROR_MEMORY;
@@ -516,13 +543,14 @@ prc_pdf_xref_stream_parse(prc_context *context, prc_pdf_head_xref *xref,
     }
     else
     {
-        xref->xref_objects = (prc_pdf_xref *)prc_calloc(context, xref->num_objects,
+        xref->xref_objects = (prc_pdf_xref *)prc_calloc(context, new_num_objects,
             sizeof(prc_pdf_xref));
+        if (xref->xref_objects == NULL)
+        {
+            return PRC_ERROR_MEMORY;
+        }
     }
-    if (xref->xref_objects == NULL)
-    {
-        return PRC_ERROR_MEMORY;
-    }
+    xref->num_objects = new_num_objects;
 
     /* Now go through each subsection */
     xref_object_index = prev_num_xref_objects;
@@ -602,13 +630,22 @@ prc_pdf_xref_stream_parse(prc_context *context, prc_pdf_head_xref *xref,
                 }
             }
 
-            xref_object->type = type;
+            /* The type is 0, 1 or 2. It used to be read into eight bits, so a field of two bytes that held
+               0x0101 was read as 1. Each field is now read whole, and one that does not fit what it is stored
+               in is refused rather than cut short. An offset past what the file can hold is not cut short
+               either: below, an entry in use at an offset outside the file is kept as a free one. */
+            if (type > 2 || generation_number_index > UINT32_MAX ||
+                (type != 0x01 && object_number_byte_offset > UINT32_MAX))
+            {
+                return PRC_ERROR_PDF;
+            }
+            xref_object->type = (uint8_t)type;
 
             if (type == 0x00)  /* free object */
             {
                 xref_object->is_free = 1;
-                xref_object->object_number = object_number_byte_offset;
-                xref_object->generation_number = generation_number_index;
+                xref_object->object_number = (uint32_t)object_number_byte_offset;
+                xref_object->generation_number = (uint32_t)generation_number_index;
                 xref_object->byte_offset = 0; /* free objects have no byte offset */
                 xref_object->is_compressed = 0;
             }
@@ -620,15 +657,15 @@ prc_pdf_xref_stream_parse(prc_context *context, prc_pdf_head_xref *xref,
                 xref_object->is_free = 1;
                 xref_object->is_compressed = 0;
                 xref_object->object_number = k + first_entry_subsection;
-                xref_object->generation_number = generation_number_index;
+                xref_object->generation_number = (uint32_t)generation_number_index;
                 xref_object->byte_offset = 0;
             }
             else if (type == 0x01)  /* in-use object */
             {
                 xref_object->is_free = 0;
-                xref_object->byte_offset = object_number_byte_offset;
+                xref_object->byte_offset = (uint32_t)object_number_byte_offset;
                 xref_object->object_number = k + first_entry_subsection;
-                xref_object->generation_number = generation_number_index;
+                xref_object->generation_number = (uint32_t)generation_number_index;
                 xref_object->is_compressed = 0;
             }
             else if (type == 0x02)  /* compressed object */
@@ -637,8 +674,8 @@ prc_pdf_xref_stream_parse(prc_context *context, prc_pdf_head_xref *xref,
                 xref_object->is_compressed = 1;
                 xref_object->generation_number = 0;
                 xref_object->object_number = k + first_entry_subsection; /* actual object number */
-                xref_object->byte_offset = object_number_byte_offset; /* containing object stream number */
-                xref_object->object_stream_index = generation_number_index; /* index of the object in the stream */
+                xref_object->byte_offset = (uint32_t)object_number_byte_offset; /* containing object stream number */
+                xref_object->object_stream_index = (uint32_t)generation_number_index; /* index of the object in the stream */
 
                 if (*num_content_streams >= PRC_PDF_MAX_NUM_CONTENT_STREAMS)
                 {
@@ -659,7 +696,7 @@ prc_pdf_xref_stream_parse(prc_context *context, prc_pdf_head_xref *xref,
 
                 if (!already_added)
                 {
-                    content_stream_obj[*num_content_streams] = object_number_byte_offset;
+                    content_stream_obj[*num_content_streams] = (uint32_t)object_number_byte_offset;
                     (*num_content_streams)++;
                 }
             }
@@ -812,7 +849,7 @@ pdf_parse_xref(prc_context *ctx, uint8_t *pdf_buff_in,uint32_t size_in,
 
     /* The xref table could be encoded. Test this by first seeing if xref is present */
     ptr = pdf_buff_in + xref_offset;
-    if (strncmp((char *)ptr, PDF_XREF_NAME, PDF_XREF_NAME_LEN) != 0)
+    if (!pdf_xref_tag_at(ptr, file_end, PDF_XREF_NAME, PDF_XREF_NAME_LEN))
     {
         /* We have to decode the xref table */
         xref_encoded = 1;

@@ -748,6 +748,20 @@ PRC_EXPORT void prc_api_print_error_stack(prc_context *ctx);
 PRC_EXPORT prc_api_data prc_api_open_contents(prc_context *ctx, const char *infile);
 
 /**
+ * @brief Open input contents (PRC or supported PDF container) from a memory buffer.
+ *
+ * The caller retains ownership of @p buf and may free or reuse it after this
+ * call returns.
+ *
+ * @param ctx  Active API context.
+ * @param buf  Pointer to raw .prc or .pdf bytes in memory.
+ * @param size Length of @p buf in bytes.
+ * @return Opaque API data handle on success, NULL on failure (see
+ *         prc_api_print_error_stack for details).
+ */
+PRC_EXPORT prc_api_data prc_api_open_buffer(prc_context *ctx, const uint8_t *buf, size_t size);
+
+/**
  * @brief Whether the opened PRC was written by nanoPRC.
  *
  * nanoPRC's writer puts its own application identifier in the PRC header's

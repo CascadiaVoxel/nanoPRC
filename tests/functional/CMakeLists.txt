@@ -47,3 +47,13 @@ add_test(NAME test_json_export_summary
 		"${CMAKE_CURRENT_BINARY_DIR}/json_export_summary.json")
 set_tests_properties(test_json_export_summary PROPERTIES
 	PASS_REGULAR_EXPRESSION "\\(1 tessellations, 2 parts, 3 products\\)")
+
+add_executable(test_open_buffer tests/functional/test_open_buffer.c)
+target_link_libraries(test_open_buffer nano_prc)
+if(NOT WIN32)
+	target_link_libraries(test_open_buffer m)
+endif()
+target_include_directories(test_open_buffer PRIVATE tests)
+target_compile_definitions(test_open_buffer PRIVATE
+	EXAMPLE_CUBE_PDF="${CMAKE_SOURCE_DIR}/examples/cube.pdf")
+add_test(NAME test_open_buffer COMMAND test_open_buffer)

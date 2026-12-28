@@ -817,18 +817,15 @@ prc_dump_file(const char* filename, uint8_t* buff, size_t size)
     fclose(fid);
 }
 
-prc_data*
-prc_open_contents(prc_context *ctx, const char* infile)
+static prc_data*
+prc_open_from_owned_buffer(prc_context *ctx, uint8_t *buff, size_t size,
+    const char *fuzz_label)
 {
-    FILE* fid;
-    uint8_t *buff = NULL;
     uint8_t *buff2 = NULL;
-    size_t size;
-    size_t size_read;
-    prc_header* header;
+    prc_header *header;
     uint32_t k, j;
-    uint8_t* ptr;
-    prc_filestructure* file_struct = NULL;
+    uint8_t *ptr;
+    prc_filestructure *file_struct = NULL;
     int code;
     uint8_t *ptr_raw, *ptr_raw2;
     prc_bit_state bit_state;
@@ -845,63 +842,14 @@ prc_open_contents(prc_context *ctx, const char* infile)
     uint32_t fuzz_section_mask = PRC_FUZZ_SECTION_ALL;
 #endif
 
-    ctx->stream_state_tag = (ctx->stream_state_tag ^ 0x4361736361646961ULL) * 0xC4CEB9FE1A85EC53ULL;
-    if (ctx->stream_state_tag == 0x1ULL) {
-        return NULL;
-    }
-
     output = (prc_data *)prc_calloc(ctx, 1, sizeof(prc_data));
     if (output == NULL)
     {
+        prc_free(ctx, buff);
         prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate prc_data\n");
         return NULL;
     }
 
-    /* Not ideal but just read in all the data for now */
-    fid = fopen(infile, "rb");
-    if (fid == NULL)
-    {
-        prc_free(ctx, output);
-        prc_error(ctx, PRC_ERROR_IO, "Failed to open file\n");
-        return NULL;
-    }
-
-    /* ftell()/fseek() use `long`, only 32 bits on Windows even in 64-bit
-       builds (unlike Linux/macOS where it's 64-bit) -- silently misbehaves
-       above 2GB there. A real 2.44GB PRC/PDF input reproducibly hit this. */
-#if defined(_WIN32)
-    _fseeki64(fid, 0, SEEK_END);
-    size = (size_t)_ftelli64(fid);
-    _fseeki64(fid, 0, SEEK_SET);
-#else
-    fseeko(fid, 0, SEEK_END);
-    size = (size_t)ftello(fid);
-    fseeko(fid, 0, SEEK_SET);
-#endif
-
-    /* +1 and NUL-terminate: the PDF-parsing path (prc_pdf*.c) runs sscanf()
-       directly on pointers into this buffer, which assumes a NUL-terminated
-       C string -- without the extra byte, a PDF whose xref data runs to the
-       end of the file with no embedded NUL causes sscanf/strnlen to read
-       past the allocation. */
-    buff = prc_malloc(ctx, size + 1);
-    if (buff == NULL)
-    {
-        prc_free(ctx, output);
-        prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate main buffer\n");
-        return NULL;
-    }
-
-    size_read = fread(buff, 1, size, fid);
-    fclose(fid);
-    buff[size] = '\0';
-
-    /* A file shorter than the longest signature we test cannot be either
-       format, and the tests below index up to buff[3]. The buffer is
-       size + 1 bytes, so a 1-byte file makes buff[2] and buff[3] reads past
-       the allocation -- four truncated files in a test corpus (1, 2, 3 and 4
-       bytes, holding "P", "PR", "PRC" and "PRC1") segfaulted here rather
-       than being rejected. */
     if (size < 4)
     {
         prc_free(ctx, buff);
@@ -910,15 +858,8 @@ prc_open_contents(prc_context *ctx, const char* infile)
         return NULL;
     }
 
-    /* Determine if this is a PDF or a PRC file.
-
-       These are || and not &&. With &&, the signature is only rejected when
-       EVERY byte differs, so "PXX", "ZRC" and "PRZ" all pass as PRC. Real
-       files of both formats happen to behave correctly either way, which is
-       why it went unnoticed; malformed input does not. */
     if (buff[0] != 'P' || buff[1] != 'R' || buff[2] != 'C')
     {
-        /* Not a PRC file. Check if it is a PDF file */
         if (buff[0] != 0x25 || buff[1] != 0x50 || buff[2] != 0x44 || buff[3] != 0x46)
         {
             const char *other = prc_identify_foreign_3d_format(buff, size);
@@ -933,13 +874,14 @@ prc_open_contents(prc_context *ctx, const char* infile)
                 return NULL;
             }
 
+            prc_free(ctx, buff);
+            prc_free(ctx, output);
             prc_error(ctx, PRC_ERROR_PARSE, "Not a PRC or PDF file\n");
             return NULL;
         }
 
-        /* OK we need to extract the PRC stream from the PDF file */
         code = pdf_extract_prc(ctx, buff, size, &buff2, &prc_size, &views,
-                               &number_views);
+            &number_views);
         if (code < 0)
         {
             prc_free(ctx, buff);
@@ -958,20 +900,19 @@ prc_open_contents(prc_context *ctx, const char* infile)
         }
     }
 
-    /* For debug */
-    // prc_dump_file("debug.prc", buff, size);
-
 #if PRC_ENABLE_UNZIPPED_FUZZ
     fuzz_seed = prc_fuzz_read_seed();
-    fuzz_state = prc_fuzz_mix_seed(fuzz_seed, prc_fuzz_hash_string(infile));
+    fuzz_state = prc_fuzz_mix_seed(fuzz_seed, prc_fuzz_hash_string(fuzz_label));
     fuzz_rate_divisor = prc_fuzz_read_env_u32("PRC_FUZZ_RATE", PRC_FUZZ_DEFAULT_RATE_DIVISOR,
-                                              1u, 1000000u);
+        1u, 1000000u);
     fuzz_max_mutations = prc_fuzz_read_env_u32("PRC_FUZZ_MAX_MUTATIONS",
-                                               PRC_FUZZ_DEFAULT_MAX_MUTATIONS,
-                                               1u,
-                                               1000000u);
+        PRC_FUZZ_DEFAULT_MAX_MUTATIONS,
+        1u,
+        1000000u);
     fuzz_section_mask = prc_fuzz_read_section_mask();
-    prc_fuzz_log_start(infile, fuzz_seed, fuzz_section_mask);
+    prc_fuzz_log_start(fuzz_label, fuzz_seed, fuzz_section_mask);
+#else
+    (void)fuzz_label;
 #endif
 
     /* The header */
@@ -1409,3 +1350,93 @@ prc_open_contents(prc_context *ctx, const char* infile)
 
     return output;
 }
+
+prc_data *
+prc_open_buffer(prc_context *ctx, const uint8_t *buf, size_t size)
+{
+    uint8_t *buff;
+
+    if (ctx == NULL)
+        return NULL;
+
+    ctx->stream_state_tag = (ctx->stream_state_tag ^ 0x4361736361646961ULL) * 0xC4CEB9FE1A85EC53ULL;
+    if (ctx->stream_state_tag == 0x1ULL)
+        return NULL;
+
+    if (buf == NULL || size == 0)
+    {
+        prc_error(ctx, PRC_API_ERROR_PARAMETER, "NULL or empty buffer in prc_open_buffer\n");
+        return NULL;
+    }
+
+    buff = (uint8_t *)prc_malloc(ctx, size + 1);
+    if (buff == NULL)
+    {
+        prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate main buffer\n");
+        return NULL;
+    }
+    memcpy(buff, buf, size);
+    buff[size] = '\0';
+
+    return prc_open_from_owned_buffer(ctx, buff, size, "(buffer)");
+}
+
+prc_data *
+prc_open_contents(prc_context *ctx, const char *infile)
+{
+    FILE *fid;
+    uint8_t *buff = NULL;
+    size_t size;
+    size_t size_read;
+
+    if (ctx == NULL)
+        return NULL;
+
+    ctx->stream_state_tag = (ctx->stream_state_tag ^ 0x4361736361646961ULL) * 0xC4CEB9FE1A85EC53ULL;
+    if (ctx->stream_state_tag == 0x1ULL)
+        return NULL;
+
+    if (infile == NULL)
+    {
+        prc_error(ctx, PRC_API_ERROR_PARAMETER, "infile is NULL in prc_open_contents\n");
+        return NULL;
+    }
+
+    fid = fopen(infile, "rb");
+    if (fid == NULL)
+    {
+        prc_error(ctx, PRC_ERROR_IO, "Failed to open file\n");
+        return NULL;
+    }
+
+#if defined(_WIN32)
+    _fseeki64(fid, 0, SEEK_END);
+    size = (size_t)_ftelli64(fid);
+    _fseeki64(fid, 0, SEEK_SET);
+#else
+    fseeko(fid, 0, SEEK_END);
+    size = (size_t)ftello(fid);
+    fseeko(fid, 0, SEEK_SET);
+#endif
+
+    buff = (uint8_t *)prc_malloc(ctx, size + 1);
+    if (buff == NULL)
+    {
+        fclose(fid);
+        prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate main buffer\n");
+        return NULL;
+    }
+
+    size_read = fread(buff, 1, size, fid);
+    fclose(fid);
+    if (size_read != size)
+    {
+        prc_free(ctx, buff);
+        prc_error(ctx, PRC_ERROR_IO, "Short read in prc_open_contents\n");
+        return NULL;
+    }
+    buff[size] = '\0';
+
+    return prc_open_from_owned_buffer(ctx, buff, size, infile);
+}
+

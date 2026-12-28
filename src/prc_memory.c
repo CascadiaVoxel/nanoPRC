@@ -132,6 +132,11 @@ typedef struct prc_guarded_block_s {
     /* uint32_t back_guard[PRC_MEMORY_GUARD_SIZE / sizeof(uint32_t)] follows user data */
 } prc_guarded_block;
 
+/* The size the hooks are asked for is the user's size plus a header and a guard. If adding them wraps, the hooks
+   hand back a small block that is then written to as though it were as large as was asked. */
+#define PRC_GUARDED_SIZE_OK(size) \
+    ((size) <= SIZE_MAX - sizeof(prc_guarded_block) - PRC_MEMORY_GUARD_SIZE)
+
 static void prc_init_guards(prc_guarded_block *block, size_t user_size)
 {
     uint32_t *back_guard;
@@ -248,6 +253,9 @@ prc_malloc(prc_context *ctx, size_t size)
     {
         prc_guarded_block *block;
 
+        if (!PRC_GUARDED_SIZE_OK(size))
+            return NULL;
+
         /* Allocate extra space for guards */
         block = (prc_guarded_block *)ctx->hooks.malloc(ctx->hooks.opaque,
             sizeof(prc_guarded_block) + size + PRC_MEMORY_GUARD_SIZE);
@@ -305,6 +313,9 @@ prc_calloc(prc_context *ctx, size_t count, size_t size)
 #ifdef PRC_MEMORY_GUARDS
     {
         prc_guarded_block *block;
+
+        if (!PRC_GUARDED_SIZE_OK(total_size))
+            return NULL;
 
         /* Allocate extra space for guards */
         block = (prc_guarded_block *)ctx->hooks.malloc(ctx->hooks.opaque,
@@ -489,6 +500,10 @@ prc_realloc(prc_context *ctx, void *p, size_t size)
 #ifdef PRC_MEMORY_GUARDS
     {
         prc_guarded_block *old_block, *new_block;
+
+        /* The old block is left as it is, as for any realloc that fails */
+        if (!PRC_GUARDED_SIZE_OK(size))
+            return NULL;
 
         /* Check tracked pointer before any realloc */
         if (g_tracked_pointer != NULL && g_tracked_pointer != p)

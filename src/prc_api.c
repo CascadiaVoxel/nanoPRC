@@ -144,6 +144,12 @@ prc_api_open_contents(prc_context *ctx, const char *infile)
     return prc_open_contents(ctx, infile);
 }
 
+PRC_EXPORT prc_api_data
+prc_api_open_buffer(prc_context *ctx, const uint8_t *buf, size_t size)
+{
+    return prc_open_buffer(ctx, buf, size);
+}
+
 /* PRC_VERSION_STRING is set for the library targets by CMakeLists.txt, from
    the same git describe as the generated prc_version.h. */
 #ifndef PRC_VERSION_STRING

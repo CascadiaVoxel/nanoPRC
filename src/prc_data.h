@@ -4080,6 +4080,7 @@ struct prc_nano_brep_compressed_data_s
     uint8_t is_a_SingleWireBodyCompress;
 };
 
+prc_data *prc_open_buffer(prc_context *ctx, const uint8_t *buf, size_t size);
 prc_data* prc_open_contents(prc_context *ctx, const char *infile);
 void prc_release_data(prc_context *ctx, prc_data *data);
 

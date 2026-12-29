@@ -1921,6 +1921,23 @@ prc_api_helper_get_ri_items(prc_context *ctx, prc_ri *ri, uint32_t *num_rep_item
     return 0;
 }
 
+/* The deepest product occurrence the counting pass will follow, counting each step
+   to a prototype or to a child as one level.
+
+   The tree is read from the file, which can name a product occurrence as its own
+   prototype or as a child of one of its descendants. Followed, that never ends. A
+   product occurrence reached by more than one route is a different matter and is
+   allowed: one prototype used by many occurrences is ordinary, and each use counts as
+   its own product, so a record of what had been visited would be wrong. What a cycle
+   cannot do is stay shallow, so the depth is limited.
+
+   This limit is a choice made by this library; ISO 14739-1 does not state one. It comes
+   from a measurement (29 December 2026): of 2803 files in the corpus, 2527 have a
+   product tree, and the deepest was 19 levels (ENGINE-TYPE-01-2-LITER_3D.stream-496.prc
+   in the prc-db collection). The limit is about 200 times that. A model deeper than
+   this is refused, not counted. Raise it if a real model needs more. */
+#define PRC_API_MAX_PRODUCT_DEPTH 4096u
+
 /* A recusive method that goes through all the trees and figures out what we
    need to allocate node wise. It also looks at the bit behavior fields as
    we traverse the tree, looking at the ChildHerit settings to catch cases
@@ -1931,13 +1948,14 @@ prc_api_helper_get_ri_items(prc_context *ctx, prc_ri *ri, uint32_t *num_rep_item
 typedef struct
 {
     uint32_t file_index;
+    uint32_t depth;
     prc_asm_product_occurrence *product;
 } prc_api_count_items_work;
 
 static int
 prc_api_count_items_push(prc_context *ctx, prc_api_count_items_work **worklist,
     uint32_t *worklist_size, uint32_t *worklist_capacity, uint32_t file_index,
-    prc_asm_product_occurrence *product)
+    uint32_t depth, prc_asm_product_occurrence *product)
 {
     if (*worklist_size >= *worklist_capacity)
     {
@@ -1951,6 +1969,7 @@ prc_api_count_items_push(prc_context *ctx, prc_api_count_items_work **worklist,
         *worklist_capacity = new_capacity;
     }
     (*worklist)[*worklist_size].file_index = file_index;
+    (*worklist)[*worklist_size].depth = depth;
     (*worklist)[*worklist_size].product = product;
     (*worklist_size)++;
     return 0;
@@ -2052,6 +2071,7 @@ prc_api_helper_count_items(prc_context *ctx, prc_api_data data, uint32_t num_fil
         return PRC_ERROR_MEMORY;
     }
     worklist[worklist_size].file_index = curr_file_index;
+    worklist[worklist_size].depth = 0;
     worklist[worklist_size].product = product;
     worklist_size++;
 
@@ -2059,6 +2079,13 @@ prc_api_helper_count_items(prc_context *ctx, prc_api_data data, uint32_t num_fil
     {
         prc_api_count_items_work item = worklist[--worklist_size];
         uint32_t work_curr_file_index = item.file_index;
+
+        if (item.depth > PRC_API_MAX_PRODUCT_DEPTH)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Product occurrences nested deeper than PRC_API_MAX_PRODUCT_DEPTH in prc_api_helper_count_items\n");
+            result = PRC_ERROR_PARSE;
+            goto cleanup;
+        }
         prc_asm_product_occurrence *work_product = item.product;
         uint32_t number_of_child_product_occurrences =
             work_product->references_product_occurrence.number_of_child_product_occurrences;
@@ -2186,7 +2213,7 @@ prc_api_helper_count_items(prc_context *ctx, prc_api_data data, uint32_t num_fil
                 &prototype_product->base.graphics_content, &prototype_product->style_inheritance,
                 file_index);
             if (prc_api_count_items_push(ctx, &worklist, &worklist_size, &worklist_capacity,
-                    file_index, prototype_product) < 0)
+                    file_index, item.depth + 1, prototype_product) < 0)
             {
                 prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_api_helper_count_items\n");
                 result = PRC_ERROR_MEMORY;
@@ -2217,7 +2244,7 @@ prc_api_helper_count_items(prc_context *ctx, prc_api_data data, uint32_t num_fil
 
                 /* Product is added in this call, so don't do it here */
                 if (prc_api_count_items_push(ctx, &worklist, &worklist_size, &worklist_capacity,
-                        work_curr_file_index, child_product) < 0)
+                        work_curr_file_index, item.depth + 1, child_product) < 0)
                 {
                     prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_api_helper_count_items\n");
                     result = PRC_ERROR_MEMORY;

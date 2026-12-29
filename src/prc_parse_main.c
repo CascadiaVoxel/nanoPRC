@@ -915,6 +915,15 @@ prc_open_from_owned_buffer(prc_context *ctx, uint8_t *buff, size_t size,
     (void)fuzz_label;
 #endif
 
+    /* The reference bases of the file being read are listed on the context, and the
+       entity references of the product tree are matched against that list (see
+       prc_api_helper_apply_entity_references in prc_api.c). The list holds pointers into
+       the data of the file, which are freed with it, so a list left from an earlier
+       file on this context would be read through freed pointers. Start a new one.
+       A context reads one file at a time: the list is indexed by the file structure
+       numbers of that file. */
+    ctx->graphics_content.ref_base_count = 0;
+
     /* The header */
     header = prc_parse_main_header(ctx, buff, size);
     if (header == NULL)

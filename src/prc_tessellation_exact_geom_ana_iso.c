@@ -1072,13 +1072,18 @@ prc_decompress_control_points(prc_context *ctx, uint32_t num_ctrl_u,
     {
         if (is_rational && comp_weights) {
             /* Decode using uncompressed array or unpack with weight variable metrics tolerances */
-            if (comp_weights->number_bit_weight > 30)
+            if (comp_weights->number_bit_weight > 30 && comp_weights->weights != NULL)
             {
                 output_p[i].w = comp_weights->weights[i];
             }
-            else
+            else if (comp_weights->number_bit_weight <= 30 && comp_weights->compressed_weights != NULL)
             {
                 output_p[i].w = comp_weights->compressed_weights[i];
+            }
+            else
+            {
+                /* No weights stored (0 bits per weight): all of them are 1, as for a non-rational NURBS */
+                output_p[i].w = 1.0;
             }
         }
         else
@@ -1314,8 +1319,9 @@ prc_create_nurbs_from_compressed_nurbs(prc_context *ctx,
         total_knots_v += mult_v[i].multiplicity;
     }
 
-    /* Safety validation check for underflow or sizing anomalies */
-    if (total_knots_u <= degree_in_u + 1 || total_knots_v <= degree_in_v + 1)
+    /* Safety validation check for underflow or sizing anomalies. A degree d needs more control points than d,
+       so at least 2d + 2 knots: with fewer the evaluators read the knot vector and the points out of range. */
+    if ((uint64_t)total_knots_u < 2 * (uint64_t)degree_in_u + 2 || (uint64_t)total_knots_v < 2 * (uint64_t)degree_in_v + 2)
     {
         prc_error(ctx, PRC_ERROR_PARSE, "Invalid accumulated knot count vs surface degree configuration.\n");
         return PRC_ERROR_PARSE;

@@ -2252,10 +2252,17 @@ prc_api_helper_model_roots(prc_context *ctx, prc_api_data data, uint32_t *root_f
     prc_asm_product_occurrence **root_products)
 {
     prc_data *data_in = (prc_data *)data;
-    uint32_t last_file_index = data_in->file_structure_count - 1;
-    const prc_type_asm_modelfile *model = data_in->file_struct[last_file_index].model;
-    prc_asm_file_structure_tree *last_tree = data_in->file_struct[last_file_index].tree;
+    uint32_t last_file_index;
+    const prc_type_asm_modelfile *model;
+    prc_asm_file_structure_tree *last_tree;
     uint32_t n = 0, k;
+
+    /* A file with no file structures has no roots. Without this the index below wraps. */
+    if (data_in->file_structure_count == 0 || data_in->file_struct == NULL)
+        return 0;
+    last_file_index = data_in->file_structure_count - 1;
+    model = data_in->file_struct[last_file_index].model;
+    last_tree = data_in->file_struct[last_file_index].tree;
 
     if (model != NULL && model->product_occurences != NULL)
     {
@@ -2275,12 +2282,14 @@ prc_api_helper_model_roots(prc_context *ctx, prc_api_data data, uint32_t *root_f
             root_products[n++] = &tree->products[ref->root_index - 1];
         }
     }
-    if (n == 0)
+    if (n == 0 && last_tree != NULL && last_tree->products != NULL && last_tree->product_count > 0)
     {
         root_files[0] = last_file_index;
         root_products[0] = &last_tree->products[last_tree->product_count - 1];
         n = 1;
     }
+    /* A last file structure whose sections gave no tree (a count of sections of zero is read as
+       an empty structure) has no root: the model then has no products, and is not dereferenced. */
     return n;
 }
 

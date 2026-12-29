@@ -313,6 +313,11 @@ add_executable(test_compressed_crease_alloc_failure tests/unit/test_compressed_c
 target_link_libraries(test_compressed_crease_alloc_failure prc_static)
 target_include_directories(test_compressed_crease_alloc_failure PRIVATE tests)
 add_test(NAME test_compressed_crease_alloc_failure COMMAND test_compressed_crease_alloc_failure)
+add_executable(test_api_empty_model tests/unit/test_api_empty_model.c)
+target_link_libraries(test_api_empty_model prc_static)
+target_include_directories(test_api_empty_model PRIVATE tests)
+add_test(NAME test_api_empty_model COMMAND test_api_empty_model)
+
 add_executable(test_has_vertex_colors tests/unit/test_has_vertex_colors.c)
 target_link_libraries(test_has_vertex_colors prc_static)
 target_include_directories(test_has_vertex_colors PRIVATE tests)

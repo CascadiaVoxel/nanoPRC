@@ -4082,6 +4082,13 @@ struct prc_nano_brep_compressed_data_s
 
 prc_data *prc_open_buffer(prc_context *ctx, const uint8_t *buf, size_t size);
 prc_data* prc_open_contents(prc_context *ctx, const char *infile);
+/* Inflates a zlib stream into a new buffer (*dst, NUL-terminated, to be freed with prc_free). Returns
+   the number of bytes inflated, or a negative error code. The output is limited to
+   PRC_MAX_INFLATED_BYTES by prc_uncompress, and to max_out by prc_uncompress_limited. */
+int prc_uncompress(prc_context *ctx, const unsigned char *src, size_t src_len, unsigned char **dst);
+int prc_uncompress_limited(prc_context *ctx, const unsigned char *src, size_t src_len,
+    unsigned char **dst, size_t max_out);
+
 void prc_release_data(prc_context *ctx, prc_data *data);
 
 /* Release the contents of one compressed curve (not the struct itself), and

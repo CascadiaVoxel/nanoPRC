@@ -4724,13 +4724,18 @@ prc_compressed_tess_apply_crease_angle(prc_context *ctx, prc_tess_3d_compressed 
         }
     }
 
+    /* Clear the pointers as the old arrays are freed. If the allocation below fails the function returns with
+       the structure still owned by its caller, and releasing it frees whatever these still point at */
     prc_free(ctx, data->normals_prc_compressed_3d);
+    data->normals_prc_compressed_3d = NULL;
     prc_free(ctx, data->normal_indices_prc_compressed_3d);
+    data->normal_indices_prc_compressed_3d = NULL;
 
     data->num_normals_prc_compressed_3d = (int)normal_index;
     data->normals_prc_compressed_3d = (double *)prc_calloc(ctx, sizeof(double), normal_index * 3);
     if (data->normals_prc_compressed_3d == NULL)
     {
+        data->num_normals_prc_compressed_3d = 0;
         prc_free(ctx, edge_list.edge);
         prc_free(ctx, normals_new);
         prc_free(ctx, normal_indices_new);

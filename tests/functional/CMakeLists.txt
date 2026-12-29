@@ -57,3 +57,13 @@ target_include_directories(test_open_buffer PRIVATE tests)
 target_compile_definitions(test_open_buffer PRIVATE
 	EXAMPLE_CUBE_PDF="${CMAKE_SOURCE_DIR}/examples/cube.pdf")
 add_test(NAME test_open_buffer COMMAND test_open_buffer)
+
+add_executable(test_walk_scene tests/functional/test_walk_scene.c)
+target_link_libraries(test_walk_scene nano_prc)
+if(NOT WIN32)
+	target_link_libraries(test_walk_scene m)
+endif()
+target_include_directories(test_walk_scene PRIVATE tests)
+target_compile_definitions(test_walk_scene PRIVATE
+	EXAMPLE_CUBE_PDF="${CMAKE_SOURCE_DIR}/examples/cube.pdf")
+add_test(NAME test_walk_scene COMMAND test_walk_scene)

@@ -20,6 +20,7 @@
 #include "prc_app_id.h"
 #include "prc_bit.h"
 #include <stdio.h>
+#include <float.h>
 
 /* Whether exact geometry that has no stored tessellation is tessellated. CMake sets it from the option
    PRC_ENABLE_EXACT_GEOM_TESS (default ON). A build that does not go through CMake gets it ON as well. */
@@ -33,6 +34,8 @@
 #define PRC_STYLE_POOL_MAX_CAPACITY (1000000u)
 
 #define PARTS_DETAIL_INIT_SIZE 100
+
+#define PRC_WALK_REMOVED_BYTE2 0x20
 
 /* Iterative (not recursive): the style tree's depth follows the assembly/RI
    tree nesting in the file, which is attacker-controlled and could otherwise
@@ -199,11 +202,11 @@ prc_api_helper_release_attributes(prc_context *ctx, prc_api_attributes *attribut
 }
 
 /* Here we release the API visible data that was created. Not the parsed objects. */
-PRC_EXPORT void
-prc_api_release_data(prc_context *ctx, prc_api_data data_in, prc_api_tess *tess_in,
+void
+prc_api_release_data_internal(prc_context *ctx, prc_api_data data_in, prc_api_tess *tess_in,
     uint32_t num_tess, prc_api_tess *line_tess, uint32_t num_line_tess,
     prc_api_tess *exact_tess, uint32_t num_exact_tess,
-    prc_api_product *product_tree)
+    prc_api_product *product_tree, uint8_t release_data_handle)
 {
     prc_data *data = (prc_data *)data_in;
     prc_tess *tess;
@@ -547,7 +550,21 @@ prc_api_release_data(prc_context *ctx, prc_api_data data_in, prc_api_tess *tess_
         prc_free(ctx, data->markup_details);
         data->markup_details = NULL;
     }
-    prc_release_data(ctx, (prc_data *)data);
+
+    if (release_data_handle)
+    {
+        prc_release_data(ctx, (prc_data *)data);
+    }
+}
+
+PRC_EXPORT void
+prc_api_release_data(prc_context *ctx, prc_api_data data_in, prc_api_tess *tess_in,
+    uint32_t num_tess, prc_api_tess *line_tess, uint32_t num_line_tess,
+    prc_api_tess *exact_tess, uint32_t num_exact_tess,
+    prc_api_product *product_tree)
+{
+    prc_api_release_data_internal(ctx, data_in, tess_in, num_tess, line_tess,
+        num_line_tess, exact_tess, num_exact_tess, product_tree, 1);
 }
 
 static void
@@ -5662,3 +5679,566 @@ prc_api_find_node_by_pdf_name(prc_context *ctx, prc_api_product *model_tree,
     return 0;
 }
 
+/* Scene walker for easier application use */
+typedef struct
+{
+    uint8_t is_product; /* 1 = product, 0 = part/RI */
+    const prc_api_product *product;
+    const prc_api_part *part;
+    prc_api_transform parent_world;
+    uint8_t parent_removed;
+} prc_api_walk_work;
+
+static int
+prc_api_walk_push(prc_context *ctx, prc_api_walk_work **stack, size_t *size,
+    size_t *capacity, prc_api_walk_work item)
+{
+    if (*size >= *capacity)
+    {
+        size_t new_cap = (*capacity) * 2;
+        prc_api_walk_work *grown = (prc_api_walk_work *)prc_realloc(ctx, *stack,
+            new_cap * sizeof(prc_api_walk_work));
+        if (grown == NULL)
+            return PRC_API_ERROR_MEMORY;
+        *stack = grown;
+        *capacity = new_cap;
+    }
+    (*stack)[(*size)++] = item;
+    return 0;
+}
+
+static void
+prc_api_walk_compute_world_bbox(const prc_api_tess *tess,
+    const prc_api_transform *world, double out_min[3], double out_max[3],
+    uint8_t *has_bounds)
+{
+    int c;
+    *has_bounds = 0;
+    out_min[0] = out_min[1] = out_min[2] = 0.0;
+    out_max[0] = out_max[1] = out_max[2] = 0.0;
+
+    if (tess == NULL || !tess->bound_box_initialized)
+        return;
+
+    if (world == NULL || world->is_identity)
+    {
+        out_min[0] = tess->bounding_box_min[0];
+        out_min[1] = tess->bounding_box_min[1];
+        out_min[2] = tess->bounding_box_min[2];
+        out_max[0] = tess->bounding_box_max[0];
+        out_max[1] = tess->bounding_box_max[1];
+        out_max[2] = tess->bounding_box_max[2];
+        *has_bounds = 1;
+        return;
+    }
+
+    out_min[0] = out_min[1] = out_min[2] = DBL_MAX;
+    out_max[0] = out_max[1] = out_max[2] = -DBL_MAX;
+
+    for (c = 0; c < 8; c++)
+    {
+        double in_pt[3];
+        double out_pt[3];
+        in_pt[0] = (c & 1) ? tess->bounding_box_max[0] : tess->bounding_box_min[0];
+        in_pt[1] = (c & 2) ? tess->bounding_box_max[1] : tess->bounding_box_min[1];
+        in_pt[2] = (c & 4) ? tess->bounding_box_max[2] : tess->bounding_box_min[2];
+        prc_api_transform_point(world, in_pt, out_pt);
+
+        if (out_pt[0] < out_min[0]) out_min[0] = out_pt[0];
+        if (out_pt[1] < out_min[1]) out_min[1] = out_pt[1];
+        if (out_pt[2] < out_min[2]) out_min[2] = out_pt[2];
+        if (out_pt[0] > out_max[0]) out_max[0] = out_pt[0];
+        if (out_pt[1] > out_max[1]) out_max[1] = out_pt[1];
+        if (out_pt[2] > out_max[2]) out_max[2] = out_pt[2];
+    }
+    *has_bounds = 1;
+}
+
+static void
+prc_api_walk_accumulate_scene_bounds(const prc_api_scene_instance *inst,
+    double scene_min[3], double scene_max[3], uint8_t *has_scene_bounds)
+{
+    if (!inst->visible || inst->is_removed || !inst->has_bounds)
+        return;
+
+    if (!(*has_scene_bounds))
+    {
+        scene_min[0] = inst->world_bbox_min[0];
+        scene_min[1] = inst->world_bbox_min[1];
+        scene_min[2] = inst->world_bbox_min[2];
+        scene_max[0] = inst->world_bbox_max[0];
+        scene_max[1] = inst->world_bbox_max[1];
+        scene_max[2] = inst->world_bbox_max[2];
+        *has_scene_bounds = 1;
+    }
+    else
+    {
+        if (inst->world_bbox_min[0] < scene_min[0]) scene_min[0] = inst->world_bbox_min[0];
+        if (inst->world_bbox_min[1] < scene_min[1]) scene_min[1] = inst->world_bbox_min[1];
+        if (inst->world_bbox_min[2] < scene_min[2]) scene_min[2] = inst->world_bbox_min[2];
+        if (inst->world_bbox_max[0] > scene_max[0]) scene_max[0] = inst->world_bbox_max[0];
+        if (inst->world_bbox_max[1] > scene_max[1]) scene_max[1] = inst->world_bbox_max[1];
+        if (inst->world_bbox_max[2] > scene_max[2]) scene_max[2] = inst->world_bbox_max[2];
+    }
+}
+
+PRC_EXPORT int
+prc_api_walk_scene(prc_context *ctx, prc_api_data data_in,
+    const prc_api_walk_options *options, prc_api_scene_visit_fn callback,
+    void *user_data, double scene_bbox_min[3], double scene_bbox_max[3],
+    uint8_t *has_scene_bounds)
+{
+    prc_data *data = (prc_data *)data_in;
+    prc_api_walk_options opts;
+    uint32_t num_parts = 0, num_products = 0, num_markups = 0;
+    prc_api_product *model_tree = NULL;
+    uint32_t total_tess = 0, total_line_tess = 0, total_exact_tess = 0;
+    uint32_t exact_obj_count = 0;
+    prc_api_tess *tesses = NULL;
+    prc_api_tess *tesses_line = NULL;
+    prc_api_tess *tesses_exact = NULL;
+    const prc_api_tess **exact_part_map = NULL;
+    prc_api_child_reserve *reserve = NULL;
+    prc_api_walk_work *stack = NULL;
+    size_t stack_size = 0, stack_cap = 64;
+    double local_scene_min[3] = { 0.0, 0.0, 0.0 };
+    double local_scene_max[3] = { 0.0, 0.0, 0.0 };
+    uint8_t local_has_bounds = 0;
+    uint32_t k, j, i, line_idx = 0;
+    int rc = 0;
+
+    if (ctx == NULL || data == NULL || callback == NULL)
+    {
+        if (ctx != NULL)
+            prc_error(ctx, PRC_API_ERROR_PARAMETER, "NULL parameter in prc_api_walk_scene\n");
+        return PRC_API_ERROR_PARAMETER;
+    }
+
+    memset(&opts, 0, sizeof(opts));
+    if (options != NULL)
+        opts = *options;
+
+    rc = prc_api_prep_model_tree(ctx, data_in, &num_parts, &num_products, &num_markups);
+    if (rc < 0)
+        return rc;
+
+    rc = prc_api_create_model_tree(ctx, data_in, &model_tree, num_parts, num_products, num_markups);
+    if (rc < 0)
+        return rc;
+
+    reserve = (prc_api_child_reserve *)model_tree->reserved;
+
+    rc = prc_api_get_number_tessellations(ctx, data_in, model_tree,
+        &total_tess, &total_line_tess, &total_exact_tess, opts.exact_geom_only);
+    if (rc < 0)
+        goto cleanup;
+
+    if (total_tess > 0)
+    {
+        tesses = (prc_api_tess *)prc_calloc(ctx, total_tess, sizeof(prc_api_tess));
+        if (tesses == NULL)
+        {
+            rc = PRC_API_ERROR_MEMORY;
+            goto cleanup;
+        }
+    }
+
+    if (total_line_tess > 0)
+    {
+        tesses_line = (prc_api_tess *)prc_calloc(ctx, total_line_tess, sizeof(prc_api_tess));
+        if (tesses_line == NULL)
+        {
+            rc = PRC_API_ERROR_MEMORY;
+            goto cleanup;
+        }
+    }
+
+    for (k = 0; k < total_tess; k++)
+    {
+        prc_api_tess *tess = &tesses[k];
+        prc_api_tess *tess_line = (total_line_tess > 0 && line_idx < total_line_tess)
+            ? &tesses_line[line_idx] : NULL;
+        uint8_t has_line = 0;
+        uint32_t n_faces = prc_api_get_number_faces(ctx, data_in, k);
+
+        if (prc_api_get_tessellation_type(ctx, data_in, k) == PRC_API_TESS_3D_Compressed)
+            n_faces = 1;
+
+        tess->num_faces = n_faces;
+        if (n_faces > 0)
+        {
+            tess->tess_faces = (prc_api_face *)prc_calloc(ctx, n_faces, sizeof(prc_api_face));
+            if (tess->tess_faces == NULL)
+            {
+                rc = PRC_API_ERROR_MEMORY;
+                goto cleanup;
+            }
+        }
+
+        rc = prc_api_initialize_tessellation(ctx, data_in, model_tree, k, tess, tess_line, &has_line);
+        if (rc < 0)
+            goto cleanup;
+
+        if (has_line && tess_line != NULL)
+        {
+            tess_line->num_faces = n_faces;
+            if (n_faces > 0)
+            {
+                tess_line->tess_faces = (prc_api_face *)prc_calloc(ctx, n_faces, sizeof(prc_api_face));
+                if (tess_line->tess_faces == NULL)
+                {
+                    rc = PRC_API_ERROR_MEMORY;
+                    goto cleanup;
+                }
+            }
+        }
+
+        if (tess->type == PRC_API_TESS_UNKNOWN)
+            continue;
+
+        if (tess->type == PRC_API_TESS_3D_Wire || tess->type == PRC_API_TESS_MarkUp)
+        {
+            rc = prc_api_get_tessellation_vertices(ctx, data_in, k, 0, NULL, tess);
+            if (rc < 0)
+                goto cleanup;
+        }
+        else
+        {
+            for (j = 0; j < tess->num_faces; j++)
+            {
+                rc = prc_api_get_tessellation_vertices(ctx, data_in, k, j, &tess->tess_faces[j], tess);
+                if (rc < 0)
+                    goto cleanup;
+            }
+        }
+
+        if (has_line && tess_line != NULL)
+        {
+            for (j = 0; j < tess->num_faces; j++)
+            {
+                rc = prc_api_get_line_tessellation_vertices(ctx, data_in, k, j,
+                    &tess_line->tess_faces[j], tess_line);
+                if (rc < 0)
+                    goto cleanup;
+            }
+            line_idx++;
+        }
+    }
+
+    if (total_exact_tess > 0)
+    {
+        uint32_t tess_counter = 0;
+        exact_obj_count = prc_api_get_number_exact_geom_objects(ctx, data_in);
+
+        if (exact_obj_count > 0)
+        {
+            tesses_exact = (prc_api_tess *)prc_calloc(ctx, exact_obj_count, sizeof(prc_api_tess));
+            if (tesses_exact == NULL)
+            {
+                rc = PRC_API_ERROR_MEMORY;
+                goto cleanup;
+            }
+            if (reserve != NULL && reserve->num_parts > 0)
+            {
+                exact_part_map = (const prc_api_tess **)prc_calloc(ctx,
+                    reserve->num_parts, sizeof(const prc_api_tess *));
+                if (exact_part_map == NULL)
+                {
+                    rc = PRC_API_ERROR_MEMORY;
+                    goto cleanup;
+                }
+            }
+
+            for (k = 0; k < exact_obj_count; k++)
+            {
+                uint32_t shell_count = prc_api_get_number_exact_geom_shells(ctx, data_in, k);
+                tesses_exact[k].num_shells = shell_count;
+                if (shell_count > 0)
+                {
+                    tesses_exact[k].shells = (prc_api_shell *)prc_calloc(ctx,
+                        shell_count, sizeof(prc_api_shell));
+                    if (tesses_exact[k].shells == NULL)
+                    {
+                        rc = PRC_API_ERROR_MEMORY;
+                        goto cleanup;
+                    }
+                }
+
+                for (j = 0; j < shell_count; j++)
+                {
+                    uint32_t face_count = prc_api_get_number_exact_geom_faces(ctx, data_in, k, j);
+                    tesses_exact[k].shells[j].num_faces = face_count;
+                    if (face_count > 0)
+                    {
+                        tesses_exact[k].shells[j].shell_faces = (prc_api_face *)prc_calloc(ctx,
+                            face_count, sizeof(prc_api_face));
+                        if (tesses_exact[k].shells[j].shell_faces == NULL)
+                        {
+                            rc = PRC_API_ERROR_MEMORY;
+                            goto cleanup;
+                        }
+                    }
+
+                    for (i = 0; i < face_count; i++)
+                    {
+                        rc = prc_api_get_exact_geometry_tessellation_vertices(ctx,
+                            data_in, model_tree, k, j, i, tess_counter++, &tesses_exact[k]);
+                        if (rc < 0)
+                            goto cleanup;
+                    }
+                }
+
+                if (exact_part_map != NULL && data->exact_geom_tess_part != NULL)
+                {
+                    uint32_t p_idx = data->exact_geom_tess_part[k].part_reserve_index;
+                    if (p_idx < reserve->num_parts)
+                        exact_part_map[p_idx] = &tesses_exact[k];
+                }
+            }
+        }
+    }
+
+    stack = (prc_api_walk_work *)prc_malloc(ctx, stack_cap * sizeof(prc_api_walk_work));
+    if (stack == NULL)
+    {
+        rc = PRC_API_ERROR_MEMORY;
+        goto cleanup;
+    }
+
+    {
+        prc_api_walk_work root_work;
+        memset(&root_work, 0, sizeof(root_work));
+        root_work.is_product = 1;
+        root_work.product = model_tree;
+        prc_api_set_transform_identity(ctx, &root_work.parent_world);
+        root_work.parent_removed = 0;
+        stack[stack_size++] = root_work;
+    }
+
+    while (stack_size > 0 && rc == 0)
+    {
+        prc_api_walk_work cur = stack[--stack_size];
+
+        if (cur.is_product)
+        {
+            const prc_api_product *prod = cur.product;
+            prc_api_transform prod_world = cur.parent_world;
+            uint8_t prod_removed = cur.parent_removed ||
+                ((prod->behavior_bit_field2 & PRC_WALK_REMOVED_BYTE2) != 0);
+
+            if (prod->location_set && !prod->location.is_identity)
+            {
+                prc_api_transform loc = prod->location;
+                prc_api_update_transform(ctx, &prod_world, &loc);
+            }
+
+            /* Push children in reverse order so LIFO stack visits them in tree order */
+            if (prod->children != NULL && prod->num_children > 0)
+            {
+                size_t c = prod->num_children;
+                while (c-- > 0)
+                {
+                    prc_api_walk_work child_w;
+                    memset(&child_w, 0, sizeof(child_w));
+                    child_w.is_product = 1;
+                    child_w.product = &prod->children[c];
+                    child_w.parent_world = prod_world;
+                    child_w.parent_removed = prod_removed;
+                    rc = prc_api_walk_push(ctx, &stack, &stack_size, &stack_cap, child_w);
+                    if (rc < 0)
+                        goto cleanup;
+                }
+            }
+
+            if (prod->part != NULL)
+            {
+                prc_api_walk_work part_w;
+                memset(&part_w, 0, sizeof(part_w));
+                part_w.is_product = 0;
+                part_w.product = prod;
+                part_w.part = prod->part;
+                part_w.parent_world = prod_world;
+                part_w.parent_removed = prod_removed;
+                rc = prc_api_walk_push(ctx, &stack, &stack_size, &stack_cap, part_w);
+                if (rc < 0)
+                    goto cleanup;
+            }
+
+            if (opts.include_markups && prod->markup != NULL && prod->num_markups > 0)
+            {
+                uint32_t m;
+                for (m = 0; m < prod->num_markups && rc == 0; m++)
+                {
+                    const prc_api_markup *mk = &prod->markup[m];
+                    uint8_t mk_removed = prod_removed ||
+                        ((mk->behavior_bit_field2 & PRC_WALK_REMOVED_BYTE2) != 0);
+                    uint8_t mk_visible = (!mk_removed && mk->visible != 0) ? 1 : 0;
+                    prc_api_scene_instance inst;
+
+                    if (mk->tess == NULL)
+                        continue;
+                    if (!mk_visible && !opts.include_hidden)
+                        continue;
+
+                    memset(&inst, 0, sizeof(inst));
+                    inst.kind = PRC_API_SCENE_ITEM_MARKUP;
+                    inst.product = prod;
+                    inst.markup = mk;
+                    inst.tess = mk->tess;
+                    inst.world_transform = prod_world;
+                    inst.visible = mk_visible;
+                    inst.is_removed = mk_removed;
+                    inst.node_path = mk->node_path;
+                    inst.parent_product_path = prod->node_path;
+                    prc_api_walk_compute_world_bbox(mk->tess, &prod_world,
+                        inst.world_bbox_min, inst.world_bbox_max, &inst.has_bounds);
+                    prc_api_walk_accumulate_scene_bounds(&inst,
+                        local_scene_min, local_scene_max, &local_has_bounds);
+
+                    rc = callback(ctx, data_in, &inst, user_data);
+                }
+            }
+        }
+        else
+        {
+            const prc_api_part *item = cur.part;
+            prc_api_transform item_world = cur.parent_world;
+            prc_api_transform local_cs;
+            const prc_api_tess *resolved_tess = item->tess;
+            uint8_t item_removed = cur.parent_removed ||
+                ((item->behavior_bit_field2 & PRC_WALK_REMOVED_BYTE2) != 0) ||
+                (item->has_entity_ref && ((item->entity_ref.behavior_bit_field2 & PRC_WALK_REMOVED_BYTE2) != 0));
+            uint8_t item_visible = (!item_removed && item->visible != 0) ? 1 : 0;
+
+            if (prc_api_get_item_placement(ctx, data_in, item, &local_cs) == 0 && !local_cs.is_identity)
+                prc_api_update_transform(ctx, &item_world, &local_cs);
+
+            if (resolved_tess == NULL && exact_part_map != NULL && reserve != NULL && reserve->parts != NULL)
+            {
+                ptrdiff_t idx = item - reserve->parts;
+                if (idx >= 0 && (size_t)idx < reserve->num_parts)
+                    resolved_tess = exact_part_map[idx];
+            }
+
+            /* Push nested rep_items (RI_Set children) in reverse order */
+            if (item->rep_items != NULL && item->num_rep_items > 0)
+            {
+                size_t r = item->num_rep_items;
+                while (r-- > 0)
+                {
+                    prc_api_walk_work ri_w;
+                    memset(&ri_w, 0, sizeof(ri_w));
+                    ri_w.is_product = 0;
+                    ri_w.product = cur.product;
+                    ri_w.part = &item->rep_items[r];
+                    ri_w.parent_world = item_world;
+                    ri_w.parent_removed = item_removed;
+                    rc = prc_api_walk_push(ctx, &stack, &stack_size, &stack_cap, ri_w);
+                    if (rc < 0)
+                        goto cleanup;
+                }
+            }
+
+            if (resolved_tess != NULL && (item_visible || opts.include_hidden))
+            {
+                prc_api_scene_instance inst;
+                memset(&inst, 0, sizeof(inst));
+                inst.kind = PRC_API_SCENE_ITEM_PART;
+                inst.product = cur.product;
+                inst.part = item;
+                inst.tess = resolved_tess;
+                inst.world_transform = item_world;
+                inst.visible = item_visible;
+                inst.is_removed = item_removed;
+                inst.node_path = item->node_path;
+                inst.parent_product_path = cur.product->node_path;
+                prc_api_walk_compute_world_bbox(resolved_tess, &item_world,
+                    inst.world_bbox_min, inst.world_bbox_max, &inst.has_bounds);
+                prc_api_walk_accumulate_scene_bounds(&inst,
+                    local_scene_min, local_scene_max, &local_has_bounds);
+
+                rc = callback(ctx, data_in, &inst, user_data);
+                if (rc != 0)
+                    goto cleanup;
+
+                if (opts.include_extra_wires && item->tess_line != NULL &&
+                    item->tess_line->type == PRC_API_TESS_3D_Wire_Extra)
+                {
+                    prc_api_scene_instance wire_inst = inst;
+                    wire_inst.kind = PRC_API_SCENE_ITEM_EXTRA_WIRE;
+                    wire_inst.tess = item->tess_line;
+                    rc = callback(ctx, data_in, &wire_inst, user_data);
+                }
+            }
+        }
+    }
+
+cleanup:
+    if (stack != NULL)
+        prc_free(ctx, stack);
+    if (exact_part_map != NULL)
+        prc_free(ctx, (void *)exact_part_map);
+
+    if (model_tree != NULL)
+    {
+        prc_api_release_data_internal(ctx, data_in,
+            tesses, total_tess,
+            tesses_line, total_line_tess,
+            tesses_exact, exact_obj_count,
+            model_tree, 0);
+    }
+
+    if (tesses != NULL)
+    {
+        for (k = 0; k < total_tess; k++)
+        {
+            if (tesses[k].tess_faces != NULL)
+                prc_free(ctx, tesses[k].tess_faces);
+        }
+        prc_free(ctx, tesses);
+    }
+
+    if (tesses_line != NULL)
+    {
+        for (k = 0; k < total_line_tess; k++)
+        {
+            if (tesses_line[k].tess_faces != NULL)
+                prc_free(ctx, tesses_line[k].tess_faces);
+        }
+        prc_free(ctx, tesses_line);
+    }
+
+    if (tesses_exact != NULL)
+    {
+        for (k = 0; k < exact_obj_count; k++)
+        {
+            if (tesses_exact[k].shells != NULL)
+            {
+                for (j = 0; j < tesses_exact[k].num_shells; j++)
+                {
+                    if (tesses_exact[k].shells[j].shell_faces != NULL)
+                        prc_free(ctx, tesses_exact[k].shells[j].shell_faces);
+                }
+                prc_free(ctx, tesses_exact[k].shells);
+            }
+        }
+        prc_free(ctx, tesses_exact);
+    }
+
+    if (scene_bbox_min != NULL)
+    {
+        scene_bbox_min[0] = local_scene_min[0];
+        scene_bbox_min[1] = local_scene_min[1];
+        scene_bbox_min[2] = local_scene_min[2];
+    }
+    if (scene_bbox_max != NULL)
+    {
+        scene_bbox_max[0] = local_scene_max[0];
+        scene_bbox_max[1] = local_scene_max[1];
+        scene_bbox_max[2] = local_scene_max[2];
+    }
+    if (has_scene_bounds != NULL)
+        *has_scene_bounds = local_has_bounds;
+
+    return rc;
+}

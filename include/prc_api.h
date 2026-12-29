@@ -712,6 +712,59 @@ typedef struct prc_api_pdf_node_match_s
     prc_api_markup *markup;   /**< Matched markup when kind == PRC_API_PDF_MATCH_MARKUP. */
 } prc_api_pdf_node_match;
 
+typedef enum
+{
+    PRC_API_SCENE_ITEM_PART = 0,       /**< Part or nested representation item (mesh or wire) */
+    PRC_API_SCENE_ITEM_EXTRA_WIRE = 1, /**< Companion crease/edge wire (PRC_API_TESS_3D_Wire_Extra) */
+    PRC_API_SCENE_ITEM_MARKUP = 2      /**< PMI / markup annotation (PRC_API_TESS_MarkUp) */
+} prc_api_scene_item_kind_t;
+
+typedef struct prc_api_scene_instance_s
+{
+    prc_api_scene_item_kind_t kind;
+
+    /** Owning product node in the model tree. */
+    const prc_api_product *product;
+    /** Owning part / representation item (NULL for MARKUP). */
+    const prc_api_part *part;
+    /** Owning markup (non-NULL only when kind == PRC_API_SCENE_ITEM_MARKUP). */
+    const prc_api_markup *markup;
+
+    /** Ready-to-read tessellation (vertices/faces/primitives already populated). */
+    const prc_api_tess *tess;
+
+    /** Final accumulated column-major 4x4 world transform (product chain * item placement). */
+    prc_api_transform world_transform;
+
+    /** 1 if visible by default (not removed and not hidden), 0 if hidden or removed. */
+    uint8_t visible;
+    /** 1 if this node or an ancestor has PRC_GRAPHICS_Removed (0x2000) set. */
+    uint8_t is_removed;
+
+    /** World-space axis-aligned bounding box of this instance (valid when has_bounds == 1). */
+    uint8_t has_bounds;
+    double world_bbox_min[3];
+    double world_bbox_max[3];
+
+    /** PDF 3DView /NA node paths for view-override matching. */
+    prc_pdf_node_path node_path;
+    prc_pdf_node_path parent_product_path;
+} prc_api_scene_instance;
+
+/** Return 0 to continue walking, or non-zero to stop early. */
+typedef int (*prc_api_scene_visit_fn)(
+    prc_context *ctx,
+    prc_api_data data,
+    const prc_api_scene_instance *instance,
+    void *user_data);
+
+typedef struct prc_api_walk_options_s
+{
+    uint8_t include_hidden;      /**< 1 to visit hidden/removed nodes (with visible == 0); 0 to skip. */
+    uint8_t include_extra_wires; /**< 1 to emit PRC_API_SCENE_ITEM_EXTRA_WIRE companions. */
+    uint8_t include_markups;     /**< 1 to emit PRC_API_SCENE_ITEM_MARKUP entries. */
+    uint8_t exact_geom_only;     /**< Passed through to prc_api_get_number_tessellations. */
+} prc_api_walk_options;
 
 #ifdef __cplusplus
 extern "C"
@@ -1395,6 +1448,40 @@ PRC_EXPORT int prc_api_find_node_by_pdf_name(prc_context *ctx,
     prc_api_product *model_tree,
     const char *pdf_n_str,
     prc_api_pdf_node_match *out_match);
+
+/**
+ * @brief High-level scene walker that builds the model tree, materializes all
+ *        stored and exact-BRep tessellations, resolves world transforms and
+ *        visibility inheritance, computes world-space bounding boxes, and
+ *        invokes @p callback for every matching item.
+ *
+ * All temporary model-tree and tessellation buffers are released automatically
+ * before this function returns.
+ * 
+ * Like prc_api_create_model_tree, this consumes the parsed tessellation buffers
+ * in data; call prc_api_release_data(ctx, data, NULL, 0, NULL, 0, NULL, 0, NULL)
+ * afterwards to release data itself
+ *
+ * @param ctx              Active API context.
+ * @param data             Data handle from prc_api_open_contents or prc_api_open_buffer.
+ * @param options          Optional traversal flags; pass NULL for defaults.
+ * @param callback         Visitor callback invoked per instance (must not be NULL).
+ * @param user_data        Opaque pointer forwarded to @p callback.
+ * @param scene_bbox_min   Optional; receives minimum world corner of all visible items.
+ * @param scene_bbox_max   Optional; receives maximum world corner of all visible items.
+ * @param has_scene_bounds Optional; receives 1 if at least one visible item had bounds.
+ * @return 0 on completion, a positive value if @p callback stopped early, or a
+ * negative PRC_API_ERROR_* code on failure.
+ */
+PRC_EXPORT int prc_api_walk_scene(
+    prc_context *ctx,
+    prc_api_data data,
+    const prc_api_walk_options *options,
+    prc_api_scene_visit_fn callback,
+    void *user_data,
+    double scene_bbox_min[3],
+    double scene_bbox_max[3],
+    uint8_t *has_scene_bounds);
 
 /* ------------------------------------------------------------------ */
 /* Write facility: public types.                                       */

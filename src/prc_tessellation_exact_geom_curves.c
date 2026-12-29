@@ -1378,6 +1378,7 @@ prc_evaluate_onsurf(prc_context *ctx, void *params, double w)
     curve_func base_curve_eval;
     prc_vec3 curve_output;
     surface_func base_surf_eval;
+    prc_surface_params surf_params = { 0 }; /* The surface evaluators take their parameters wrapped in this */
 
     if (onsurf == NULL || onsurf->base_curve_func == NULL ||
         onsurf->base_curve_params == NULL || onsurf->base_surface_func == NULL ||
@@ -1392,7 +1393,8 @@ prc_evaluate_onsurf(prc_context *ctx, void *params, double w)
 
     /* Evaluate u, v on the surface to get the XYZ position */
     base_surf_eval = (surface_func)onsurf->base_surface_func;
-    output = base_surf_eval(ctx, onsurf->base_surface_params, curve_output.x, curve_output.y);
+    surf_params.surface_params = onsurf->base_surface_params;
+    output = base_surf_eval(ctx, &surf_params, curve_output.x, curve_output.y);
 
     return output;
 }
@@ -2065,7 +2067,6 @@ prc_sample_curve(prc_context *ctx, prc_content_wire_edge *curve,
     prc_exact_geom_transform *exact_geom_trans = NULL;
     prc_trans_3d *transform = NULL;
     prc_curve_sampling_info sample_info;
-    prc_surface_params surf_params = { 0 }; /* Wrap up the any surface params in this */
     int code;
 
     code = prc_get_curve_sample_info(ctx, &curve->ptr_curve, &sample_info);
@@ -2217,9 +2218,6 @@ prc_sample_curve(prc_context *ctx, prc_content_wire_edge *curve,
 
         exact_geom_trans = &onsurf->exact_geom_transform;
         transform = &onsurf->transform;
-        /* Wrap these parameters up */
-        surf_params.surface_params = onsurf->base_surface_params;
-        onsurf->base_surface_params = &surf_params.surface_params;
         break;
     }
 

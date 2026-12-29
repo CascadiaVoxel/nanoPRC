@@ -2967,6 +2967,19 @@ prc_parse_control_points_nurbs_crv(prc_context *ctx, prc_bit_state *bit_state,
     return 0;
 }
 
+/* A NURBS of degree d needs more control points than d, and at least (points + d + 1) knots: the evaluators
+   read the knot vector from index d up to the number of knots less d, and the control points from
+   (span - d). Counts that cannot meet that, or that wrap when one is added to the index, are refused here
+   at the parse, so the evaluators need not each check them. Both are stored as the highest index. */
+static int
+prc_nurbs_counts_are_sound(uint32_t degree, uint32_t highest_control_point, uint32_t highest_knot)
+{
+    uint64_t points = (uint64_t)highest_control_point + 1;
+    uint64_t knots = (uint64_t)highest_knot + 1;
+
+    return points > (uint64_t)degree && knots >= points + (uint64_t)degree + 1;
+}
+
 /* Table 249 PRC_TYPE_CRV_NURBS */
 static int
 prc_parse_crv_nurbs(prc_context *ctx, prc_bit_state *bit_state,
@@ -3000,6 +3013,11 @@ prc_parse_crv_nurbs(prc_context *ctx, prc_bit_state *bit_state,
     data->highest_index_of_control_points = prc_bitread_uint32(ctx, bit_state);
     data->highest_index_of_knots = prc_bitread_uint32(ctx, bit_state);
 
+    if (!prc_nurbs_counts_are_sound(data->d, data->highest_index_of_control_points, data->highest_index_of_knots))
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "NURBS curve degree, control point and knot counts do not agree in prc_parse_crv_nurbs\n");
+        return PRC_ERROR_PARSE;
+    }
     np = data->highest_index_of_control_points + 1;
     nu = data->highest_index_of_knots + 1;
 
@@ -5679,6 +5697,13 @@ prc_parse_surf_nurbs(prc_context *ctx, prc_bit_state *bit_state,
     data->highest_index_of_knots_u = prc_bitread_uint32(ctx, bit_state);
     data->highest_index_of_knots_v = prc_bitread_uint32(ctx, bit_state);
 
+    if (!prc_nurbs_counts_are_sound(data->du, data->highest_index_of_control_points_u, data->highest_index_of_knots_u) ||
+        !prc_nurbs_counts_are_sound(data->dv, data->highest_index_of_control_points_v, data->highest_index_of_knots_v) ||
+        ((uint64_t)data->highest_index_of_control_points_u + 1) * ((uint64_t)data->highest_index_of_control_points_v + 1) > UINT32_MAX)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "NURBS surface degree, control point and knot counts do not agree in prc_parse_surf_nurbs\n");
+        return PRC_ERROR_PARSE;
+    }
     array_size = (data->highest_index_of_control_points_u + 1) *
         (data->highest_index_of_control_points_v + 1);
     if (!prc_bitread_count_fits(bit_state, (uint64_t)(array_size)))

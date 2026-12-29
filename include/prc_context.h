@@ -159,6 +159,10 @@ struct prc_context_s
 #define PRC_PRINTF_FORMAT(fmt, first)
 #endif
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /**
  * @brief Push a formatted error entry onto the context error stack.
  *
@@ -252,6 +256,10 @@ void prc_free(prc_context *ctx, void *p);
  * @param ctx Active context.
  */
 void prc_print_error_stack(prc_context *ctx);
+
+#ifdef __cplusplus
+}
+#endif
 
 #define PRC_ERROR_MEMORY -1
 #define PRC_ERROR_PARSE  -2

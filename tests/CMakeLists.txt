@@ -318,6 +318,11 @@ target_link_libraries(test_has_vertex_colors prc_static)
 target_include_directories(test_has_vertex_colors PRIVATE tests)
 add_test(NAME test_has_vertex_colors COMMAND test_has_vertex_colors)
 
+add_executable(test_api_reserve_bounds tests/unit/test_api_reserve_bounds.c)
+target_link_libraries(test_api_reserve_bounds prc_static)
+target_include_directories(test_api_reserve_bounds PRIVATE tests)
+add_test(NAME test_api_reserve_bounds COMMAND test_api_reserve_bounds)
+
 add_executable(test_compressed_multiple_normals_bound tests/unit/test_compressed_multiple_normals_bound.c)
 target_link_libraries(test_compressed_multiple_normals_bound prc_static)
 target_include_directories(test_compressed_multiple_normals_bound PRIVATE tests)

@@ -124,6 +124,11 @@ target_link_libraries(test_compressed_curve_release prc_static)
 target_include_directories(test_compressed_curve_release PRIVATE tests)
 add_test(NAME test_compressed_curve_release COMMAND test_compressed_curve_release)
 
+add_executable(test_pdf_stream_list_growth tests/unit/test_pdf_stream_list_growth.c)
+target_link_libraries(test_pdf_stream_list_growth prc_static)
+target_include_directories(test_pdf_stream_list_growth PRIVATE tests)
+add_test(NAME test_pdf_stream_list_growth COMMAND test_pdf_stream_list_growth)
+
 add_executable(test_pdf_stream_bounds tests/unit/test_pdf_stream_bounds.c)
 target_link_libraries(test_pdf_stream_bounds prc_static)
 target_include_directories(test_pdf_stream_bounds PRIVATE tests)

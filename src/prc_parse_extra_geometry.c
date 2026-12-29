@@ -4900,6 +4900,17 @@ prc_parse_brep_data_compress(prc_context *ctx, prc_bit_state *bit_state,
     data->number_of_bits_to_store_ref = prc_bitread_number_of_bits_then_unsigned_int(ctx, bit_state);
     data->number_of_vertex_refs = prc_bitread_uint_variable_bit(ctx, bit_state, data->number_of_bits_to_store_ref);
     data->number_of_edge_refs = prc_bitread_uint_variable_bit(ctx, bit_state, data->number_of_bits_to_store_ref);
+    /* These are how many vertices and curves the body stores on iso faces, each of which costs at least a
+       bit of the section, and they set where the numbers of the rest begin, so the tables grow to at least
+       that many entries. A count that the bits left could not hold is refused before any table grows. */
+    if (bit_state->overrun ||
+        (int64_t)data->number_of_vertex_refs > bit_state->bit_count ||
+        (int64_t)data->number_of_edge_refs > bit_state->bit_count)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "Reference counts %u and %u are larger than the section has bits left\n",
+            (unsigned)data->number_of_vertex_refs, (unsigned)data->number_of_edge_refs);
+        return PRC_ERROR_PARSE;
+    }
     data->single_connex_test = prc_bitread_bit(ctx, bit_state);
     data->ref_data = NULL;
 

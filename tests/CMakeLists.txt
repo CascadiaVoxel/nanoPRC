@@ -23,6 +23,11 @@ target_link_libraries(test_context_reference_numbering prc_static)
 target_include_directories(test_context_reference_numbering PRIVATE tests)
 add_test(NAME test_context_reference_numbering COMMAND test_context_reference_numbering)
 
+add_executable(test_nesting_depth tests/unit/test_nesting_depth.c)
+target_link_libraries(test_nesting_depth prc_static)
+target_include_directories(test_nesting_depth PRIVATE tests)
+add_test(NAME test_nesting_depth COMMAND test_nesting_depth)
+
 add_executable(test_write_name tests/unit/test_write_name.c)
 target_link_libraries(test_write_name prc_static)
 target_include_directories(test_write_name PRIVATE tests)

@@ -74,8 +74,13 @@ EXCLUDE_DIRS = ['demos/viewer', 'thirdparty', 'python']
 # Mirrors the root CMakeLists' add_definitions(). prc_double.h #errors out
 # without an endianness macro, so every file fails to parse without these --
 # and _CRT_SECURE_NO_WARNINGS silences the MSVC-headers fopen deprecation
-# noise that is irrelevant to conformance.
-DEFINES = ['-DPRC_LITTLE_ENDIAN', '-DPRC_BUILD_SHARED', '-DPRC_ENABLE_DIAG_ENV=1',
+# noise that is irrelevant to conformance. PRC_BUILDING_DLL makes PRC_EXPORT
+# expand to dllexport on Windows (include/prc_api.h); without it a Windows
+# clang sees dllimport on every exported function the file defines and reports
+# "dllimport cannot be applied to non-inline function definition". It is not
+# needed on Linux/macOS, where PRC_EXPORT is a visibility attribute.
+DEFINES = ['-DPRC_LITTLE_ENDIAN', '-DPRC_BUILD_SHARED', '-DPRC_BUILDING_DLL',
+           '-DPRC_ENABLE_DIAG_ENV=1',
            '-D_CRT_SECURE_NO_WARNINGS', '-DPRC_VERSION_STRING="0.0.0-c99check"']
 
 # A clang/gcc diagnostic line: <path>:<line>:<col>: error: ...

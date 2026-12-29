@@ -19,11 +19,24 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include "../include/prc_context.h"
-#include "../src/prc_fwd.h" /* PRC_DEPRECATED; explicit relative path since "src" is
-                                not a registered CMake include directory (see prc_data.h
-                                and other src/ headers, which reach this file via the
-                                registered "include" directory instead) */
+#include "prc_context.h"
+
+#ifndef PRC_DEPRECATED_PREFIX
+#if defined(__GNUC__) || defined(__clang__)
+#define PRC_DEPRECATED_PREFIX(msg)
+#define PRC_DEPRECATED(msg) __attribute__((deprecated(msg)))
+#elif defined(_MSC_VER)
+#define PRC_DEPRECATED_PREFIX(msg) __declspec(deprecated(msg))
+#define PRC_DEPRECATED(msg)
+#else
+#define PRC_DEPRECATED_PREFIX(msg)
+#define PRC_DEPRECATED(msg)
+#endif
+#endif
+
+#ifndef PRC_INLINE
+#define PRC_INLINE inline
+#endif
 
 /**
  * @file prc_api.h
@@ -49,12 +62,18 @@
 
 #define prc_api_data void *
 
-#ifdef _WIN32
-#define PRC_EXPORT __declspec(dllexport)
-#elif !_WIN32 && PRC_BUILD_SHARED
-#define PRC_EXPORT __attribute__((visibility("default")))
+#if defined(PRC_STATIC)
+#  define PRC_EXPORT
+#elif defined(_WIN32)
+#  if defined(PRC_BUILDING_DLL)
+#    define PRC_EXPORT __declspec(dllexport)
+#  else
+#    define PRC_EXPORT __declspec(dllimport)
+#  endif
+#elif defined(__GNUC__) || defined(__clang__)
+#  define PRC_EXPORT __attribute__((visibility("default")))
 #else
-#define PRC_EXPORT
+#  define PRC_EXPORT
 #endif
 
 typedef enum
@@ -72,7 +91,7 @@ typedef enum
    any existing caller code still compiles, with a warning steering it to the
    corrected name. Both PRC_DEPRECATED_PREFIX and PRC_DEPRECATED are used
    because GCC/Clang and MSVC require the annotation in different positions
-   on a typedef; see prc_fwd.h. */
+   on a typedef */
 typedef PRC_DEPRECATED_PREFIX("use prc_api_tess_type_t") prc_api_tess_type_t prc_api_test_type_t
     PRC_DEPRECATED("use prc_api_tess_type_t");
 

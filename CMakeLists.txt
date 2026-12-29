@@ -55,7 +55,7 @@ add_subdirectory(thirdparty) # thirdparty libraries
 # demos are added after the library target so demo executables can link
 # against the `nano_prc` target defined below
 
-add_definitions(-DPRC_LITTLE_ENDIAN -DPRC_BUILD_SHARED)
+add_definitions(-DPRC_LITTLE_ENDIAN)
 
 # Our source files
 set(PRC_CORE_SOURCES
@@ -136,8 +136,15 @@ set_property(TARGET nano_prc PROPERTY C_STANDARD 99)
 # the whole reason that target exists.
 set_property(TARGET nano_prc PROPERTY C_VISIBILITY_PRESET hidden)
 
-# Include directories
-target_include_directories(nano_prc PUBLIC "include")
+# Include directories: keep src/ strictly private; separate build vs. install interfaces
+target_include_directories(nano_prc
+	PRIVATE
+		"${CMAKE_CURRENT_SOURCE_DIR}/src"
+	PUBLIC
+		"$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+		"$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>"
+		"$<INSTALL_INTERFACE:include>"
+)
 
 # Link zlib
 target_link_libraries(nano_prc PRIVATE zlib)
@@ -150,12 +157,17 @@ endif()
 # Specify C99 Standard
 set_property(TARGET nano_prc PROPERTY C_STANDARD 99)
 
-target_include_directories(nano_prc PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_compile_definitions(nano_prc PRIVATE PRC_VERSION_STRING="${PRC_VERSION_STRING}")
-target_compile_definitions(nano_prc PUBLIC PRC_DEBUG_MEMORY=$<BOOL:${PRC_ENABLE_DEBUG_MEMORY}>)
-target_compile_definitions(nano_prc PUBLIC PRC_ENABLE_UNZIPPED_FUZZ=$<BOOL:${PRC_ENABLE_UNZIPPED_FUZZ}>)
-target_compile_definitions(nano_prc PUBLIC PRC_ENABLE_DIAG_ENV=$<BOOL:${PRC_ENABLE_DIAG_ENV}>)
-target_compile_definitions(nano_prc PRIVATE PRC_ENABLE_EXACT_GEOM_TESS=$<BOOL:${PRC_ENABLE_EXACT_GEOM_TESS}>)
+target_compile_definitions(nano_prc
+	PRIVATE
+		PRC_BUILDING_DLL
+		PRC_VERSION_STRING="${PRC_VERSION_STRING}"
+		PRC_ENABLE_EXACT_GEOM_TESS=$<BOOL:${PRC_ENABLE_EXACT_GEOM_TESS}>
+	PUBLIC
+		PRC_BUILD_SHARED
+		PRC_DEBUG_MEMORY=$<BOOL:${PRC_ENABLE_DEBUG_MEMORY}>
+		PRC_ENABLE_UNZIPPED_FUZZ=$<BOOL:${PRC_ENABLE_UNZIPPED_FUZZ}>
+		PRC_ENABLE_DIAG_ENV=$<BOOL:${PRC_ENABLE_DIAG_ENV}>
+)
 
 # Static twin of nano_prc, built from the same sources, for tests that need
 # to call internal (non-PRC_EXPORT) functions directly -- those aren't
@@ -171,7 +183,7 @@ if (UNIX)
 	target_link_libraries(prc_static PUBLIC m)
 endif()
 target_compile_definitions(prc_static PRIVATE PRC_VERSION_STRING="${PRC_VERSION_STRING}")
-target_compile_definitions(prc_static PUBLIC PRC_DEBUG_MEMORY=$<BOOL:${PRC_ENABLE_DEBUG_MEMORY}>)
+target_compile_definitions(prc_static PUBLIC PRC_STATIC PRC_DEBUG_MEMORY=$<BOOL:${PRC_ENABLE_DEBUG_MEMORY}>)
 target_compile_definitions(prc_static PUBLIC PRC_ENABLE_UNZIPPED_FUZZ=$<BOOL:${PRC_ENABLE_UNZIPPED_FUZZ}>)
 target_compile_definitions(prc_static PUBLIC PRC_ENABLE_DIAG_ENV=$<BOOL:${PRC_ENABLE_DIAG_ENV}>)
 target_compile_definitions(prc_static PRIVATE PRC_ENABLE_EXACT_GEOM_TESS=$<BOOL:${PRC_ENABLE_EXACT_GEOM_TESS}>)
@@ -230,4 +242,28 @@ if (NANOPRC_BUILD_TESTS AND NOT PRC_BUILDING_FOR_MOBILE AND NOT NANOPRC_BUILD_MO
 	endif()
 endif()
 
-install(TARGETS nano_prc)
+include(GNUInstallDirs)
+
+install(TARGETS nano_prc
+	EXPORT nano_prcTargets
+	RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+	LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+	ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+	INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+)
+
+# Install public headers (excluding .in templates) and the generated version header
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/"
+	DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+	FILES_MATCHING PATTERN "*.h"
+)
+
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/prc_version.h"
+	DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+)
+
+install(EXPORT nano_prcTargets
+	FILE nano_prcTargets.cmake
+	NAMESPACE nano_prc::
+	DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/nano_prc
+)

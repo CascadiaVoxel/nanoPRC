@@ -11,7 +11,7 @@
     License for more details.
 
     You should have received a copy of the GNU Affero General Public License
-    along with nanoPRC. If not, see <https://www.gnu.org/licenses/>.
+    along with nanoPRC. If not, see <https://gnu.org>.
 */
 
 #ifndef PRC_FWD_H
@@ -32,6 +32,7 @@ typedef struct prc_misc_entity_reference_s prc_misc_entity_reference;
    and exactly one of the two will expand to anything for a given compiler.
    Other compilers get no-ops for both, so an unrecognized toolchain still
    compiles (just without the warning). */
+#ifndef PRC_DEPRECATED_PREFIX
 #if defined(__GNUC__) || defined(__clang__)
 #define PRC_DEPRECATED_PREFIX(msg)
 #define PRC_DEPRECATED(msg) __attribute__((deprecated(msg)))
@@ -42,12 +43,15 @@ typedef struct prc_misc_entity_reference_s prc_misc_entity_reference;
 #define PRC_DEPRECATED_PREFIX(msg)
 #define PRC_DEPRECATED(msg)
 #endif
+#endif
 
-/* C99 "inline" is used bare (paired with an explicit leading "static" at each
-   call site, e.g. "static PRC_INLINE T *f(...)") rather than baked into this
-   macro as "static inline", since MSVC 2015+ and GCC/Clang both accept plain
-   C99 "inline" when compiling as C, and folding "static" in here would
-   double it up at every use site. */
+   /* C99 "inline" is used bare (paired with an explicit leading "static" at each
+      call site, e.g. "static PRC_INLINE T *f(...)") rather than baked into this
+      macro as "static inline", since MSVC 2015+ and GCC/Clang both accept plain
+      C99 "inline" when compiling as C, and folding "static" in here would
+      double it up at every use site. */
+#ifndef PRC_INLINE
 #define PRC_INLINE inline
+#endif
 
 #endif

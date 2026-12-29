@@ -3716,6 +3716,54 @@ pdf_object_is_prc(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_in,
     }
 }
 
+/* See prc_pdf_offset_set in prc_pdf.h. Open addressing, linear probing, kept under half full. An
+   offset of 0xFFFFFFFF cannot be stored (the slot holds offset + 1) and is always reported as new; it
+   lies past the end of any file this code opens. */
+void
+pdf_offset_set_init(prc_context *ctx, prc_pdf_offset_set *set, uint32_t expected)
+{
+    uint32_t capacity = 16;
+
+    set->slots = NULL;
+    set->capacity = 0;
+    while (capacity / 2 < expected)
+    {
+        if (capacity > (UINT32_MAX >> 2))
+            return; /* too many to hold: run without the set */
+        capacity *= 2;
+    }
+    set->slots = (uint32_t *)prc_calloc(ctx, capacity, sizeof(uint32_t));
+    if (set->slots != NULL)
+        set->capacity = capacity;
+}
+
+int
+pdf_offset_set_add(prc_pdf_offset_set *set, uint32_t offset)
+{
+    uint32_t pos;
+
+    if (set->slots == NULL || offset == UINT32_MAX)
+        return 1;
+    pos = (offset * 2654435761u) & (set->capacity - 1);
+    while (set->slots[pos] != 0)
+    {
+        if (set->slots[pos] == offset + 1)
+            return 0;
+        pos = (pos + 1) & (set->capacity - 1);
+    }
+    set->slots[pos] = offset + 1;
+    return 1;
+}
+
+void
+pdf_offset_set_free(prc_context *ctx, prc_pdf_offset_set *set)
+{
+    if (set->slots != NULL)
+        prc_free(ctx, set->slots);
+    set->slots = NULL;
+    set->capacity = 0;
+}
+
 static int
 pdf_find_prc_stream_by_used_stream_scan(prc_context *ctx, uint8_t *pdf_buff_in,
     uint32_t size_in, prc_pdf_head_xref *head_xref, uint8_t streams_encrypted,
@@ -3723,6 +3771,7 @@ pdf_find_prc_stream_by_used_stream_scan(prc_context *ctx, uint8_t *pdf_buff_in,
 {
     uint32_t j;
     uint8_t *file_end = pdf_buff_in + size_in;
+    prc_pdf_offset_set seen;
 
     *prc_offset = 0;
 
@@ -3730,6 +3779,9 @@ pdf_find_prc_stream_by_used_stream_scan(prc_context *ctx, uint8_t *pdf_buff_in,
     {
         return 0;
     }
+
+    /* Entries that name the same offset name the same object: read it once, not once for each. */
+    pdf_offset_set_init(ctx, &seen, head_xref->num_objects);
 
     for (j = 0; j < head_xref->num_objects; j++)
     {
@@ -3747,6 +3799,11 @@ pdf_find_prc_stream_by_used_stream_scan(prc_context *ctx, uint8_t *pdf_buff_in,
             continue;
         }
 
+        if (!pdf_offset_set_add(&seen, head_xref->xref_objects[j].byte_offset))
+        {
+            continue;
+        }
+
         obj_ptr = pdf_buff_in + head_xref->xref_objects[j].byte_offset;
         code = pdf_get_stream_info(ctx, obj_ptr, file_end, &ptr_stream,
             &stream_length, &stream_obj_num, &stream_gen_num);
@@ -3760,6 +3817,7 @@ pdf_find_prc_stream_by_used_stream_scan(prc_context *ctx, uint8_t *pdf_buff_in,
                 PDF_PRC_STREAM_HEADER_LEN) == 0)
         {
             *prc_offset = head_xref->xref_objects[j].byte_offset;
+            pdf_offset_set_free(ctx, &seen);
             return 1;
         }
 
@@ -3815,12 +3873,14 @@ pdf_find_prc_stream_by_used_stream_scan(prc_context *ctx, uint8_t *pdf_buff_in,
             {
                 prc_free(ctx, decoded_stream);
                 *prc_offset = head_xref->xref_objects[j].byte_offset;
+                pdf_offset_set_free(ctx, &seen);
                 return 1;
             }
             prc_free(ctx, decoded_stream);
         }
     }
 
+    pdf_offset_set_free(ctx, &seen);
     return 0;
 }
 
@@ -4425,6 +4485,7 @@ pdf_extract_prc_internal(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_i
     prc_pdf_head_xref head_xref = { 0 };
     uint32_t num_content_streams = 0;
     prc_pdf_uncompressed_object_stream_list stream_list = { 0 };
+    prc_pdf_offset_set seen_offsets = { NULL, 0 };
     uint32_t k, j;
     uint32_t total_xref_objects = 0;
     uint32_t length;
@@ -4589,10 +4650,14 @@ pdf_extract_prc_internal(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_i
                 /* We have to search through the xref table for anno object. It is
                    going to be in an inuse section. It can by deflated and/or encrypted.
                    This needs a little more work. */
+                /* Entries that name the same offset name the same object: read it once, not
+                   once for each. */
+                pdf_offset_set_init(ctx, &seen_offsets, head_xref.num_objects);
                 for (j = 0; j < head_xref.num_objects; j++)
                 {
                     if (head_xref.xref_objects[j].type == PRC_PDF_XREF_USED_TYPE &&
-                        head_xref.xref_objects[j].byte_offset < size_in)
+                        head_xref.xref_objects[j].byte_offset < size_in &&
+                        pdf_offset_set_add(&seen_offsets, head_xref.xref_objects[j].byte_offset))
                     {
                         uint8_t *ptr_stream_local;
                         uint32_t stream_length_local;
@@ -4690,6 +4755,7 @@ pdf_extract_prc_internal(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_i
                         }
                     }
                 }
+                pdf_offset_set_free(ctx, &seen_offsets);
             }
         }
     }

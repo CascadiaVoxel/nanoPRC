@@ -1655,11 +1655,12 @@ pdf_decrypt_string(prc_context *ctx, uint8_t *ptr_in_stream,
         return code;
     }
 
+    /* DecryptFinish frees the cipher context on every way out, so it is not freed here */
     code = DecryptFinish(ctx, crypt_context, decrypt_params, output + decrypt_offset,
                          &finish_size);
     if (code < 0)
     {
-        pdf_decrypt_release_context_and_output(ctx, crypt_context, output);
+        prc_free(ctx, output);
         return code;
     }
 
@@ -1692,11 +1693,11 @@ pdf_get_decrypted_stream_data(prc_context *ctx, uint8_t *ptr_in_stream,
         return code;
     }
 
+    /* DecryptFinish frees the cipher context on every way out, so it is not freed here */
     code = DecryptFinish(ctx, crypt_context, decrypt_params,
                          decrypted_data + decrypt_offset, &finish_size);
     if (code < 0)
     {
-        prc_free(ctx, crypt_context);
         return code;
     }
 

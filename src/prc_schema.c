@@ -325,7 +325,7 @@ prc_execute_schema_instruction(prc_context *ctx, prc_bit_state *bit_state,
         return PRC_SCHEMA_ERROR;
     }
     double val1, val2;
-    int32_t intval;
+    int32_t intval = 0;
     uint32_t vers;
     int k;
     int curr_offset;
@@ -497,6 +497,18 @@ prc_execute_schema_instruction(prc_context *ctx, prc_bit_state *bit_state,
             return offset;
         }
         code = get_integer(ctx, data_read, &intval);
+        if (code < 0)
+        {
+            prc_error(ctx, PRC_SCHEMA_ERROR, "EPRCSchema_For count is not an integer\n");
+            return PRC_SCHEMA_ERROR;
+        }
+        /* The count comes from the file. Each pass reads at least one bit of the section, so a count larger
+           than the bits left cannot be run to its end: refuse it rather than loop on it. */
+        if (intval > 0 && (int64_t)intval > bit_state->bit_count)
+        {
+            prc_error(ctx, PRC_SCHEMA_ERROR, "EPRCSchema_For count %d is larger than the section has bits left\n", (int)intval);
+            return PRC_SCHEMA_ERROR;
+        }
 
         /* Now the loop.  We have to reset the offset each iteration so that we
            execute the same bit of code */
@@ -527,6 +539,12 @@ prc_execute_schema_instruction(prc_context *ctx, prc_bit_state *bit_state,
             /* Read the loop integer */
             uint32_t uint32_val = prc_bitread_uint32(ctx, bit_state);
             offset = offset + 1;
+            /* As in EPRCSchema_For: a count larger than the bits left cannot be run to its end */
+            if (bit_state->overrun || (int64_t)uint32_val > bit_state->bit_count)
+            {
+                prc_error(ctx, PRC_SCHEMA_ERROR, "EPRCSchema_SimpleFor count %u is larger than the section has bits left\n", uint32_val);
+                return PRC_SCHEMA_ERROR;
+            }
             /* Now the loop.  We have to reset the offset each iteration so that
               we execute the same bit of code */
             curr_offset = offset;

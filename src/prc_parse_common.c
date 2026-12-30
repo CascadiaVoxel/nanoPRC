@@ -1024,8 +1024,14 @@ prc_parse_math_fct_1d_combination(prc_context *ctx, prc_bit_state *bit_state,
 }
 
 /* Math methods */
-int
-prc_parse_math_fct_1d(prc_context *ctx, prc_bit_state *bit_state, prc_math_fct_1d *data)
+
+/* Deepest chain of mathematical functions held by mathematical functions that the parser will follow. A fraction
+   holds two functions, a combination holds a list of them, and a non-linear 3D function holds two more, each parsed
+   in place, so a file can nest them as deep as it has bytes for, and each level is a few C stack frames. A real
+   function is a few levels deep at most. */
+#define PRC_MAX_MATH_FCT_NESTING 64
+static int
+prc_parse_math_fct_1d_in_place(prc_context *ctx, prc_bit_state *bit_state, prc_math_fct_1d *data)
 {
     int code = 0;
 
@@ -1115,6 +1121,23 @@ prc_parse_math_fct_1d(prc_context *ctx, prc_bit_state *bit_state, prc_math_fct_1
     return 0;
 }
 
+/* prc_parse_math_fct_1d, with the nesting counted. */
+int
+prc_parse_math_fct_1d(prc_context *ctx, prc_bit_state *bit_state, prc_math_fct_1d *data)
+{
+    int code;
+
+    if (ctx->internal.math_fct_parse_depth >= PRC_MAX_MATH_FCT_NESTING)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "prc_parse_math_fct_1d nested more than %d deep\n", PRC_MAX_MATH_FCT_NESTING);
+        return PRC_ERROR_PARSE;
+    }
+    ctx->internal.math_fct_parse_depth++;
+    code = prc_parse_math_fct_1d_in_place(ctx, bit_state, data);
+    ctx->internal.math_fct_parse_depth--;
+    return code;
+}
+
 /* Table 328 � PRC_TYPE_MATH_FCT_3D_Linear */
 static int
 prc_parse_math_fct_3d_linear(prc_context *ctx, prc_bit_state *bit_state,
@@ -1180,8 +1203,8 @@ prc_parse_math_fct_3d_nonlinear(prc_context *ctx, prc_bit_state *bit_state,
     return 0;
 }
 
-int
-prc_parse_math_fct_3d(prc_context *ctx, prc_bit_state *bit_state, prc_math_fct_3d *data)
+static int
+prc_parse_math_fct_3d_in_place(prc_context *ctx, prc_bit_state *bit_state, prc_math_fct_3d *data)
 {
     int code = 0;
 
@@ -1231,4 +1254,21 @@ prc_parse_math_fct_3d(prc_context *ctx, prc_bit_state *bit_state, prc_math_fct_3
     };
 
     return 0;
+}
+
+/* prc_parse_math_fct_3d, with the nesting counted. */
+int
+prc_parse_math_fct_3d(prc_context *ctx, prc_bit_state *bit_state, prc_math_fct_3d *data)
+{
+    int code;
+
+    if (ctx->internal.math_fct_parse_depth >= PRC_MAX_MATH_FCT_NESTING)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "prc_parse_math_fct_3d nested more than %d deep\n", PRC_MAX_MATH_FCT_NESTING);
+        return PRC_ERROR_PARSE;
+    }
+    ctx->internal.math_fct_parse_depth++;
+    code = prc_parse_math_fct_3d_in_place(ctx, bit_state, data);
+    ctx->internal.math_fct_parse_depth--;
+    return code;
 }

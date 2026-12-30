@@ -92,6 +92,13 @@ typedef struct {
        surface or curve inside another one (a Blend02's bounds) can look it up. Not owned; set only
        while that body's faces are sampled */
     const prc_nano_brep_ref_data *nano_brep_ref_current;
+    /* How many curves, surfaces and topological entities are being parsed inside one another. Each one
+       stored in place opens the next one in place, so a file can nest them without end; the parser stops
+       at PRC_MAX_NANO_BREP_NESTING (prc_parse_extra_geometry.c) rather than run out of stack */
+    uint32_t nano_brep_parse_depth;
+    /* The same for the mathematical functions, which hold more functions: how many are being parsed inside
+       one another. The limit is PRC_MAX_MATH_FCT_NESTING (prc_parse_common.c) */
+    uint32_t math_fct_parse_depth;
 } prc_internal;
 
 #if PRC_DEBUG_MEMORY

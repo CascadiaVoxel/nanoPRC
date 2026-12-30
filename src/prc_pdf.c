@@ -160,10 +160,16 @@ pdf_eat_white_space(prc_context *ctx, uint8_t **ptr, uint8_t *boundary)
 static int
 pdf_get_next_line(prc_context *ctx, uint8_t **ptr, uint8_t *boundary)
 {
+    /* Start inside the buffer, and stop at or past its end: a pointer that begins at the boundary
+       would otherwise be stepped over it and the loop would run on. */
+    if (*ptr >= boundary)
+    {
+        return PRC_ERROR_INTERNAL;
+    }
     while (**ptr != '\n')
     {
         (*ptr)++;
-        if (*ptr == boundary)
+        if (*ptr >= boundary)
         {
             return PRC_ERROR_INTERNAL;
         }
@@ -700,7 +706,9 @@ prc_pdf_get_hexstring(prc_context *ctx, prc_pdf_decrypt_params *decrypt_params,
         num_to_allocate = num_digits / 2;
     }
 
-    name = (char*) prc_calloc(ctx, num_to_allocate, 1);
+    /* One byte more than the digits fill, which calloc zeroes, so that an unencrypted name is
+       a C string whatever its length: with an even number of hex digits every byte is used. */
+    name = (char*) prc_calloc(ctx, (size_t)num_to_allocate + 1, 1);
     if (name == NULL)
     {
         prc_error(ctx, PRC_ERROR_MEMORY, "Failed in allocation of view name\n");
@@ -2256,6 +2264,14 @@ pdf_parse_array_prc(prc_context *ctx, uint8_t *boundary,
     ptr = ptr_in + 1;
     while (ptr < boundary && *ptr != ']')
     {
+        /* The first pass counted the R characters up to the first ], and this pass takes an entry
+           at a time by a different rule, so it can find more entries than were counted. */
+        if (index >= *num_entries)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "More entries than references in PDF array\n");
+            code = PRC_ERROR_PARSE;
+            goto fail;
+        }
         code = sscanf((const char *)ptr, "%u %u", &val1, &val2);
         if (code != 2)
         {
@@ -2272,13 +2288,14 @@ pdf_parse_array_prc(prc_context *ctx, uint8_t *boundary,
         gen_entries[index] = val2;
         index++;
 
-        /* Move ptr past 'R' */
+        /* Move ptr past 'R', without going past the closing ] to find one */
         while (*ptr != 'R')
         {
             ptr++;
-            if (ptr >= boundary)
+            if (ptr >= boundary || *ptr == ']')
             {
                 prc_error(ctx, PRC_ERROR_PARSE, "Did not read R in PDF file\n");
+                code = PRC_ERROR_PARSE;
                 goto fail;
             }
         }
@@ -2728,6 +2745,7 @@ pdf_get_view_array_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr,
     uint8_t *pdf_buff_in = pdf_state->pdf_buff_in;
     uint32_t size_in = pdf_state->size_in;
     uint8_t *array_boundary = pdf_buff_in + size_in;
+    uint8_t *object_end = NULL;
 
     *num_views = 0;
 
@@ -2812,6 +2830,12 @@ pdf_get_view_array_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr,
 
         }
         /* Eat white space and then check for [ */
+        if (is_object_stream_item)
+        {
+            /* size_out was measured from where the object starts, so the end of the object is
+               fixed here, before the white space is skipped. */
+            object_end = ptr_temp + size_out;
+        }
         code = pdf_eat_white_space(ctx, &ptr_temp, pdf_buff_in + size_in);
         if (code < 0)
         {
@@ -2824,7 +2848,7 @@ pdf_get_view_array_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr,
             ptr = ptr_temp;
             if (is_object_stream_item)
             {
-                array_boundary = ptr_temp + size_out;
+                array_boundary = object_end;
             }
             else
             {
@@ -2889,12 +2913,22 @@ pdf_get_view_array_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr,
                 {
                     /* This view object is invalid, missing a usable C2W matrix, or
                        otherwise malformed. Ignore it and continue parsing the
-                       remaining entries instead of failing the whole document. */
+                       remaining entries instead of failing the whole document.
+                       The names are freed, so the slot is cleared: it can stay
+                       inside the count until a later view takes its place. */
                     prc_free(ctx, cam_views[k].external_name);
                     prc_free(ctx, cam_views[k].internal_name);
+                    memset(&cam_views[k], 0, sizeof(cam_views[k]));
                     continue;
                 }
 
+                /* Keep the valid views together at the start of the array, which is
+                   the part the count covers and the release frees. */
+                if (k != valid_count)
+                {
+                    cam_views[valid_count] = cam_views[k];
+                    memset(&cam_views[k], 0, sizeof(cam_views[k]));
+                }
                 valid_count++;
             }
             *num_views = valid_count;

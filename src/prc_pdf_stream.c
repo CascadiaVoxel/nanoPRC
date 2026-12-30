@@ -852,9 +852,11 @@ pdf_apply_predictor(prc_context *ctx, uint8_t *buff_in, uint32_t size_in,
     case PRC_PDF_PREDICTOR_PNG_OPTIM:
         code = pdf_png_predictor(ctx, decode_params, buff_in, size_in,
             buff_out_decode, size_out_decode);
-        code = 0;
         if (code < 0)
         {
+            /* The caller is handed no buffer and no size to read on failure. */
+            *buff_out_decode = NULL;
+            *size_out_decode = 0;
             prc_error(ctx, PRC_ERROR_PARSE, "Failed to apply PNG predictor\n");
             return PRC_ERROR_PARSE;
         }

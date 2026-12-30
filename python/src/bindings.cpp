@@ -1162,6 +1162,216 @@ static void context_pdf_embed_prc(
         throw std::runtime_error("prc_api_pdf_embed_prc failed");
 }
 
+struct PySceneInstance {
+    int kind = 0;
+    std::string name;
+    std::string product_name;
+    std::string part_name;
+    std::string markup_name;
+    int tess_type = 0;
+    bool visible = true;
+    bool is_removed = false;
+    bool has_bounds = false;
+    std::array<double, 3> bbox_min{ {0.0, 0.0, 0.0} };
+    std::array<double, 3> bbox_max{ {0.0, 0.0, 0.0} };
+    std::array<double, 16> world_transform{ {
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0
+    } };
+    py::array_t<float> positions;
+    py::array_t<float> normals;
+    py::array_t<float> colors;
+    py::array_t<float> uvs;
+    py::list primitives;
+    py::list face_materials;
+    py::dict node_path;
+    py::dict parent_product_path;
+
+    py::array_t<double> transform_matrix() const {
+        // Return a (4, 4) row-major-indexed NumPy array representing the
+        // column-major 4x4 transform so standard `pts @ M[:3, :3].T + M[:3, 3]`
+        // or homogeneous `M @ [x, y, z, 1]` math works intuitively in Python.
+        py::array_t<double> mat({ static_cast<py::ssize_t>(4), static_cast<py::ssize_t>(4) });
+        auto buf = mat.mutable_unchecked<2>();
+        for (int col = 0; col < 4; ++col) {
+            for (int row = 0; row < 4; ++row) {
+                buf(row, col) = world_transform[col * 4 + row];
+            }
+        }
+        return mat;
+    }
+
+    py::tuple bounds_tuple() const {
+        return py::make_tuple(
+            py::make_tuple(bbox_min[0], bbox_min[1], bbox_min[2]),
+            py::make_tuple(bbox_max[0], bbox_max[1], bbox_max[2])
+        );
+    }
+
+    std::string repr() const {
+        return "SceneInstance(name='" + name + "', kind=" + std::to_string(kind) +
+            ", vertices=" + std::to_string(positions.shape(0)) + ")";
+    }
+};
+
+static py::dict material_struct_to_dict(const prc_api_material &mat) {
+    py::dict d;
+    d["emissive"] = py::make_tuple(mat.emissive[0], mat.emissive[1], mat.emissive[2]);
+    d["diffuse"] = py::make_tuple(mat.diffuse[0], mat.diffuse[1], mat.diffuse[2]);
+    d["specular"] = py::make_tuple(mat.specular[0], mat.specular[1], mat.specular[2]);
+    d["ambient"] = py::make_tuple(mat.ambient[0], mat.ambient[1], mat.ambient[2]);
+    d["shininess"] = mat.shininess;
+    d["emissive_alpha"] = mat.emissive_alpha;
+    d["diffuse_alpha"] = mat.diffuse_alpha;
+    d["specular_alpha"] = mat.specular_alpha;
+    d["ambient_alpha"] = mat.ambient_alpha;
+    return d;
+}
+
+static int python_walk_scene_visitor(
+    prc_context *ctx,
+    prc_api_data data,
+    const prc_api_scene_instance *inst,
+    void *user_data)
+{
+    auto *out_list = static_cast<std::vector<PySceneInstance> *>(user_data);
+    PySceneInstance item;
+
+    item.kind = static_cast<int>(inst->kind);
+    item.product_name = inst->product ? safe_string(inst->product->name) : std::string();
+    item.part_name = inst->part ? safe_string(inst->part->name) : std::string();
+    item.markup_name = inst->markup ? safe_string(inst->markup->name) : std::string();
+
+    if (inst->kind == PRC_API_SCENE_ITEM_MARKUP && !item.markup_name.empty()) {
+        item.name = item.markup_name;
+    }
+    else if (!item.part_name.empty()) {
+        item.name = item.part_name;
+    }
+    else {
+        item.name = item.product_name;
+    }
+
+    item.visible = inst->visible != 0;
+    item.is_removed = inst->is_removed != 0;
+    item.has_bounds = inst->has_bounds != 0;
+    for (int i = 0; i < 3; ++i) {
+        item.bbox_min[i] = inst->world_bbox_min[i];
+        item.bbox_max[i] = inst->world_bbox_max[i];
+    }
+    for (int i = 0; i < 16; ++i) {
+        item.world_transform[i] = inst->world_transform.matrix[i];
+    }
+    item.node_path = pdf_node_path_to_python(inst->node_path);
+    item.parent_product_path = pdf_node_path_to_python(inst->parent_product_path);
+
+    const prc_api_tess *tess = inst->tess;
+    if (tess != nullptr) {
+        item.tess_type = static_cast<int>(tess->type);
+
+        // Copy vertex buffer into owned NumPy arrays so they remain valid
+        // after prc_api_walk_scene releases temporary C tessellation buffers.
+        const size_t nverts = tess->tess_vertices.vertices ? tess->tess_vertices.num_vertices : 0;
+        item.positions = py::array_t<float>({ static_cast<py::ssize_t>(nverts), static_cast<py::ssize_t>(3) });
+        item.normals = py::array_t<float>({ static_cast<py::ssize_t>(nverts), static_cast<py::ssize_t>(3) });
+        item.colors = py::array_t<float>({ static_cast<py::ssize_t>(nverts), static_cast<py::ssize_t>(4) });
+        item.uvs = py::array_t<float>({ static_cast<py::ssize_t>(nverts), static_cast<py::ssize_t>(2) });
+
+        auto pos_mut = item.positions.mutable_unchecked<2>();
+        auto norm_mut = item.normals.mutable_unchecked<2>();
+        auto col_mut = item.colors.mutable_unchecked<2>();
+        auto uv_mut = item.uvs.mutable_unchecked<2>();
+
+        for (size_t v = 0; v < nverts; ++v) {
+            const prc_api_vertex &vert = tess->tess_vertices.vertices[v];
+            pos_mut(v, 0) = vert.position[0];
+            pos_mut(v, 1) = vert.position[1];
+            pos_mut(v, 2) = vert.position[2];
+
+            norm_mut(v, 0) = vert.normal[0];
+            norm_mut(v, 1) = vert.normal[1];
+            norm_mut(v, 2) = vert.normal[2];
+
+            col_mut(v, 0) = vert.color[0];
+            col_mut(v, 1) = vert.color[1];
+            col_mut(v, 2) = vert.color[2];
+            col_mut(v, 3) = vert.color[3];
+
+            uv_mut(v, 0) = vert.uv[0];
+            uv_mut(v, 1) = vert.uv[1];
+        }
+
+        // Extract graphics primitives & per-face materials
+        const uint32_t face_limit = (tess->type == PRC_API_TESS_3D_Compressed)
+            ? std::min<uint32_t>(static_cast<uint32_t>(tess->num_faces), 1u)
+            : static_cast<uint32_t>(tess->num_faces);
+
+        if (tess->type == PRC_API_TESS_3D_Wire || tess->type == PRC_API_TESS_MarkUp) {
+            const size_t nprims = prc_api_get_num_graphics_primitives(ctx, data, tess);
+            for (size_t p = 0; p < nprims; ++p) {
+                prc_api_graphic_primitive prim{};
+                if (prc_api_get_graphics_primitive(ctx, data, tess, 0, p, &prim) == 0 &&
+                    prim.indices && prim.num_indices > 0) {
+                    py::array_t<uint32_t> idx_arr(static_cast<py::ssize_t>(prim.num_indices));
+                    std::memcpy(idx_arr.mutable_data(), prim.indices, prim.num_indices * sizeof(uint32_t));
+                    py::dict pd;
+                    pd["face_index"] = 0;
+                    pd["type"] = static_cast<int>(prim.type);
+                    pd["indices"] = std::move(idx_arr);
+                    item.primitives.append(std::move(pd));
+                }
+            }
+            py::dict md;
+            md["face_index"] = 0;
+            md["is_material"] = tess->is_material != 0;
+            md["has_transparency"] = tess->has_transparency != 0;
+            md["material"] = material_struct_to_dict(tess->tess_material);
+            item.face_materials.append(std::move(md));
+        }
+        else if (tess->tess_faces != nullptr) {
+            for (uint32_t f = 0; f < face_limit; ++f) {
+                if (prc_api_skip_face(ctx, tess, f)) {
+                    continue;
+                }
+                const prc_api_face &face = tess->tess_faces[f];
+                for (size_t p = 0; p < face.num_graphic_primitives; ++p) {
+                    prc_api_graphic_primitive prim{};
+                    if (prc_api_get_graphics_primitive(ctx, data, tess, f, p, &prim) == 0 &&
+                        prim.indices && prim.num_indices > 0) {
+                        py::array_t<uint32_t> idx_arr(static_cast<py::ssize_t>(prim.num_indices));
+                        std::memcpy(idx_arr.mutable_data(), prim.indices, prim.num_indices * sizeof(uint32_t));
+                        py::dict pd;
+                        pd["face_index"] = f;
+                        pd["type"] = static_cast<int>(prim.type);
+                        pd["indices"] = std::move(idx_arr);
+                        item.primitives.append(std::move(pd));
+                    }
+                }
+
+                prc_api_material resolved_mat{};
+                bool has_mat = prc_api_face_is_material(ctx, tess, f) != 0;
+                if (has_mat) {
+                    prc_api_get_face_material(ctx, tess, &resolved_mat, f);
+                }
+                else {
+                    resolved_mat = face.material;
+                }
+                py::dict md;
+                md["face_index"] = f;
+                md["is_material"] = has_mat;
+                md["has_transparency"] = face.has_transparency != 0;
+                md["material"] = material_struct_to_dict(resolved_mat);
+                item.face_materials.append(std::move(md));
+            }
+        }
+    }
+
+    out_list->push_back(std::move(item));
+    return 0;
+}
+
 class Document;
 
 class ModelNode {
@@ -1317,7 +1527,7 @@ public:
     Document& operator=(const Document&) = delete;
 
     Document(Document&& other) noexcept
-        : owner_(std::move(other.owner_)), data_(other.data_), model_tree_(other.model_tree_), num_parts_(other.num_parts_), num_products_(other.num_products_), num_markups_(other.num_markups_), tessellations_(std::move(other.tessellations_)), line_tessellations_(std::move(other.line_tessellations_)), tess_faces_storage_(std::move(other.tess_faces_storage_)), line_tess_faces_storage_(std::move(other.line_tess_faces_storage_)), line_tess_map_(std::move(other.line_tess_map_)), exact_geom_shells_storage_(std::move(other.exact_geom_shells_storage_)), exact_geom_faces_storage_(std::move(other.exact_geom_faces_storage_)), exact_geom_merged_vertices_storage_(std::move(other.exact_geom_merged_vertices_storage_)), exact_geom_only_(other.exact_geom_only_), tessellation_initialized_(other.tessellation_initialized_), num_tessellations_(other.num_tessellations_), num_line_tessellations_(other.num_line_tessellations_), num_exact_geom_tessellations_(other.num_exact_geom_tessellations_), exact_geom_offset_(other.exact_geom_offset_) {
+        : owner_(std::move(other.owner_)), data_(other.data_), model_tree_(other.model_tree_), num_parts_(other.num_parts_), num_products_(other.num_products_), num_markups_(other.num_markups_), tessellations_(std::move(other.tessellations_)), line_tessellations_(std::move(other.line_tessellations_)), tess_faces_storage_(std::move(other.tess_faces_storage_)), line_tess_faces_storage_(std::move(other.line_tess_faces_storage_)), line_tess_map_(std::move(other.line_tess_map_)), exact_geom_shells_storage_(std::move(other.exact_geom_shells_storage_)), exact_geom_faces_storage_(std::move(other.exact_geom_faces_storage_)), exact_geom_merged_vertices_storage_(std::move(other.exact_geom_merged_vertices_storage_)), exact_geom_only_(other.exact_geom_only_), tessellation_initialized_(other.tessellation_initialized_), num_tessellations_(other.num_tessellations_), num_line_tessellations_(other.num_line_tessellations_), num_exact_geom_tessellations_(other.num_exact_geom_tessellations_), scene_walked_(other.scene_walked_),exact_geom_offset_(other.exact_geom_offset_) {
         other.data_ = nullptr;
         other.model_tree_ = nullptr;
         other.tessellation_initialized_ = false;
@@ -1325,6 +1535,7 @@ public:
         other.num_line_tessellations_ = 0;
         other.num_exact_geom_tessellations_ = 0;
         other.exact_geom_offset_ = 0;
+        other.scene_walked_ = false;
     }
 
     Document& operator=(Document&& other) noexcept {
@@ -1357,6 +1568,7 @@ public:
             exact_geom_merged_vertices_storage_ = std::move(other.exact_geom_merged_vertices_storage_);
             exact_geom_only_ = other.exact_geom_only_;
             tessellation_initialized_ = other.tessellation_initialized_;
+            scene_walked_ = other.scene_walked_;
             num_tessellations_ = other.num_tessellations_;
             num_line_tessellations_ = other.num_line_tessellations_;
             num_exact_geom_tessellations_ = other.num_exact_geom_tessellations_;
@@ -1364,6 +1576,7 @@ public:
             other.data_ = nullptr;
             other.model_tree_ = nullptr;
             other.tessellation_initialized_ = false;
+            other.scene_walked_ = false;
             other.num_tessellations_ = 0;
             other.num_line_tessellations_ = 0;
             other.num_exact_geom_tessellations_ = 0;
@@ -1515,6 +1728,9 @@ public:
     }
 
     std::shared_ptr<ModelNode> create_model_tree() {
+        if (scene_walked_) {
+            throw std::runtime_error("Cannot build model tree or tessellations after walk_scene() has consumed the document");
+        }
         if (!model_tree_) {
             if (num_parts_ == 0 && num_products_ == 0 && num_markups_ == 0) {
                 prepare_model_tree();
@@ -1528,6 +1744,62 @@ public:
             model_tree_ = root;
         }
         return std::make_shared<ModelNode>(shared_from_this(), model_tree_);
+    }
+
+    py::tuple walk_scene(
+        bool include_hidden = false,
+        bool include_extra_wires = false,
+        bool include_markups = false,
+        bool exact_geom_only = false)
+    {
+        if (!data_ || !owner_ || !owner_->raw()) {
+            throw std::runtime_error("Document is not open");
+        }
+        if (scene_walked_ || tessellation_initialized_ || model_tree_ != nullptr) {
+            throw std::runtime_error(
+                "walk_scene() must be called on a freshly opened Document before create_model_tree() or tessellation accessors");
+        }
+
+        prc_api_walk_options opts{};
+        opts.include_hidden = include_hidden ? 1 : 0;
+        opts.include_extra_wires = include_extra_wires ? 1 : 0;
+        opts.include_markups = include_markups ? 1 : 0;
+        opts.exact_geom_only = (exact_geom_only || exact_geom_only_) ? 1 : 0;
+
+        std::vector<PySceneInstance> instances;
+        double scene_min[3] = { 0.0, 0.0, 0.0 };
+        double scene_max[3] = { 0.0, 0.0, 0.0 };
+        uint8_t has_bounds = 0;
+
+        int rc = prc_api_walk_scene(
+            owner_->raw(),
+            data_,
+            &opts,
+            &python_walk_scene_visitor,
+            &instances,
+            scene_min,
+            scene_max,
+            &has_bounds);
+
+        if (rc < 0) {
+            throw std::runtime_error("prc_api_walk_scene failed");
+        }
+        
+        scene_walked_ = true;
+
+        py::list py_instances;
+        for (auto &inst : instances) {
+            py_instances.append(std::move(inst));
+        }
+
+        py::object bounds_obj = py::none();
+        if (has_bounds) {
+            bounds_obj = py::make_tuple(
+                py::make_tuple(scene_min[0], scene_min[1], scene_min[2]),
+                py::make_tuple(scene_max[0], scene_max[1], scene_max[2]));
+        }
+
+        return py::make_tuple(std::move(py_instances), std::move(bounds_obj));
     }
 
     py::tuple tessellation_counts() {
@@ -1778,7 +2050,6 @@ public:
         result["text_height"] = primitive.text_height;
         result["text_width"] = primitive.text_width;
         result["origin"] = py::make_tuple(primitive.origin[0], primitive.origin[1], primitive.origin[2]);
-        result["mode"] = static_cast<int>(primitive.mode);
         result["screen_offset"] = py::make_tuple(primitive.screen_offset[0], primitive.screen_offset[1]);
         result["screen_scale"] = primitive.screen_scale;
         py::array_t<double> color(4);
@@ -1810,6 +2081,11 @@ public:
 
 private:
     void initialize_tessellations() {
+
+        if (scene_walked_) {
+            throw std::runtime_error("Cannot build model tree or tessellations after walk_scene() has consumed the document");
+        }
+
         if (tessellation_initialized_) {
             return;
         }
@@ -2011,6 +2287,7 @@ private:
     uint32_t exact_geom_tess_counter_ = 0;
     bool exact_geom_only_ = false;
     bool tessellation_initialized_ = false;
+    bool scene_walked_ = false;
     uint32_t num_tessellations_ = 0;
     uint32_t num_line_tessellations_ = 0;
     uint32_t num_exact_geom_tessellations_ = 0;
@@ -2083,17 +2360,45 @@ std::shared_ptr<Document> context_open(const std::shared_ptr<Context>& ctx, cons
 
 } // namespace
 
+std::shared_ptr<Document> context_open_buffer(const std::shared_ptr<Context> &ctx, const py::buffer &buffer) {
+    if (!ctx || !ctx->raw()) {
+        throw std::runtime_error("Context is not initialized");
+    }
+
+    py::buffer_info info = buffer.request();
+    if (info.ndim != 1 || info.itemsize != 1) {
+        throw std::invalid_argument("open_buffer expects a 1D byte-like buffer (bytes, bytearray, memoryview, or uint8 array)");
+    }
+    if (!info.ptr || info.size <= 0) {
+        throw std::invalid_argument("open_buffer expects a non-empty buffer");
+    }
+
+    prc_api_data data = prc_api_open_buffer(
+        ctx->raw(),
+        static_cast<const uint8_t *>(info.ptr),
+        static_cast<size_t>(info.size));
+    if (!data) {
+        throw std::runtime_error("prc_api_open_buffer failed");
+    }
+
+    return std::make_shared<Document>(ctx, data);
+}
 
 PYBIND11_MODULE(_core, m) {
     m.doc() = "Initial nanoPRC Python bindings";
 
-    // --- [NEW IN BATCH 1: Module-level functions & enums] ---
     m.def("get_version", &prc_api_get_version, "Return the nanoPRC library version string.");
     m.def("quality_from_string", &quality_from_string_py, py::arg("name"),
         "Parse 'fast', 'medium', or 'exact' into a Quality enum value.");
     m.def("pdf_view_from_bounds", &pdf_view_from_bounds_py,
         py::arg("min"), py::arg("max"),
         "Compute a default camera view dict from a bounding box (min, max).");
+
+    py::enum_<prc_api_scene_item_kind_t>(m, "SceneItemKind")
+        .value("PART", PRC_API_SCENE_ITEM_PART)
+        .value("EXTRA_WIRE", PRC_API_SCENE_ITEM_EXTRA_WIRE)
+        .value("MARKUP", PRC_API_SCENE_ITEM_MARKUP)
+        .export_values();
 
     py::enum_<prc_api_write_texture_format>(m, "WriteTextureFormat")
         .value("RGB", PRC_API_WRITE_TEXTURE_RGB)
@@ -2209,6 +2514,8 @@ PYBIND11_MODULE(_core, m) {
     py::class_<Context, std::shared_ptr<Context>>(m, "Context")
         .def(py::init<>())
         .def("open", &context_open, py::arg("infile"), "Open PRC/PDF contents")
+        .def("open_buffer", &context_open_buffer, py::arg("data"),
+            "Open PRC/PDF contents from a bytes, bytearray, or memoryview buffer")
         .def("print_error_stack", &Context::print_error_stack,
             "Print current nanoPRC error stack to stdout")
         // --- [NEW IN BATCH 1: Context properties & methods] ---
@@ -2238,6 +2545,35 @@ PYBIND11_MODULE(_core, m) {
             py::arg("tol_mode") = "relative", py::arg("tol_value") = 1e-6,
             "Weld coincident vertices, split non-manifold fan vertices, and return (positions, tri_indices).");
 
+    py::class_<PySceneInstance>(m, "SceneInstance")
+        .def_readonly("kind", &PySceneInstance::kind)
+        .def_readonly("name", &PySceneInstance::name)
+        .def_readonly("product_name", &PySceneInstance::product_name)
+        .def_readonly("part_name", &PySceneInstance::part_name)
+        .def_readonly("markup_name", &PySceneInstance::markup_name)
+        .def_readonly("tess_type", &PySceneInstance::tess_type)
+        .def_readonly("visible", &PySceneInstance::visible)
+        .def_readonly("is_removed", &PySceneInstance::is_removed)
+        .def_readonly("has_bounds", &PySceneInstance::has_bounds)
+        .def_property_readonly("bounds", &PySceneInstance::bounds_tuple,
+            "World-space ((min_x, min_y, min_z), (max_x, max_y, max_z)) bounding box.")
+        .def_property_readonly("transform", &PySceneInstance::transform_matrix,
+            "Accumulated 4x4 float64 world transformation matrix.")
+        .def_readonly("positions", &PySceneInstance::positions,
+            "(N, 3) float32 local vertex positions.")
+        .def_readonly("normals", &PySceneInstance::normals,
+            "(N, 3) float32 local vertex normals.")
+        .def_readonly("colors", &PySceneInstance::colors,
+            "(N, 4) float32 vertex RGBA colors.")
+        .def_readonly("uvs", &PySceneInstance::uvs,
+            "(N, 2) float32 vertex UV coordinates.")
+        .def_readonly("primitives", &PySceneInstance::primitives,
+            "List of {face_index, type, indices} primitive dicts.")
+        .def_readonly("face_materials", &PySceneInstance::face_materials,
+            "List of {face_index, is_material, has_transparency, material} dicts.")
+        .def_readonly("node_path", &PySceneInstance::node_path)
+        .def_readonly("parent_product_path", &PySceneInstance::parent_product_path)
+        .def("__repr__", &PySceneInstance::repr);
 
     py::class_<View>(m, "View")
         .def_property_readonly("name", &View::name)
@@ -2275,86 +2611,92 @@ PYBIND11_MODULE(_core, m) {
         .def("children", &ModelNode::children)
         .def("__repr__", &ModelNode::repr);
 
-    py::class_<Document, std::shared_ptr<Document>>(m, "Document")
-        .def_property_readonly("is_open", &Document::is_open)
-        // --- [NEW IN BATCH 1: Document properties & methods] ---
-        .def_property_readonly("written_by_nanoprc", &Document::written_by_nanoprc,
-            "True if the opened PRC header identifies nanoPRC as the producer.")
-        .def("find_node_by_pdf_name", &Document::find_node_by_pdf_name, py::arg("pdf_n_str"),
-            "Resolve a PDF 3DView /NA /N string to a matching product, part, or markup.")
-        // -------------------------------------------------------
-        .def_property_readonly("number_of_views", &Document::number_of_views)
-        .def("get_view", &Document::get_view, py::arg("view_index"), "Return metadata for a named view.")
-        .def("local_coordinate_system", &Document::local_coordinate_system,
-            py::arg("file_index"), py::arg("biased_index"),
-            "Return the matrix of a part's or representation item's local coordinate system "
-            "(its tess_file_index and biased_local_coordinate_index): 16 doubles, column-major, or None.")
-        .def("prepare_model_tree", &Document::prepare_model_tree,
-            "Compute model tree counts required before tree creation.")
-        .def("has_model_tree", &Document::has_model_tree,
-            "Return whether a model tree has already been created.")
-        .def("create_model_tree", &Document::create_model_tree,
-            "Create the model tree and return its root node.")
-        .def_property("exact_geom_only", &Document::exact_geom_only, &Document::set_exact_geom_only,
-            "If True, tessellation is always rebuilt from exact geometry, even for RIs that also "
-            "have stored tessellation data. A part that has only a stored tessellation is left out."
-            "Must be set before tessellations are accessed.")
-        .def("tessellation_counts", &Document::tessellation_counts,
-            "Return a tuple (num_tess, num_line_tess) after the model tree exists.")
-        .def("exact_geometry_tessellation_count", &Document::exact_geometry_tessellation_count,
-            "Return the number of exact-geometry tessellations.")
-        .def("number_of_faces", &Document::number_of_faces, py::arg("tess_index"),
-            "Return the number of faces in a tessellation. For a PRC_API_TESS_3D_Compressed "
-            "tessellation every face gives the whole mesh, so walk face 0 alone.")
-        .def("tessellation_vertex_count", &Document::tessellation_vertex_count, py::arg("tess_index"),
-            "Return the number of vertices in the tessellation vertex buffer.")
-        .def("tessellation_vertex_positions", &Document::tessellation_vertex_positions, py::arg("tess_index"),
-            "Return a zero-copy (n,3) float array of tessellation vertex positions.")
-        .def("tessellation_vertex_normals", &Document::tessellation_vertex_normals, py::arg("tess_index"),
-            "Return a zero-copy (n,3) float array of tessellation vertex normals.")
-        .def("tessellation_vertex_colors", &Document::tessellation_vertex_colors, py::arg("tess_index"),
-            "Return a zero-copy (n,4) float array of tessellation vertex colors.")
-        .def("tessellation_vertex_uvs", &Document::tessellation_vertex_uvs, py::arg("tess_index"),
-            "Return a zero-copy (n,2) float array of tessellation vertex UV coordinates.")
-        .def("tessellation_info", &Document::tessellation_info, py::arg("tess_index"),
-            "Return metadata for one tessellation (name, type and source indices).")
-        .def("exact_geometry_tessellation_info", &Document::exact_geometry_tessellation_info, py::arg("exact_tess_index"),
-            "Return metadata for one exact-geometry tessellation.")
-        .def("exact_geometry_vertex_count", &Document::exact_geometry_vertex_count, py::arg("exact_tess_index"),
-            "Return the number of vertices in one exact-geometry tessellation.")
-        .def("exact_geometry_vertex_positions", &Document::exact_geometry_vertex_positions, py::arg("exact_tess_index"),
-            "Return a zero-copy (n,3) float array of exact-geometry vertex positions.")
-        .def("face_vertex_count", &Document::face_vertex_count,
-            py::arg("tess_index"), py::arg("face_index"),
-            "Return the number of vertices in a tessellation face.")
-        .def("face_vertex_positions", &Document::face_vertex_positions,
-            py::arg("tess_index"), py::arg("face_index"),
-            "Return a zero-copy (m,3) float array of face vertex positions.")
-        .def("face_vertex_normals", &Document::face_vertex_normals,
-            py::arg("tess_index"), py::arg("face_index"),
-            "Return a zero-copy (m,3) float array of face vertex normals.")
-        .def("face_vertices", &Document::face_vertices,
-            py::arg("tess_index"), py::arg("face_index"),
-            "Return a list of vertex positions for a tessellation face.")
-        .def("face_material", &Document::face_material,
-            py::arg("tess_index"), py::arg("face_index"),
-            "Return material and style metadata for a tessellation face.")
-        .def("face_graphics_primitive_count", &Document::face_graphics_primitive_count,
-            py::arg("tess_index"), py::arg("face_index"),
-            "Return the number of graphics primitives for a tessellation face.")
-        .def("get_graphics_primitive", &Document::get_graphics_primitive,
-            py::arg("tess_index"), py::arg("face_index"), py::arg("primitive_index"),
-            "Return a graphics primitive descriptor with index buffer.")
-        .def("number_of_text_primitives", &Document::number_of_text_primitives,
-            py::arg("tess_index"),
-            "Return the number of text primitives for a tessellation.")
-        .def("get_texture_layers", &Document::get_texture_layers,
-            py::arg("tess_index"), py::arg("face_index"),
-            "Return a list of subsequent texture layers chained after a face's primary texture.")
-        .def("get_markup_line_block", &Document::get_markup_line_block,
-            py::arg("tess_index"), py::arg("line_index"),
-            "Return the markup block mode and origin for one line primitive of a markup tessellation.")
-        .def("get_text_primitive", &Document::get_text_primitive,
-            py::arg("tess_index"), py::arg("text_index"),
-            "Return text primitive metadata for a tessellation.");
+        py::class_<Document, std::shared_ptr<Document>>(m, "Document")
+            .def_property_readonly("is_open", &Document::is_open)
+            // --- [NEW IN BATCH 1: Document properties & methods] ---
+            .def_property_readonly("written_by_nanoprc", &Document::written_by_nanoprc,
+                "True if the opened PRC header identifies nanoPRC as the producer.")
+            .def("find_node_by_pdf_name", &Document::find_node_by_pdf_name, py::arg("pdf_n_str"),
+                "Resolve a PDF 3DView /NA /N string to a matching product, part, or markup.")
+            // -------------------------------------------------------
+            .def_property_readonly("number_of_views", &Document::number_of_views)
+            .def("get_view", &Document::get_view, py::arg("view_index"), "Return metadata for a named view.")
+            .def("local_coordinate_system", &Document::local_coordinate_system,
+                py::arg("file_index"), py::arg("biased_index"),
+                "Return the matrix of a part's or representation item's local coordinate system "
+                "(its tess_file_index and biased_local_coordinate_index): 16 doubles, column-major, or None.")
+            .def("prepare_model_tree", &Document::prepare_model_tree,
+                "Compute model tree counts required before tree creation.")
+            .def("has_model_tree", &Document::has_model_tree,
+                "Return whether a model tree has already been created.")
+            .def("create_model_tree", &Document::create_model_tree,
+                "Create the model tree and return its root node.")
+            .def_property("exact_geom_only", &Document::exact_geom_only, &Document::set_exact_geom_only,
+                "If True, tessellation is always rebuilt from exact geometry, even for RIs that also "
+                "have stored tessellation data. A part that has only a stored tessellation is left out."
+                "Must be set before tessellations are accessed.")
+            .def("tessellation_counts", &Document::tessellation_counts,
+                "Return a tuple (num_tess, num_line_tess) after the model tree exists.")
+            .def("exact_geometry_tessellation_count", &Document::exact_geometry_tessellation_count,
+                "Return the number of exact-geometry tessellations.")
+            .def("number_of_faces", &Document::number_of_faces, py::arg("tess_index"),
+                "Return the number of faces in a tessellation. For a PRC_API_TESS_3D_Compressed "
+                "tessellation every face gives the whole mesh, so walk face 0 alone.")
+            .def("tessellation_vertex_count", &Document::tessellation_vertex_count, py::arg("tess_index"),
+                "Return the number of vertices in the tessellation vertex buffer.")
+            .def("tessellation_vertex_positions", &Document::tessellation_vertex_positions, py::arg("tess_index"),
+                "Return a zero-copy (n,3) float array of tessellation vertex positions.")
+            .def("tessellation_vertex_normals", &Document::tessellation_vertex_normals, py::arg("tess_index"),
+                "Return a zero-copy (n,3) float array of tessellation vertex normals.")
+            .def("tessellation_vertex_colors", &Document::tessellation_vertex_colors, py::arg("tess_index"),
+                "Return a zero-copy (n,4) float array of tessellation vertex colors.")
+            .def("tessellation_vertex_uvs", &Document::tessellation_vertex_uvs, py::arg("tess_index"),
+                "Return a zero-copy (n,2) float array of tessellation vertex UV coordinates.")
+            .def("tessellation_info", &Document::tessellation_info, py::arg("tess_index"),
+                "Return metadata for one tessellation (name, type and source indices).")
+            .def("exact_geometry_tessellation_info", &Document::exact_geometry_tessellation_info, py::arg("exact_tess_index"),
+                "Return metadata for one exact-geometry tessellation.")
+            .def("exact_geometry_vertex_count", &Document::exact_geometry_vertex_count, py::arg("exact_tess_index"),
+                "Return the number of vertices in one exact-geometry tessellation.")
+            .def("exact_geometry_vertex_positions", &Document::exact_geometry_vertex_positions, py::arg("exact_tess_index"),
+                "Return a zero-copy (n,3) float array of exact-geometry vertex positions.")
+            .def("face_vertex_count", &Document::face_vertex_count,
+                py::arg("tess_index"), py::arg("face_index"),
+                "Return the number of vertices in a tessellation face.")
+            .def("face_vertex_positions", &Document::face_vertex_positions,
+                py::arg("tess_index"), py::arg("face_index"),
+                "Return a zero-copy (m,3) float array of face vertex positions.")
+            .def("face_vertex_normals", &Document::face_vertex_normals,
+                py::arg("tess_index"), py::arg("face_index"),
+                "Return a zero-copy (m,3) float array of face vertex normals.")
+            .def("face_vertices", &Document::face_vertices,
+                py::arg("tess_index"), py::arg("face_index"),
+                "Return a list of vertex positions for a tessellation face.")
+            .def("face_material", &Document::face_material,
+                py::arg("tess_index"), py::arg("face_index"),
+                "Return material and style metadata for a tessellation face.")
+            .def("face_graphics_primitive_count", &Document::face_graphics_primitive_count,
+                py::arg("tess_index"), py::arg("face_index"),
+                "Return the number of graphics primitives for a tessellation face.")
+            .def("get_graphics_primitive", &Document::get_graphics_primitive,
+                py::arg("tess_index"), py::arg("face_index"), py::arg("primitive_index"),
+                "Return a graphics primitive descriptor with index buffer.")
+            .def("number_of_text_primitives", &Document::number_of_text_primitives,
+                py::arg("tess_index"),
+                "Return the number of text primitives for a tessellation.")
+            .def("get_texture_layers", &Document::get_texture_layers,
+                py::arg("tess_index"), py::arg("face_index"),
+                "Return a list of subsequent texture layers chained after a face's primary texture.")
+            .def("get_markup_line_block", &Document::get_markup_line_block,
+                py::arg("tess_index"), py::arg("line_index"),
+                "Return the markup block mode and origin for one line primitive of a markup tessellation.")
+            .def("get_text_primitive", &Document::get_text_primitive,
+                py::arg("tess_index"), py::arg("text_index"),
+                "Return text primitive metadata for a tessellation.")
+            .def("walk_scene", &Document::walk_scene,
+                py::arg("include_hidden") = false,
+                py::arg("include_extra_wires") = false,
+                py::arg("include_markups") = false,
+                py::arg("exact_geom_only") = false,
+                "Traverse the scene via prc_api_walk_scene and return (instances, scene_bounds).");
 }

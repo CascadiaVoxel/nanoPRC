@@ -20,10 +20,9 @@ python -m pip install nanoprc-py
 ```python
 import nanoprc_py
 
-ctx = nanoprc_py.Context()
-doc = ctx.open("path/to/model.prc")
-print("Opened:", doc.is_open)
-print("Views:", doc.number_of_views)
+with nanoprc_py.open("path/to/assembly.pdf") as doc:
+    for mesh in doc.iter_meshes():
+        print(mesh.name, mesh.triangles.shape, mesh.world_positions.shape)
 ```
 
 ## Included Examples

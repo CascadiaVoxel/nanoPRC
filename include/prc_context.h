@@ -99,6 +99,9 @@ typedef struct {
     /* The same for the mathematical functions, which hold more functions: how many are being parsed inside
        one another. The limit is PRC_MAX_MATH_FCT_NESTING (prc_parse_common.c) */
     uint32_t math_fct_parse_depth;
+    /* How many curves deep the exact-geometry code is, reading the curves a curve is made of (the base of an
+       offset or a transform, the subcurves of a composite). See PRC_CURVE_MAX_DEPTH */
+    uint32_t curve_depth;
 } prc_internal;
 
 #if PRC_DEBUG_MEMORY

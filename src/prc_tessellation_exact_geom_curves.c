@@ -21,6 +21,14 @@
 #include <math.h>
 #include <string.h>
 
+/* How deep curves can be made of curves: a curve with another as its base or as a part, and so on. A file can make a
+   curve its own base or part (by a reference, or through a composite), which has no end, so the depth is limited.
+
+   This limit is a choice made by this library; ISO 14739-1 does not state one. The deepest nesting found in real
+   files is 2 (29 December 2026, 914 .prc files with their exact geometry tessellated); 64 leaves a wide margin. */
+#define PRC_CURVE_MAX_DEPTH 64u
+
+
 static int
 prc_get_hcg_line_data(prc_context *ctx, prc_hcg_line *data,
     prc_vec3 *start, prc_vec3 *end, prc_nano_brep_compressed_data *compressed_data)
@@ -1466,7 +1474,19 @@ prc_evaluate_composite(prc_context *ctx, void *params, double u)
         local_param = subcurve_info.end - delta * (subcurve_info.end - subcurve_info.start);
     }
 
+    /* A composite can name itself, directly or through other curves: each level of evaluation is counted */
+    if (ctx != NULL)
+    {
+        if (ctx->internal.curve_depth >= PRC_CURVE_MAX_DEPTH)
+        {
+            prc_error(ctx, PRC_ERROR_INTERNAL, "Curves nested too deeply in prc_evaluate_composite\n");
+            return output;
+        }
+        ctx->internal.curve_depth++;
+    }
     output = subcurve_eval(ctx, subcurve_params, local_param);
+    if (ctx != NULL)
+        ctx->internal.curve_depth--;
     return output;
 }
 
@@ -1605,8 +1625,32 @@ prc_resolve_ptr_curve(prc_context *ctx, prc_ptr_curve *curve)
     return curve;
 }
 
+
+static int
+prc_get_curve_sample_info_work(prc_context *ctx, prc_ptr_curve *ptr_curve,
+    prc_curve_sampling_info *sample_info);
+
 int
 prc_get_curve_sample_info(prc_context *ctx, prc_ptr_curve *ptr_curve,
+    prc_curve_sampling_info *sample_info)
+{
+    int code;
+
+    if (ctx == NULL)
+        return prc_get_curve_sample_info_work(ctx, ptr_curve, sample_info);
+    if (ctx->internal.curve_depth >= PRC_CURVE_MAX_DEPTH)
+    {
+        prc_error(ctx, PRC_ERROR_INTERNAL, "Curves nested too deeply in prc_get_curve_sample_info\n");
+        return PRC_ERROR_INTERNAL;
+    }
+    ctx->internal.curve_depth++;
+    code = prc_get_curve_sample_info_work(ctx, ptr_curve, sample_info);
+    ctx->internal.curve_depth--;
+    return code;
+}
+
+static int
+prc_get_curve_sample_info_work(prc_context *ctx, prc_ptr_curve *ptr_curve,
     prc_curve_sampling_info *sample_info)
 {
     ptr_curve = prc_resolve_ptr_curve(ctx, ptr_curve);

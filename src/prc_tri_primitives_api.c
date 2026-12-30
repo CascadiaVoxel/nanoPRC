@@ -4210,8 +4210,21 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
             }
         }
 
-        /* Get the index into the array of vertex indices for this face */
-        uint32_t *src_index_data = &tess3d->triangulated_index_array[tess3d->face_tessellation_data[face_index].start_triangulated];
+        /* Get the index into the array of vertex indices for this face. The start comes from the file, so
+           it must not lie beyond the end of the array (the end itself is allowed: a face may use none). */
+        if (tess3d->face_tessellation_data[face_index].start_triangulated > tess3d->number_of_triangulated_indicies ||
+            (tess3d->triangulated_index_array == NULL &&
+             tess3d->face_tessellation_data[face_index].start_triangulated != 0))
+        {
+            prc_error(ctx, PRC_API_ERROR_PARAMETER,
+                "Face %u starts at %u, beyond the %u triangulated indices\n", face_index,
+                tess3d->face_tessellation_data[face_index].start_triangulated,
+                tess3d->number_of_triangulated_indicies);
+            code = PRC_API_ERROR_PARAMETER;
+            goto uncompressed_failure;
+        }
+        uint32_t *src_index_data = tess3d->triangulated_index_array == NULL ? NULL :
+            &tess3d->triangulated_index_array[tess3d->face_tessellation_data[face_index].start_triangulated];
 
         if (face_out == NULL)
         {

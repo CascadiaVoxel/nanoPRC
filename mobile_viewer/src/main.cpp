@@ -24,6 +24,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include <functional>
 #include <mutex>
 #include <cfloat>
 #include <algorithm>
@@ -102,21 +103,323 @@ static void SDLCALL OnFileDialogSelected(void *userdata, const char *const *file
     }
 }
 
-/* Drag and drop support for Web */
+/* Drag and drop & Web API bridge for Emscripten */
+static bool g_showUi = true;
+static MobileEngineContext *g_engine = nullptr;
+static SDL_Window *g_window = nullptr;
+static bool *g_running = nullptr;
+static std::vector<Product *> g_productIndex;
+
+static Product *CollapseWrapperProduct(Product *prod)
+{
+    while (prod != nullptr && prod->numChildren() == 1)
+    {
+        Product *onlyChild = prod->children()[0];
+        if (onlyChild != nullptr && onlyChild->isPartNode() && onlyChild->partNameSameAsProduct())
+            prod = onlyChild;
+        else
+            break;
+    }
+    return prod;
+}
+
+static void IndexProductsPreOrder(Product *prod)
+{
+    prod = CollapseWrapperProduct(prod);
+    if (prod == nullptr)
+        return;
+
+    g_productIndex.push_back(prod);
+    for (uint32_t i = 0; i < prod->numChildren(); ++i)
+        IndexProductsPreOrder(prod->children()[i]);
+}
+
+static void RebuildProductIndex(Scene &scene)
+{
+    g_productIndex.clear();
+    if (scene.models() != nullptr && scene.mumProducts() > 0)
+        IndexProductsPreOrder(&scene.models()[0]);
+}
+
+static void AppendJsonEscaped(std::string &out, const char *str)
+{
+    if (!str)
+        return;
+    for (const char *p = str; *p != '\0'; ++p)
+    {
+        unsigned char c = static_cast<unsigned char>(*p);
+        switch (c)
+        {
+        case '\"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20)
+            {
+                char buf[8];
+                std::snprintf(buf, sizeof(buf), "\\u%04x", (unsigned int)c);
+                out += buf;
+            }
+            else
+            {
+                out.push_back(*p);
+            }
+            break;
+        }
+    }
+}
+
+static void SerializeProductJson(Product *prod, std::string &out)
+{
+    prod = CollapseWrapperProduct(prod);
+    if (prod == nullptr)
+    {
+        out += "null";
+        return;
+    }
+
+    int32_t nodeId = -1;
+    for (size_t i = 0; i < g_productIndex.size(); ++i)
+    {
+        if (g_productIndex[i] == prod)
+        {
+            nodeId = static_cast<int32_t>(i);
+            break;
+        }
+    }
+
+    const char *label = prod->name() ? prod->name() : "";
+    out += "{\"id\":";
+    out += std::to_string(nodeId);
+    out += ",\"name\":\"";
+    AppendJsonEscaped(out, label);
+    out += "\",\"visible\":";
+    out += prod->enabled() ? "true" : "false";
+    out += ",\"isPart\":";
+    out += prod->isPartNode() ? "true" : "false";
+    out += ",\"children\":[";
+
+    bool first = true;
+    for (uint32_t i = 0; i < prod->numChildren(); ++i)
+    {
+        Product *child = CollapseWrapperProduct(prod->children()[i]);
+        if (child == nullptr)
+            continue;
+        if (!first)
+            out += ",";
+        first = false;
+        SerializeProductJson(child, out);
+    }
+    out += "]}";
+}
+
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
+#define NANOPRC_WEB_API EMSCRIPTEN_KEEPALIVE
+#else
+#define NANOPRC_WEB_API
+#endif
 
 static std::string g_pendingWebDropPath;
 
 extern "C" {
-    EMSCRIPTEN_KEEPALIVE
+
+    NANOPRC_WEB_API
         void OnWebFileDropped(const char *virtualPath)
     {
         if (virtualPath && virtualPath[0] != '\0')
             g_pendingWebDropPath = virtualPath;
     }
-}
-#endif
+
+    NANOPRC_WEB_API
+        void NanoPRC_SetUiVisible(int visible)
+    {
+        g_showUi = (visible != 0);
+    }
+
+    NANOPRC_WEB_API
+        int NanoPRC_GetUiVisible(void)
+    {
+        return g_showUi ? 1 : 0;
+    }
+
+    NANOPRC_WEB_API
+        char *NanoPRC_GetModelTreeJson(void)
+    {
+        std::string json = "null";
+        if (g_engine != nullptr &&
+            g_engine->viewerScene.models() != nullptr &&
+            g_engine->viewerScene.mumProducts() > 0)
+        {
+            if (g_productIndex.empty())
+                RebuildProductIndex(g_engine->viewerScene);
+            json.clear();
+            SerializeProductJson(&g_engine->viewerScene.models()[0], json);
+        }
+        char *buf = static_cast<char *>(std::malloc(json.size() + 1));
+        if (buf)
+            std::memcpy(buf, json.c_str(), json.size() + 1);
+        return buf;
+    }
+
+    NANOPRC_WEB_API
+        int NanoPRC_SetNodeVisibility(int nodeId, int visible)
+    {
+        if (g_engine == nullptr || nodeId < 0 || static_cast<size_t>(nodeId) >= g_productIndex.size())
+            return -1;
+
+        Product *prod = g_productIndex[static_cast<size_t>(nodeId)];
+        if (prod == nullptr)
+            return -1;
+
+        bool enable = (visible != 0);
+        prod->setEnabled(enable);
+        if (enable)
+        {
+            Product *parent = prod->parent();
+            while (parent != nullptr)
+            {
+                parent->setEnabled(true);
+                parent = parent->parent();
+            }
+        }
+        return 0;
+    }
+
+    NANOPRC_WEB_API
+        int NanoPRC_IsolateNode(int nodeId)
+    {
+        if (g_engine == nullptr ||
+            g_engine->viewerScene.models() == nullptr ||
+            g_engine->viewerScene.mumProducts() == 0)
+            return -1;
+
+        Product &root = g_engine->viewerScene.models()[0];
+
+        if (nodeId < 0)
+        {
+            std::function<void(Product &)> enableAll = [&](Product &p) {
+                p.setEnabled(true);
+                for (uint32_t i = 0; i < p.numChildren(); ++i)
+                    enableAll(*p.children()[i]);
+                };
+            enableAll(root);
+            return 0;
+        }
+
+        if (static_cast<size_t>(nodeId) >= g_productIndex.size())
+            return -1;
+
+        Product *target = g_productIndex[static_cast<size_t>(nodeId)];
+        if (target == nullptr)
+            return -1;
+
+        std::function<void(Product &, bool)> setAll = [&](Product &p, bool en) {
+            p.setEnabled(en);
+            for (uint32_t i = 0; i < p.numChildren(); ++i)
+                setAll(*p.children()[i], en);
+            };
+        setAll(root, false);
+
+        setAll(*target, true);
+        Product *parent = target->parent();
+        while (parent != nullptr)
+        {
+            parent->setEnabled(true);
+            parent = parent->parent();
+        }
+        return 0;
+    }
+
+    NANOPRC_WEB_API
+        char *NanoPRC_GetViewsJson(void)
+    {
+        std::string json = "[";
+        if (g_engine != nullptr)
+        {
+            uint32_t numViews = g_engine->viewerCamera.getNumViews();
+            for (uint32_t i = 0; i < numViews; ++i)
+            {
+                if (i > 0)
+                    json += ",";
+                const char *name = g_engine->viewerCamera.getViewName(i);
+                json += "{\"index\":";
+                json += std::to_string(i);
+                json += ",\"name\":\"";
+                AppendJsonEscaped(json, name ? name : "");
+                json += "\"}";
+            }
+        }
+        json += "]";
+        char *buf = static_cast<char *>(std::malloc(json.size() + 1));
+        if (buf)
+            std::memcpy(buf, json.c_str(), json.size() + 1);
+        return buf;
+    }
+
+    NANOPRC_WEB_API
+        int NanoPRC_SetView(int viewIndex)
+    {
+        if (g_engine == nullptr || viewIndex < 0)
+            return -1;
+
+        uint32_t idx = static_cast<uint32_t>(viewIndex);
+        if (idx >= g_engine->viewerCamera.getNumViews())
+            return -1;
+
+        g_engine->viewerCamera.setNewViewIndex(idx);
+        return 0;
+    }
+
+    NANOPRC_WEB_API
+        void NanoPRC_FitToView(void)
+    {
+        if (g_engine == nullptr ||
+            g_engine->viewerScene.models() == nullptr ||
+            g_engine->viewerScene.mumProducts() == 0)
+            return;
+
+        g_engine->viewerScene.models()[0].setModel(Matrix4(1.0f));
+        g_engine->viewerScene.setCameraInitialPosition(&g_engine->viewerCamera);
+        g_engine->viewerCamera.update();
+    }
+
+    NANOPRC_WEB_API
+        void NanoPRC_SetOrthographic(int ortho)
+    {
+        if (g_engine == nullptr)
+            return;
+
+        bool isOrtho = (ortho != 0);
+        g_engine->viewerCamera.isOrthographic() = isOrtho;
+        if (isOrtho)
+        {
+            float dist = (g_engine->viewerCamera.position() - g_engine->viewerCamera.getCurrentOrbitCenter()).length();
+            float currentScale = 1.0f;
+            if (g_engine->viewerScene.models() != nullptr && g_engine->viewerScene.mumProducts() > 0)
+            {
+                const Matrix4 &m = g_engine->viewerScene.models()[0].model();
+                currentScale = Vector3(m.columns[0].x, m.columns[0].y, m.columns[0].z).length();
+                if (currentScale < 1e-5f)
+                    currentScale = 1.0f;
+            }
+            g_engine->viewerCamera.setOrthoSize((dist * std::tan(mutil::radians(g_engine->viewerCamera.fov()) * 0.5f)) / currentScale);
+        }
+        g_engine->viewerCamera.update();
+    }
+
+    NANOPRC_WEB_API
+        void NanoPRC_Dispose(void)
+    {
+        if (g_running != nullptr)
+            *g_running = false;
+    }
+
+} // extern "C"
 
 bool ResolveCrossPlatformAssetPath(const char *relativeAssetName, std::string &outAbsolutePath)
 {
@@ -462,6 +765,7 @@ static void LoadNewModelFile(
 {
     // 1. Unload previous model and reset camera/UI state
     releaseTextures();
+    g_productIndex.clear();
     engine.viewerScene.unload();
     engine.viewerCamera = Camera();
     g_selectedProduct = nullptr;
@@ -476,6 +780,7 @@ static void LoadNewModelFile(
         g_loadErrorMessage = "Could not load file: no valid 3D PRC data found.";
         return;
     }
+    RebuildProductIndex(engine.viewerScene);
 
     // 3. Re-apply camera, lighting, post-processing, and FBO dimensions
     engine.viewerScene.setCameraInitialPosition(&engine.viewerCamera);
@@ -564,6 +869,9 @@ int main(int argc, char *argv[])
     ImGui_ImplSDL3_InitForOpenGL(window, glContext);
     ImGui_ImplOpenGL3_Init("#version 300 es");
     MobileEngineContext engine;
+    g_engine = &engine;
+    g_window = window;
+
     const char *inputFile = (argc > 1) ? argv[1] : "triangle.pdf";
     if (!ResolveCrossPlatformAssetPath(inputFile, engine.activeResolvedPath))
     {
@@ -584,7 +892,9 @@ int main(int argc, char *argv[])
     }
     else
     {
+        RebuildProductIndex(engine.viewerScene);
         engine.viewerScene.setCameraInitialPosition(&engine.viewerCamera);
+
         // 2. Compute recommended lighting & initialize lights/skybox/postprocess
         engine.viewerScene.recommendLightingDefaults(
             &engine.viewerScene.ambientWeight(),
@@ -625,6 +935,7 @@ int main(int argc, char *argv[])
     int32_t target_view_index = -1;
     float time = SDL_GetTicks() / 1000.0f;
     bool running = true;
+    g_running = &running;
     SDL_Event event;
 
     while (running)
@@ -872,7 +1183,24 @@ int main(int argc, char *argv[])
         // Render ImGui overlay on top
         glDisable(GL_DEPTH_TEST);
         glViewport(0, 0, w, h);
-        mouseOverUI = drawDebugMenu(window,engine.viewerScene, engine.viewerCamera, deltaTime, shadowResolution, enableShadows);
+        if (g_showUi)
+        {
+            mouseOverUI = drawDebugMenu(window, engine.viewerScene, engine.viewerCamera, deltaTime, shadowResolution, enableShadows);
+        }
+        else
+        {
+            mouseOverUI = false;
+            DirLight &sun = *engine.viewerScene.dirLight();
+            Skybox *sky = engine.viewerScene.skybox();
+            Quaternion q1 = mutil::rotateaxis(Vector3(0.0f, 1.0f, 0.0f), mutil::radians(g_atmosphere.sunAzimuth));
+            Quaternion q2 = mutil::rotateaxis(Vector3(1.0f, 0.0f, 0.0f), mutil::radians(g_atmosphere.sunAltitude));
+            sun.direction = mutil::rotatevector(q1 * q2, Vector3(0.0f, 0.0f, 1.0f));
+            sun.color = g_atmosphere.sunColor;
+            sun.intensity = g_atmosphere.sunIntensity;
+            sky->setHorizonColor(g_atmosphere.skyColorHorizon);
+            sky->setZenithColor(g_atmosphere.skyColorZenith);
+            sky->setSunTightness(g_atmosphere.sunTightness);
+        }
 
         /* Run target_view_index check AFTER drawDebugMenu (which calls setNewViewIndex)
            and BEFORE upDateView (which consumes _hasTransitionTarget on step 0) */
@@ -1161,14 +1489,18 @@ int main(int argc, char *argv[])
             ImGui::End();
         }
 
-
-
         if (engine.viewerScene.models() != nullptr && engine.viewerScene.mumProducts() > 0)
             engine.viewerCamera.upDateView(engine.viewerScene.models()[0]);
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         SDL_GL_SwapWindow(window);
     }
+
+    g_running = nullptr;
+    g_engine = nullptr;
+    g_window = nullptr;
+    g_productIndex.clear();
+
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();

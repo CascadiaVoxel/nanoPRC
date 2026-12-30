@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>nanoPRC WASM — Custom HTML UI Example</title>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+            background: #0f172a;
+            color: #f8fafc;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+        }
+
+        header {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75rem;
+            align-items: center;
+            padding: 0.75rem 1rem;
+            background: #1e293b;
+            border-bottom: 1px solid #334155;
+        }
+
+            header h1 {
+                font-size: 1rem;
+                margin: 0 0.5rem 0 0;
+                color: #38bdf8;
+            }
+
+        button,
+        select,
+        input[type="file"] {
+            background: #0f172a;
+            color: #f8fafc;
+            border: 1px solid #475569;
+            border-radius: 6px;
+            padding: 0.35rem 0.65rem;
+            font-size: 0.85rem;
+            cursor: pointer;
+        }
+
+            button:hover,
+            select:hover {
+                border-color: #38bdf8;
+            }
+
+        .workspace {
+            display: flex;
+            flex: 1;
+            min-height: 0;
+        }
+
+        aside {
+            width: 280px;
+            background: #1e293b;
+            border-right: 1px solid #334155;
+            padding: 0.75rem;
+            overflow-y: auto;
+            font-size: 0.85rem;
+        }
+
+            aside h2 {
+                font-size: 0.8rem;
+                text-transform: uppercase;
+                letter-spacing: 0.05em;
+                color: #94a3b8;
+                margin: 0 0 0.5rem;
+            }
+
+        .tree-row {
+            display: flex;
+            align-items: center;
+            gap: 0.4rem;
+            padding: 0.25rem 0.35rem;
+            border-radius: 4px;
+        }
+
+            .tree-row:hover {
+                background: rgba(255, 255, 255, 0.06);
+            }
+
+        .tree-label {
+            flex: 1;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            cursor: pointer;
+        }
+
+        .isolate-btn {
+            font-size: 0.72rem;
+            padding: 0.15rem 0.4rem;
+        }
+
+        main {
+            flex: 1;
+            position: relative;
+            min-width: 0;
+        }
+
+            main.drag-over::after {
+                content: "Drop .pdf or .prc file to load";
+                position: absolute;
+                inset: 12px;
+                border: 2px dashed #38bdf8;
+                border-radius: 10px;
+                background: rgba(15, 23, 42, 0.72);
+                color: #38bdf8;
+                font-size: 1.05rem;
+                font-weight: 600;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                pointer-events: none;
+                z-index: 20;
+            }
+
+        #canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        #loading-overlay {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(15, 23, 42, 0.65);
+            backdrop-filter: blur(2px);
+            z-index: 30;
+            transition: opacity 0.15s ease;
+        }
+
+            #loading-overlay.hidden {
+                opacity: 0;
+                pointer-events: none;
+            }
+
+        .loading-card {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            padding: 0.85rem 1.25rem;
+            background: #1e293b;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.45);
+            font-size: 0.95rem;
+            color: #f8fafc;
+        }
+
+        .spinner {
+            width: 18px;
+            height: 18px;
+            border: 2.5px solid #334155;
+            border-top-color: #38bdf8;
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+        }
+
+        @keyframes spin {
+            to {
+                transform: rotate(360deg);
+            }
+        }
+
+        #status {
+            margin-left: auto;
+            font-size: 0.8rem;
+            color: #94a3b8;
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>nanoPRC Custom UI Demo</h1>
+
+        <input type="file" id="file-input" accept=".pdf,.prc" />
+
+        <label for="view-select">Saved View:</label>
+        <select id="view-select">
+            <option value="-1">Default View</option>
+        </select>
+
+        <button type="button" id="fit-btn">Fit to View</button>
+        <button type="button" id="ortho-btn">Orthographic: Off</button>
+        <button type="button" id="show-all-btn">Show All Parts</button>
+        <button type="button" id="imgui-btn">Show ImGui Overlay</button>
+
+        <span id="status">Loading WASM...</span>
+    </header>
+
+    <div class="workspace">
+        <aside>
+            <h2>Assembly Tree</h2>
+            <div id="tree-container">Loading model...</div>
+        </aside>
+        <main id="viewport">
+            <canvas id="canvas" oncontextmenu="event.preventDefault()"></canvas>
+            <div id="loading-overlay">
+                <div class="loading-card">
+                    <div class="spinner"></div>
+                    <span id="loading-text">Loading WASM viewer...</span>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <script type="module">
+      import { createNanoPRCViewer } from "./index.js";
+
+      const viewport = document.getElementById("viewport");
+      const canvas = document.getElementById("canvas");
+      const statusEl = document.getElementById("status");
+      const loadingOverlay = document.getElementById("loading-overlay");
+      const loadingText = document.getElementById("loading-text");
+      const fileInput = document.getElementById("file-input");
+      const viewSelect = document.getElementById("view-select");
+      const treeContainer = document.getElementById("tree-container");
+      const orthoBtn = document.getElementById("ortho-btn");
+      const imguiBtn = document.getElementById("imgui-btn");
+
+      let isOrtho = false;
+      let imguiVisible = false;
+
+      function setLoading(isLoading, message = "Loading file...") {
+        if (isLoading) {
+          loadingText.textContent = message;
+          statusEl.textContent = message;
+          loadingOverlay.classList.remove("hidden");
+        } else {
+          loadingOverlay.classList.add("hidden");
+        }
+      }
+
+      // Yield two animation frames so the browser paints the loading overlay
+      // before synchronous WASM parsing/tessellation blocks the main thread.
+      function nextPaint() {
+        return new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve))
+        );
+      }
+
+      const viewer = await createNanoPRCViewer({
+        canvas,
+        showUi: false, // Hide built-in ImGui panel; use custom HTML controls instead
+        locateFile: (path) => new URL(`./${path}`, import.meta.url).href,
+        onStatus: (text) => {
+          if (text) {
+            statusEl.textContent = text;
+            loadingText.textContent = text;
+          }
+        },
+      });
+
+      function renderTree(node, depth = 0) {
+        if (!node) return;
+
+        const row = document.createElement("div");
+        row.className = "tree-row";
+        row.style.paddingLeft = `${depth * 14 + 4}px`;
+
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = Boolean(node.visible);
+        checkbox.addEventListener("change", () => {
+          viewer.setNodeVisibility(node.id, checkbox.checked);
+        });
+
+        const label = document.createElement("span");
+        label.className = "tree-label";
+        label.textContent = node.name || `Node ${node.id}`;
+        label.title = label.textContent;
+
+        const isoBtn = document.createElement("button");
+        isoBtn.type = "button";
+        isoBtn.className = "isolate-btn";
+        isoBtn.textContent = "Isolate";
+        isoBtn.addEventListener("click", () => {
+          viewer.isolateNode(node.id);
+          rebuildTreeUI();
+        });
+
+        row.append(checkbox, label, isoBtn);
+        treeContainer.appendChild(row);
+
+        for (const child of node.children || []) {
+          renderTree(child, depth + 1);
+        }
+      }
+
+      function rebuildTreeUI() {
+        treeContainer.innerHTML = "";
+        const tree = viewer.getModelTree();
+        if (!tree) {
+          treeContainer.textContent = "No assembly nodes found.";
+          return;
+        }
+        renderTree(tree, 0);
+      }
+
+      function refreshUI() {
+        const views = viewer.getViews();
+        viewSelect.innerHTML = views.length
+          ? views
+              .map(
+                (v) =>
+                  `<option value="${v.index}">${v.name || `View ${v.index + 1}`}</option>`
+              )
+              .join("")
+          : `<option value="-1">Default View</option>`;
+
+        rebuildTreeUI();
+        statusEl.textContent = "Ready";
+        setLoading(false);
+      }
+
+      async function loadModelFile(file) {
+        if (!file) return;
+        setLoading(true, `Loading ${file.name}...`);
+        await nextPaint();
+        try {
+          await viewer.loadFile(file);
+          // Allow one render tick for the new scene state to settle before reading views/tree
+          setTimeout(refreshUI, 150);
+        } catch (err) {
+          console.error(err);
+          statusEl.textContent = `Error: ${err.message}`;
+          setLoading(false);
+        }
+      }
+
+      // Give main() one frame to finish loading initial preloaded /triangle.pdf
+      setTimeout(refreshUI, 250);
+
+      fileInput.addEventListener("change", async (e) => {
+        const file = e.target.files?.[0];
+        await loadModelFile(file);
+        fileInput.value = "";
+      });
+
+      // Intercept drag-and-drop in capture phase before SDL2's canvas handler
+      // swallows the drop internally without refreshing the HTML sidebar UI.
+      let dragDepth = 0;
+
+      viewport.addEventListener(
+        "dragenter",
+        (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          dragDepth++;
+          viewport.classList.add("drag-over");
+        },
+        true
+      );
+
+      viewport.addEventListener(
+        "dragover",
+        (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+        },
+        true
+      );
+
+      viewport.addEventListener(
+        "dragleave",
+        (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          dragDepth = Math.max(0, dragDepth - 1);
+          if (dragDepth === 0) viewport.classList.remove("drag-over");
+        },
+        true
+      );
+
+      viewport.addEventListener(
+        "drop",
+        async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          dragDepth = 0;
+          viewport.classList.remove("drag-over");
+
+          const file = e.dataTransfer?.files?.[0];
+          await loadModelFile(file);
+        },
+        true
+      );
+
+      viewSelect.addEventListener("change", (e) => {
+        const idx = Number(e.target.value);
+        if (idx >= 0) viewer.setView(idx);
+      });
+
+      document.getElementById("fit-btn").addEventListener("click", () => {
+        viewer.fitToView();
+      });
+
+      orthoBtn.addEventListener("click", () => {
+        isOrtho = !isOrtho;
+        viewer.setOrthographic(isOrtho);
+        orthoBtn.textContent = `Orthographic: ${isOrtho ? "On" : "Off"}`;
+      });
+
+      document.getElementById("show-all-btn").addEventListener("click", () => {
+        viewer.isolateNode(null);
+        rebuildTreeUI();
+      });
+
+      imguiBtn.addEventListener("click", () => {
+        imguiVisible = !imguiVisible;
+        viewer.setUiVisible(imguiVisible);
+        imguiBtn.textContent = imguiVisible ? "Hide ImGui Overlay" : "Show ImGui Overlay";
+      });
+
+      window.addEventListener("beforeunload", () => {
+        viewer.dispose();
+      });
+    </script>
+</body>
+</html>

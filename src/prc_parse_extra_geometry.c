@@ -5548,7 +5548,7 @@ prc_parse_surf_blend03(prc_context *ctx, prc_bit_state *bit_state,
             prc_error(ctx, PRC_ERROR_PARSE, "Count larger than the rest of the section in prc_parse_surf_blend03\n");
             return PRC_ERROR_PARSE;
         }
-        data->points = (prc_vec3 *)prc_calloc(ctx, data->number_of_elements * 3, sizeof(prc_vec3));
+        data->points = (prc_vec3 *)prc_calloc(ctx, prc_size_mul((size_t)data->number_of_elements, 3), sizeof(prc_vec3));
         if (data->points == NULL)
         {
             prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_parse_surf_blend03\n");
@@ -5580,7 +5580,7 @@ prc_parse_surf_blend03(prc_context *ctx, prc_bit_state *bit_state,
             prc_error(ctx, PRC_ERROR_PARSE, "Count larger than the rest of the section in prc_parse_surf_blend03\n");
             return PRC_ERROR_PARSE;
         }
-        data->tangents = (prc_vec3 *)prc_calloc(ctx, data->number_of_elements * 3, sizeof(prc_vec3));
+        data->tangents = (prc_vec3 *)prc_calloc(ctx, prc_size_mul((size_t)data->number_of_elements, 3), sizeof(prc_vec3));
         if (data->tangents == NULL)
         {
             prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_parse_surf_blend03\n");
@@ -5612,7 +5612,7 @@ prc_parse_surf_blend03(prc_context *ctx, prc_bit_state *bit_state,
             prc_error(ctx, PRC_ERROR_PARSE, "Count larger than the rest of the section in prc_parse_surf_blend03\n");
             return PRC_ERROR_PARSE;
         }
-        data->second_derivatives = (prc_vec3 *)prc_calloc(ctx, data->number_of_elements * 3, sizeof(prc_vec3));
+        data->second_derivatives = (prc_vec3 *)prc_calloc(ctx, prc_size_mul((size_t)data->number_of_elements, 3), sizeof(prc_vec3));
         if (data->second_derivatives == NULL)
         {
             prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_parse_surf_blend03\n");

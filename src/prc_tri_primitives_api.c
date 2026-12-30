@@ -5473,7 +5473,7 @@ uncompressed_done:
             /* Allocate twice as many for the possible multiple normal, multiple color,
                 situation. We may need to realloc this as we go along */
             vertex_out->vertices = (prc_api_vertex *)prc_calloc(ctx,
-                                            num_prc_vertices * 2, sizeof(prc_api_vertex));
+                                            prc_size_mul((size_t)num_prc_vertices, 2), sizeof(prc_api_vertex));
             if (vertex_out->vertices == NULL)
             {
                 prc_error(ctx, PRC_API_ERROR_MEMORY,
@@ -6251,7 +6251,7 @@ compressed_failure:
         if (tess->has_vertex_colors)
         {
             num_vertex_colors = tess->vertex_color_count;
-            vertex_colors = (float *)prc_calloc(ctx, num_vertex_colors * 4, sizeof(float));
+            vertex_colors = (float *)prc_calloc(ctx, prc_size_mul((size_t)num_vertex_colors, 4), sizeof(float));
             if (vertex_colors == NULL)
             {
                 prc_error(ctx, PRC_API_ERROR_MEMORY,
@@ -6410,7 +6410,7 @@ compressed_failure:
                This is sufficient to hold all the primitives if they are all connected */
             wire_capacity = 2 * tess->number_of_wire_indexes;
             wire = (prc_internal_api_wire *)prc_calloc(ctx,
-                                                    2 * tess->number_of_wire_indexes,
+                                                    prc_size_mul((size_t)tess->number_of_wire_indexes, 2),
                                                     sizeof(prc_internal_api_wire));
             if (wire == NULL)
             {

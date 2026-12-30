@@ -38,6 +38,17 @@
 #include "prc_vector_util.h"
 #include "prc_internal_api.h"
 #include "prc_pdf.h"
+
+/* a * b, or SIZE_MAX if the product does not fit in a size_t. A count in 32 bits that is multiplied before it is
+   handed to prc_calloc wraps without a word; this is handed to prc_calloc as the count instead, and prc_calloc
+   refuses a count that SIZE_MAX makes too large. */
+static inline size_t
+prc_size_mul(size_t a, size_t b)
+{
+    if (b != 0 && a > (size_t)-1 / b)
+        return (size_t)-1;
+    return a * b;
+}
 #include "prc_fwd.h"
 
 #define prc_unsigned_int uint32_t

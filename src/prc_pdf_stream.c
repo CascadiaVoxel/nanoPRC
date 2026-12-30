@@ -402,26 +402,42 @@ prc_pdf_object_stream_decompress(prc_context *ctx, uint8_t *pdf_data,
         return 0;
     }
 
+    /* The count is stored only once the array it counts exists: the cleanup walks as many entries as
+       the count says, so a count raised before a failed allocation sends it past the array. */
     if (uncompressed_list->number_streams == 0)
     {
-        uncompressed_list->number_streams = num_content_streams;
         uncompressed_list->ustream = (prc_pdf_uncompressed_object_stream *)prc_calloc(ctx,
             num_content_streams, sizeof(prc_pdf_uncompressed_object_stream));
+        if (uncompressed_list->ustream != NULL)
+        {
+            uncompressed_list->number_streams = num_content_streams;
+        }
     }
     else
     {
         prc_pdf_uncompressed_object_stream *ustream_temp;
+        uint32_t new_number_streams;
+
         num_found = uncompressed_list->number_streams;
         prev_stream_index = uncompressed_list->number_streams;
-        uncompressed_list->number_streams += num_content_streams;
+        if (num_content_streams > UINT32_MAX - uncompressed_list->number_streams ||
+            (size_t)uncompressed_list->number_streams + num_content_streams >
+                SIZE_MAX / sizeof(prc_pdf_uncompressed_object_stream))
+        {
+            prc_error(ctx, PRC_ERROR_MEMORY, "Too many uncompressed streams\n");
+            return PRC_ERROR_MEMORY;
+        }
+        new_number_streams = uncompressed_list->number_streams + num_content_streams;
         ustream_temp = (prc_pdf_uncompressed_object_stream *)prc_realloc(ctx,
-            uncompressed_list->ustream, uncompressed_list->number_streams * sizeof(prc_pdf_uncompressed_object_stream));
+            uncompressed_list->ustream, (size_t)new_number_streams * sizeof(prc_pdf_uncompressed_object_stream));
         if (ustream_temp == NULL)
         {
+            /* The old array is still there and the count still describes it */
             prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate uncompressed stream list\n");
             return PRC_ERROR_MEMORY;
         }
         uncompressed_list->ustream = ustream_temp;
+        uncompressed_list->number_streams = new_number_streams;
 
         /* Initialize the new entries to zero */
         for (k = num_found; k < uncompressed_list->number_streams; k++)

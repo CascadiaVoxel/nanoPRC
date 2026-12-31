@@ -2278,12 +2278,16 @@ pdf_parse_decryption(prc_context *ctx, prc_pdf_head_xref *head_xref,
     uint32_t permissions;
     uint8_t metadata_encrypted;
 
-    for (k = 0; k < num_objs; k++)
+    /* When the cross-reference table lists the encryption object more than once, the last
+       entry is the one that is used. Look from the end and stop at the first match: scanning
+       forward from every entry that names the object, as this used to, searched the file once
+       for each duplicate. */
+    for (k = num_objs; k > 0; k--)
     {
-        if (head_xref->xref_objects[k].object_number == object_num)
+        if (head_xref->xref_objects[k - 1].object_number == object_num)
         {
             /* We have found the encryption object */
-            encrypt_ptr = pdf_buff_in + head_xref->xref_objects[k].byte_offset;
+            encrypt_ptr = pdf_buff_in + head_xref->xref_objects[k - 1].byte_offset;
 
             while (encrypt_ptr < pdf_buff_end)
             {
@@ -2295,6 +2299,7 @@ pdf_parse_decryption(prc_context *ctx, prc_pdf_head_xref *head_xref,
                 }
                 encrypt_ptr++;
             }
+            break;
         }
     }
 

@@ -831,7 +831,7 @@ prc_evaluate_surf_ruled(prc_context *ctx, void *params, double u, double v)
     }
 
     base_point1 = curve1(ctx, curve1_params, v);
-    base_point2 = curve1(ctx, curve2_params, v);
+    base_point2 = curve2(ctx, curve2_params, v);
 
     output.x = (1.0 - u) * base_point1.x + u * base_point2.x;
     output.y = (1.0 - u) * base_point1.y + u * base_point2.y;

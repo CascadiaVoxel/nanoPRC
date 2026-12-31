@@ -2888,6 +2888,10 @@ prc_release_file_struct_schema(prc_context *ctx)
         schema->entity_schema = NULL;
     }
     prc_free(ctx, schema);
+
+    /* The context must not keep a pointer to what has been freed: the next file section parsed with this context
+       takes the schema it finds there to be freed, and prc_release_header frees it if it is still set. */
+    ctx->internal.schema = NULL;
 }
 
 static void

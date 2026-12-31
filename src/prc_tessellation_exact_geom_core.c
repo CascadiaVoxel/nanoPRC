@@ -102,30 +102,55 @@ prc_sample_coedge(prc_context *ctx, prc_nano_brep_ref_data *brep_ref_data,
     int code;
 
     /* This function samples a coedge and stores the results in coedge_samples */
-    if (topo_coedge->next_coedge.topo->tag != PRC_TYPE_TOPO_CoEdge)
+    prc_topo *coedge_topo;
+    prc_topo *topo;
+
+    /* The coedge is given as the topology that follows in the file, or by a number that stands for one already
+       read. A number has no pointer to the topology: it is looked up in the table of the body, as the edge of the
+       coedge is below. */
+    if (!topo_coedge->next_coedge.is_stored)
+    {
+        coedge_topo = topo_coedge->next_coedge.topo;
+    }
+    else
+    {
+        if (brep_ref_data == NULL ||
+            topo_coedge->next_coedge.topo_identifier > brep_ref_data->number_of_topo_refs ||
+            topo_coedge->next_coedge.topo_identifier == 0)
+        {
+            prc_error(ctx, PRC_ERROR_INTERNAL, "Invalid coedge identifier in prc_sample_coedge\n");
+            return PRC_ERROR_INTERNAL;
+        }
+        coedge_topo = brep_ref_data->topo_refs[topo_coedge->next_coedge.topo_identifier - 1];
+    }
+    if (coedge_topo == NULL || coedge_topo->tag != PRC_TYPE_TOPO_CoEdge)
     {
         prc_error(ctx, PRC_ERROR_INTERNAL, "Error in prc_sample_coedge\n");
         return PRC_ERROR_INTERNAL;
     }
-    else
-    {
-        prc_topo *topo;
 
+    {
         /* First get the loop that we need */
-        if (!topo_coedge->next_coedge.topo->topo_coedge->ptr_topology.is_stored)
+        if (!coedge_topo->topo_coedge->ptr_topology.is_stored)
         {
-            topo = topo_coedge->next_coedge.topo->topo_coedge->ptr_topology.topo;
+            topo = coedge_topo->topo_coedge->ptr_topology.topo;
         }
         else
         {
-            if (topo_coedge->next_coedge.topo->topo_coedge->ptr_topology.topo_identifier > brep_ref_data->number_of_topo_refs ||
-                topo_coedge->next_coedge.topo->topo_coedge->ptr_topology.topo_identifier == 0)
+            if (brep_ref_data == NULL ||
+                coedge_topo->topo_coedge->ptr_topology.topo_identifier > brep_ref_data->number_of_topo_refs ||
+                coedge_topo->topo_coedge->ptr_topology.topo_identifier == 0)
             {
                 prc_error(ctx, PRC_ERROR_INTERNAL, "Invalid topo identifier in prc_sample_coedge\n");
                 return PRC_ERROR_INTERNAL;
             }
             /* These are biased I believe */
-            topo = brep_ref_data->topo_refs[topo_coedge->next_coedge.topo->topo_coedge->ptr_topology.topo_identifier - 1];
+            topo = brep_ref_data->topo_refs[coedge_topo->topo_coedge->ptr_topology.topo_identifier - 1];
+        }
+        if (topo == NULL)
+        {
+            prc_error(ctx, PRC_ERROR_INTERNAL, "No topology for the coedge in prc_sample_coedge\n");
+            return PRC_ERROR_INTERNAL;
         }
 
         /* PRC_TYPE_TOPO_SingleWireBodyCompress comes when we are dealing with
@@ -137,7 +162,7 @@ prc_sample_coedge(prc_context *ctx, prc_nano_brep_ref_data *brep_ref_data,
         {
             /* Now we finally get to the curve. However, the curve may be
                defined by two vertices */
-            prc_topo_coedge *actual_coedge = topo_coedge->next_coedge.topo->topo_coedge;
+            prc_topo_coedge *actual_coedge = coedge_topo->topo_coedge;
             prc_exact_geom_wire_data wire_samples = { 0 };
 
             /* We could have a PRC_TYPE_TOPO_WireEdge or a PRC_TYPE_TOPO_Edge */
@@ -263,6 +288,15 @@ prc_sample_coedge(prc_context *ctx, prc_nano_brep_ref_data *brep_ref_data,
                 return PRC_ERROR_INTERNAL;
             }
 
+            /* The callers take the first and the last sample of a coedge, so there must be one */
+            if (wire_samples.number_of_points == 0 || wire_samples.points == NULL)
+            {
+                if (wire_samples.points != NULL)
+                    prc_free(ctx, wire_samples.points);
+                prc_error(ctx, PRC_ERROR_INTERNAL, "A coedge gave no samples in prc_sample_coedge\n");
+                return PRC_ERROR_INTERNAL;
+            }
+
             /* coedge_orientation == 0 means this coedge is traversed opposite
                to its underlying edge curve's own direction; prc_sample_curve
                always samples in the curve's native direction, so reverse here
@@ -287,6 +321,13 @@ prc_sample_coedge(prc_context *ctx, prc_nano_brep_ref_data *brep_ref_data,
             /* Transfer the samples to the coedge structure */
             coedge_samples->num_samples = wire_samples.number_of_points;
             coedge_samples->samples = wire_samples.points;
+        }
+        else
+        {
+            /* A coedge whose edge is some other kind of topology has no curve to sample, and gives no samples,
+               which every caller takes the first of. */
+            prc_error(ctx, PRC_ERROR_INTERNAL, "The topology of a coedge is not an edge in prc_sample_coedge\n");
+            return PRC_ERROR_INTERNAL;
         }
     }
     return 0;

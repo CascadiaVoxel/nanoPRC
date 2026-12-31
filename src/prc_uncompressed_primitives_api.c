@@ -616,6 +616,33 @@ prc_internal_api_remap_indices(prc_context *ctx,
     uint32_t num_vertices_prc = uncompressed_data->tess->num_vertices_internal;
     uint32_t num_normals_prc = uncompressed_data->tess->num_normals_internal;
 
+    /* The indices are read from the face's array of triangulated indices, and the position in it moves on by
+       what is read. What this call reads, and the position it leaves, must lie inside the array: the counts that
+       lead here come from the file and are not compared with the array's size anywhere else. A normal is read
+       unless the normals are to be calculated, or the corner follows the first of a one-normal triangle, and a
+       texture index is read for each texture coordinate of the face. */
+    {
+        size_t words_needed;
+        size_t words_left = uncompressed_data->src_index_end == NULL ? 0 :
+            (size_t)(uncompressed_data->src_index_end - *(uncompressed_data->src_index_data));
+
+        if (multi_single_norm_type == PRC_INTERNAL_MULTI_NORM)
+            words_needed = must_calculate_normals ? 1 : 2;
+        else if (multi_single_norm_type == PRC_INTERNAL_SINGLE_NORM_INITIAL)
+            words_needed = 2;
+        else
+            words_needed = 1;
+        if (has_texture_indices)
+            words_needed += num_text_coord;
+        if (*(uncompressed_data->src_index_data) == NULL || words_needed > words_left)
+        {
+            prc_error(ctx, PRC_API_ERROR_PARSER,
+                "The face's indices are past the end of its %u triangulated indices\n",
+                uncompressed_data->tess->tess_3d->number_of_triangulated_indicies);
+            return PRC_API_ERROR_PARSER;
+        }
+    }
+
     /* This just gets the indices for the normal, position, and texture */
     if (has_texture_indices)
     {
@@ -1034,8 +1061,25 @@ prc_internal_api_set_fans(prc_context *ctx, prc_tess_face face,
 {
     size_t k;
 
+    /* The counts are read from the face's triangulated data, and the position in it is moved on by what is read,
+       so each read must lie inside the array: a fan count is followed by the number of indices of each fan. */
+    if (*face_tessellation_index >= face.size_of_triangulateddata)
+    {
+        prc_error(ctx, PRC_API_ERROR_PARSER, "The fan count of a face is past the end of its %u triangulated entries\n",
+            face.size_of_triangulateddata);
+        return PRC_API_ERROR_PARSER;
+    }
     entities->num_fans = face.triangulateddata[*face_tessellation_index];
     *face_tessellation_index = *face_tessellation_index + 1;
+
+    if (entities->num_fans > face.size_of_triangulateddata - *face_tessellation_index)
+    {
+        prc_error(ctx, PRC_API_ERROR_PARSER, "%llu fans, but only %llu triangulated entries are left in the face\n",
+            (unsigned long long)entities->num_fans,
+            (unsigned long long)(face.size_of_triangulateddata - *face_tessellation_index));
+        entities->num_fans = 0;
+        return PRC_API_ERROR_PARSER;
+    }
 
     if (entities->num_fans > 0)
     {
@@ -1076,8 +1120,25 @@ prc_internal_api_set_strips(prc_context *ctx, prc_tess_face face,
 {
     size_t k;
 
+    /* The counts are read from the face's triangulated data, and the position in it is moved on by what is read,
+       so each read must lie inside the array: a strip count is followed by the number of indices of each fan. */
+    if (*face_tessellation_index >= face.size_of_triangulateddata)
+    {
+        prc_error(ctx, PRC_API_ERROR_PARSER, "The strip count of a face is past the end of its %u triangulated entries\n",
+            face.size_of_triangulateddata);
+        return PRC_API_ERROR_PARSER;
+    }
     entities->num_strips = face.triangulateddata[*face_tessellation_index];
     *face_tessellation_index = *face_tessellation_index + 1;
+
+    if (entities->num_strips > face.size_of_triangulateddata - *face_tessellation_index)
+    {
+        prc_error(ctx, PRC_API_ERROR_PARSER, "%llu strips, but only %llu triangulated entries are left in the face\n",
+            (unsigned long long)entities->num_strips,
+            (unsigned long long)(face.size_of_triangulateddata - *face_tessellation_index));
+        entities->num_strips = 0;
+        return PRC_API_ERROR_PARSER;
+    }
 
     if (entities->num_strips > 0)
     {
@@ -1117,13 +1178,32 @@ prc_internal_api_set_strips(prc_context *ctx, prc_tess_face face,
    count is read at this kind's own position, and its indices are added to
    the face's running total: a face may hold, say, textured triangles and
    then one-normal textured triangles, whose count is not the first entry. */
-void
+int
 prc_internal_api_set_triangles(prc_context *ctx, prc_tess_face face,
                     uint8_t is_single_norm, prc_internal_api_tess_entities *entities,
                                size_t *face_tessellation_index, size_t *num_indices)
 {
-	entities->num_triangles = face.triangulateddata[*face_tessellation_index];
-	entities->triangle_offset = *num_indices;
-	*num_indices = *num_indices + entities->num_triangles * 3; /* 3 indices per triangle */
- 	*face_tessellation_index = *face_tessellation_index + 1;
+    (void)is_single_norm;
+
+    if (*face_tessellation_index >= face.size_of_triangulateddata)
+    {
+        prc_error(ctx, PRC_API_ERROR_PARSER, "The triangle count of a face is past the end of its %u triangulated entries\n",
+            face.size_of_triangulateddata);
+        return PRC_API_ERROR_PARSER;
+    }
+    entities->num_triangles = face.triangulateddata[*face_tessellation_index];
+    *face_tessellation_index = *face_tessellation_index + 1;
+
+    /* 3 indices per triangle. The product, and the running total, must fit in a size_t, which they can fail to
+       do when it is 32 bits. */
+    if (entities->num_triangles > (SIZE_MAX - *num_indices) / 3)
+    {
+        prc_error(ctx, PRC_API_ERROR_PARSER, "%llu triangles in a face are more than can be counted\n",
+            (unsigned long long)entities->num_triangles);
+        entities->num_triangles = 0;
+        return PRC_API_ERROR_PARSER;
+    }
+    entities->triangle_offset = *num_indices;
+    *num_indices = *num_indices + entities->num_triangles * 3;
+    return 0;
 }

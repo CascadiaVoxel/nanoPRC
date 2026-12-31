@@ -811,10 +811,41 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
     return 0;
 }
 
+/* The first connex of a brep, or NULL if it is stored elsewhere, missing, or not a connex. What a file points
+   at has to be checked by its tag before it is read as that type. */
+static prc_topo_connex *
+prc_brep_first_connex(prc_topo_brep_data *brep_data)
+{
+    prc_topo *topo;
+
+    if (brep_data == NULL || brep_data->number_of_connex == 0 || brep_data->connex == NULL ||
+        brep_data->connex[0].is_stored)
+        return NULL;
+    topo = brep_data->connex[0].topo;
+    if (topo == NULL || topo->tag != PRC_TYPE_TOPO_Connex)
+        return NULL;
+    return topo->topo_connex;
+}
+
+/* The index-th shell of a connex, or NULL on the same terms */
+static prc_topo_shell *
+prc_connex_shell_at(prc_topo_connex *connex, uint32_t index)
+{
+    prc_topo *topo;
+
+    if (connex == NULL || connex->shells == NULL || index >= connex->number_of_shells ||
+        connex->shells[index].is_stored)
+        return NULL;
+    topo = connex->shells[index].topo;
+    if (topo == NULL || topo->tag != PRC_TYPE_TOPO_Shell)
+        return NULL;
+    return topo->topo_shell;
+}
+
 static uint32_t
 prc_count_faces_in_shell(prc_context *ctx, prc_topo_shell *shell)
 {
-    if (shell->tag == PRC_TYPE_TOPO_Shell)
+    if (shell != NULL && shell->tag == PRC_TYPE_TOPO_Shell)
     {
         return shell->number_of_faces;
     }
@@ -834,12 +865,15 @@ prc_count_shells_faces_in_topo(prc_context *ctx, prc_topo *topo,
         if (brep_data->number_of_connex > 0)
         {
             /* Do we need to worry about multiple connex here? */
-            prc_topo_connex *connex = brep_data->connex[0].topo->topo_connex;
-            *num_shells = connex->number_of_shells;
-            for (uint32_t i = 0; i < connex->number_of_shells; i++)
+            prc_topo_connex *connex = prc_brep_first_connex(brep_data);
+
+            if (connex != NULL && connex->shells != NULL)
             {
-                prc_topo_shell *shell = connex->shells[i].topo->topo_shell;
-                *num_faces += prc_count_faces_in_shell(ctx, shell);
+                *num_shells = connex->number_of_shells;
+                for (uint32_t i = 0; i < connex->number_of_shells; i++)
+                {
+                    *num_faces += prc_count_faces_in_shell(ctx, prc_connex_shell_at(connex, i));
+                }
             }
         }
     }
@@ -972,7 +1006,7 @@ prc_approximate_objects_exact_geom_in_context(prc_context *ctx, prc_api_data dat
 
         if (topo->tag == PRC_TYPE_TOPO_BrepData)
         {
-            num_faces_in_shell = (num_wires == 1) ? 1 : prc_count_faces_in_shell(ctx, topo->topo_brep_data->connex[0].topo->topo_connex->shells[i].topo->topo_shell);
+            num_faces_in_shell = (num_wires == 1) ? 1 : prc_count_faces_in_shell(ctx, prc_connex_shell_at(prc_brep_first_connex(topo->topo_brep_data), i));
         }
         else if (topo->tag == PRC_TYPE_TOPO_BrepDataCompress)
         {
@@ -1081,24 +1115,23 @@ prc_approximate_objects_exact_geom_in_context(prc_context *ctx, prc_api_data dat
                     data->exact_geom_tess_part[geom_count].shells[i].faces[j].type = PRC_EXACT_GEOM_UNKNOWN;
                     return 0;
                 }
-                if (brep_data->connex[0].is_stored == 1)
+                /* A connex or shell that is stored elsewhere, missing, or not what its tag says is not read */
+                prc_topo_shell *topo_shell = prc_connex_shell_at(prc_brep_first_connex(brep_data), i);
+
+                if (topo_shell == NULL || topo_shell->faces == NULL || j >= topo_shell->number_of_faces)
                 {
                     data->exact_geom_tess_part[geom_count].shells[i].faces[j].type = PRC_EXACT_GEOM_UNKNOWN;
                     return 0;
                 }
-                if (brep_data->connex[0].topo->topo_connex->shells[i].is_stored == 1)
+                if (topo_shell->faces[j].face.is_stored == 1 || topo_shell->faces[j].face.topo == NULL ||
+                    topo_shell->faces[j].face.topo->tag != PRC_TYPE_TOPO_Face)
                 {
                     data->exact_geom_tess_part[geom_count].shells[i].faces[j].type = PRC_EXACT_GEOM_UNKNOWN;
                     return 0;
                 }
-                if (brep_data->connex[0].topo->topo_connex->shells[i].topo->topo_shell->faces[j].face.is_stored == 1)
-                {
-                    data->exact_geom_tess_part[geom_count].shells[i].faces[j].type = PRC_EXACT_GEOM_UNKNOWN;
-                    return 0;
-                }
-                orientation = brep_data->connex[0].topo->topo_connex->shells[i].topo->topo_shell->faces[j].orientation;
+                orientation = topo_shell->faces[j].orientation;
                 data->exact_geom_tess_part[geom_count].shells[i].faces[j].orientation = orientation;
-                prc_topo_face *topo_face = brep_data->connex[0].topo->topo_connex->shells[i].topo->topo_shell->faces[j].face.topo->topo_face;
+                prc_topo_face *topo_face = topo_shell->faces[j].face.topo->topo_face;
                 prc_topo_context *topo_context = brep_data->connex[0].topo->topo_context; /* Not sure which topo context I should use for loop information */
                 ctx->internal.nano_brep_ref_current = topo->brep_ref_data;
                 code = prc_tessellate_surface(ctx, data, i, j, topo_face, orientation, topo->brep_ref_data, topo_context);

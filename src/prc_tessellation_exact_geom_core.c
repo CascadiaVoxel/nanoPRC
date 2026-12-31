@@ -338,13 +338,20 @@ prc_sample_loop(prc_context *ctx, prc_nano_brep_ref_data *brep_ref_data,
     prc_coedge_samples *coedge_samples;
     uint32_t total_samples = 0;
 
-    /* First get the loop that we need */
+    /* First get the loop that we need. What the file points at has to be a loop: the tag says so. */
     if (!loop->is_stored)
     {
+        if (loop->topo == NULL || loop->topo->tag != PRC_TYPE_TOPO_Loop)
+        {
+            prc_error(ctx, PRC_ERROR_INTERNAL, "Loop is not a loop in prc_sample_loop\n");
+            return PRC_ERROR_INTERNAL;
+        }
         topo_loop = loop->topo->topo_loop;
     }
     else
     {
+        prc_topo *stored;
+
         if (loop->topo_identifier > brep_ref_data->number_of_topo_refs ||
             loop->topo_identifier == 0)
         {
@@ -352,7 +359,18 @@ prc_sample_loop(prc_context *ctx, prc_nano_brep_ref_data *brep_ref_data,
             return PRC_ERROR_INTERNAL;
         }
         /* These are biased I believe */
-        topo_loop = brep_ref_data->topo_refs[loop->topo_identifier - 1]->topo_loop;
+        stored = brep_ref_data->topo_refs[loop->topo_identifier - 1];
+        if (stored == NULL || stored->tag != PRC_TYPE_TOPO_Loop)
+        {
+            prc_error(ctx, PRC_ERROR_INTERNAL, "Stored loop is not a loop in prc_sample_loop\n");
+            return PRC_ERROR_INTERNAL;
+        }
+        topo_loop = stored->topo_loop;
+    }
+    if (topo_loop == NULL)
+    {
+        prc_error(ctx, PRC_ERROR_INTERNAL, "Loop has no data in prc_sample_loop\n");
+        return PRC_ERROR_INTERNAL;
     }
 
     num_coedges = topo_loop->number_of_coedges;

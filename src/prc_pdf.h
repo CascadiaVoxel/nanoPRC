@@ -266,6 +266,20 @@ int pdf_get_stream_data(prc_context *ctx, uint8_t *ptr_in_obj, uint8_t *boundary
     uint8_t *ptr_in_stream, uint32_t stream_length, uint8_t **buff_out,
     uint32_t *size_out);
 
+/* A set of the byte offsets that a pass over the cross-reference table has already handled, so that
+   the objects of entries which name the same offset are read once. If the set cannot be made, add
+   reports every offset as new and the pass runs as it did without it. */
+typedef struct
+{
+    uint32_t *slots;     /* offset + 1 in each used slot; 0 is an empty slot */
+    uint32_t capacity;   /* a power of two, or 0 when there are no slots */
+} prc_pdf_offset_set;
+
+void pdf_offset_set_init(prc_context *ctx, prc_pdf_offset_set *set, uint32_t expected);
+/* 1 if the offset was not in the set (and is now), 0 if it was already there. */
+int  pdf_offset_set_add(prc_pdf_offset_set *set, uint32_t offset);
+void pdf_offset_set_free(prc_context *ctx, prc_pdf_offset_set *set);
+
 int pdf_get_stream_info(prc_context *ctx, uint8_t *ptr_in, uint8_t *boundary,
     uint8_t **ptr_stream_start, uint32_t *stream_length, uint32_t *obj_num,
     uint32_t *gen_num);

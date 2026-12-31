@@ -4270,8 +4270,14 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
         if (face.used_entities_flag & PRC_FACETESSDATA_Triangle)
         {
             /* Read number of triangles with multiple norms*/
-            prc_internal_api_set_triangles(ctx, face, 0, entities_multiple_norms,
+            code = prc_internal_api_set_triangles(ctx, face, 0, entities_multiple_norms,
                                         &face_tessellation_index, &num_indices);
+            if (code < 0)
+            {
+                prc_error(ctx, code,
+                    "Failed to read the triangle count in uncompressed PRC_TYPE_TESS_3D branch\n");
+                goto uncompressed_failure;
+            }
         }
         if (face.used_entities_flag & PRC_FACETESSDATA_TriangleFan)
         {
@@ -4302,8 +4308,14 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
         if (face.used_entities_flag & PRC_FACETESSDATA_TriangleOneNormal)
         {
             /* Read number of triangles with one norm */
-            prc_internal_api_set_triangles(ctx, face, 1, entities_one_norm,
+            code = prc_internal_api_set_triangles(ctx, face, 1, entities_one_norm,
                                         &face_tessellation_index, &num_indices);
+            if (code < 0)
+            {
+                prc_error(ctx, code,
+                    "Failed to read the triangle count in uncompressed PRC_TYPE_TESS_3D branch\n");
+                goto uncompressed_failure;
+            }
         }
         if (face.used_entities_flag & PRC_FACETESSDATA_TriangleFanOneNormal)
         {
@@ -4334,8 +4346,14 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
         if (face.used_entities_flag & PRC_FACETESSDATA_TriangleTextured)
         {
             /* Read number of triangles with multiple norms and texture */
-            prc_internal_api_set_triangles(ctx, face, 0, entities_textured_multiple_norms,
+            code = prc_internal_api_set_triangles(ctx, face, 0, entities_textured_multiple_norms,
                                         &face_tessellation_index, &num_indices);
+            if (code < 0)
+            {
+                prc_error(ctx, code,
+                    "Failed to read the triangle count in uncompressed PRC_TYPE_TESS_3D branch\n");
+                goto uncompressed_failure;
+            }
         }
         if (face.used_entities_flag & PRC_FACETESSDATA_TriangleFanTextured)
         {
@@ -4367,8 +4385,14 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
         if (face.used_entities_flag & PRC_FACETESSDATA_TriangleOneNormalTextured)
         {
             /* Read number of triangles with one norm and texture */
-            prc_internal_api_set_triangles(ctx, face, 1, entities_textured_one_norm,
+            code = prc_internal_api_set_triangles(ctx, face, 1, entities_textured_one_norm,
                                         &face_tessellation_index, &num_indices);
+            if (code < 0)
+            {
+                prc_error(ctx, code,
+                    "Failed to read the triangle count in uncompressed PRC_TYPE_TESS_3D branch\n");
+                goto uncompressed_failure;
+            }
         }
         if (face.used_entities_flag & PRC_FACETESSDATA_TriangleFanOneNormalTextured)
         {
@@ -4393,6 +4417,21 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
                     "Failed to parse TriangleStripeOneNormalTextured entities in uncompressed PRC_TYPE_TESS_3D branch\n");
                 goto uncompressed_failure;
             }
+        }
+
+        /* Every index takes at least one word of the face's triangulated indices, so a face that counts more
+           indices than there are words from its start is refused here, before arrays of that size are made. Each
+           read is checked again when it is made (prc_internal_api_remap_indices). */
+        if (num_indices > (size_t)tess3d->number_of_triangulated_indicies -
+            (size_t)tess3d->face_tessellation_data[face_index].start_triangulated)
+        {
+            prc_error(ctx, PRC_API_ERROR_PARSER,
+                "Face %u counts %llu indices, but its triangulated indices have only %u words from its start\n",
+                face_index, (unsigned long long)num_indices,
+                (uint32_t)(tess3d->number_of_triangulated_indicies -
+                    tess3d->face_tessellation_data[face_index].start_triangulated));
+            code = PRC_API_ERROR_PARSER;
+            goto uncompressed_failure;
         }
 
         if (num_indices == 0)
@@ -4707,6 +4746,8 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
            /* First pack the data of interest into a structure to make life a bit
               easier */
         uncompressed_data.src_index_data = &src_index_data;
+        uncompressed_data.src_index_end = tess3d->triangulated_index_array == NULL ? NULL :
+            tess3d->triangulated_index_array + tess3d->number_of_triangulated_indicies;
         uncompressed_data.vertex_out = &face_out->face_vertices;  /* Use face-specific buffer */
         uncompressed_data.vertex_indices = face_out_reserved->vertex_indices;
         uncompressed_data.normals_internal = tess->normals_internal;

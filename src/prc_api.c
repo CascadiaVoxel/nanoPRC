@@ -1877,6 +1877,20 @@ prc_api_helper_set_inheritance_data(prc_context *ctx,
     }
 }
 
+/* Adds n to one of the counts that prc_api_prep_model_tree gives, which size the arrays of the
+   tree. A count is a uint32_t, and the pass adds the same product occurrence's numbers again
+   for each route that reaches it, so on a file that fans out it can run past the largest
+   value; wrapped, the arrays would be sized short of what is needed. Returns 0, or -1 and
+   leaves the count as it was when the sum would not fit. */
+static int
+prc_api_count_add(uint32_t *total, uint32_t n)
+{
+    if (n > UINT32_MAX - *total)
+        return -1;
+    *total += n;
+    return 0;
+}
+
 /* Counts the item types in the representation items. Iterative (not
    recursive): RI_Set nesting follows the file's structure, which is
    attacker-controlled and could otherwise drive unbounded C-stack recursion.
@@ -1907,7 +1921,12 @@ prc_api_helper_get_ri_items(prc_context *ctx, prc_ri *ri, uint32_t *num_rep_item
         if (curr->representation_type == PRC_TYPE_RI_Set)
         {
             uint32_t k;
-            *num_rep_items += 1;
+            if (prc_api_count_add(num_rep_items, 1) < 0)
+            {
+                prc_error(ctx, PRC_ERROR_PARSE, "Count of parts too large in prc_api_helper_get_ri_items\n");
+                prc_free(ctx, worklist);
+                return PRC_ERROR_PARSE;
+            }
             for (k = 0; k < curr->ri_set->number_of_items; k++)
             {
                 prc_api_helper_set_inheritance_data(ctx, &curr->item_content.style_inheritance,
@@ -1933,7 +1952,12 @@ prc_api_helper_get_ri_items(prc_context *ctx, prc_ri *ri, uint32_t *num_rep_item
         }
         else
         {
-            *num_rep_items += 1;
+            if (prc_api_count_add(num_rep_items, 1) < 0)
+            {
+                prc_error(ctx, PRC_ERROR_PARSE, "Count of parts too large in prc_api_helper_get_ri_items\n");
+                prc_free(ctx, worklist);
+                return PRC_ERROR_PARSE;
+            }
         }
     }
 
@@ -2123,14 +2147,18 @@ prc_api_helper_count_items(prc_context *ctx, prc_api_data data, uint32_t num_fil
 
         prc_api_helper_init_unique_id(ctx, &file_id);
 
-        /* Include this product */
-        *num_products += 1;
+        /* Include this product. Each count is added to through prc_api_count_add, which
+           refuses a sum that would not fit. */
+        if (prc_api_count_add(num_products, 1) < 0)
+            goto count_too_large;
 
         /* Check if it has any markups */
         if (work_product->markups.number_of_markups > 0)
         {
-            *num_products += 1; /* For the 3D PMI child that contains all the markups */
-            *num_markups += work_product->markups.number_of_markups;
+            /* For the 3D PMI child that contains all the markups */
+            if (prc_api_count_add(num_products, 1) < 0 ||
+                prc_api_count_add(num_markups, work_product->markups.number_of_markups) < 0)
+                goto count_too_large;
         }
 
         if (product_refs->biased_index_prototype != 0 && product_refs->prototype_in_same_file_structure.flag == 0)
@@ -2177,7 +2205,8 @@ prc_api_helper_count_items(prc_context *ctx, prc_api_data data, uint32_t num_fil
             part = &data_in->file_struct[file_index].tree->parts[product_refs->biased_index_part - 1];
 
             /* Include this part */
-            *num_parts += 1;
+            if (prc_api_count_add(num_parts, 1) < 0)
+                goto count_too_large;
 
             /* Markup held by the part definition, which carries the same markup
                data as an occurrence: it gets a 3D PMI node under the occurrence,
@@ -2188,8 +2217,9 @@ prc_api_helper_count_items(prc_context *ctx, prc_api_data data, uint32_t num_fil
                (10 December 2026) all the markup is on the part definition. */
             if (prc_api_helper_named_markup_count(&part->markups) > 0)
             {
-                *num_products += 1;
-                *num_markups += prc_api_helper_named_markup_count(&part->markups);
+                if (prc_api_count_add(num_products, 1) < 0 ||
+                    prc_api_count_add(num_markups, prc_api_helper_named_markup_count(&part->markups)) < 0)
+                    goto count_too_large;
             }
 
             /* Do any inheritence */
@@ -2273,6 +2303,12 @@ prc_api_helper_count_items(prc_context *ctx, prc_api_data data, uint32_t num_fil
             }
         }
     }
+
+    goto cleanup;
+
+count_too_large:
+    prc_error(ctx, PRC_ERROR_PARSE, "Count of parts, products or markups too large in prc_api_helper_count_items\n");
+    result = PRC_ERROR_PARSE;
 
 cleanup:
     prc_free(ctx, worklist);

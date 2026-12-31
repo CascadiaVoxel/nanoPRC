@@ -20,6 +20,7 @@
 #include "debug.h"
 #include <string.h>
 #include <float.h>
+#include <limits.h>
 #include <stdlib.h>
 #include "prc_vector_util.h"
 #include "prc_diag_env.h"
@@ -2790,6 +2791,15 @@ prc_decode_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *data, uint8
         goto cleanup;
     }
 
+    /* The point and triangle counts are held in int and multiplied by three below (and in the loops), so a count
+       of more than a third of INT_MAX would wrap. No real file comes near it: it is 715 million triangles. */
+    if (num_points > INT_MAX / 3 || data->triangle_face_array_size > (uint32_t)(INT_MAX / 3))
+    {
+        code = PRC_ERROR_PARSE;
+        prc_error(ctx, code, "Point or triangle count too large in prc_decode_compressed_tess\n");
+        goto cleanup;
+    }
+
     num_edges = num_points / 2;
 	edge_list.edge = (treated_edge *)prc_calloc(ctx, num_edges, sizeof(treated_edge));
 	if (edge_list.edge == NULL)
@@ -2911,7 +2921,7 @@ prc_decode_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *data, uint8
         prc_error(ctx, code, "edge_status_array shorter than the triangles in prc_decode_compressed_tess\n");
         goto cleanup;
     }
-    triangle_indices = (uint32_t *)prc_calloc(ctx, sizeof(uint32_t), num_triangles * 3);
+    triangle_indices = (uint32_t *)prc_calloc(ctx, sizeof(uint32_t), prc_size_mul((size_t)num_triangles, 3));
     if (triangle_indices == NULL)
     {
         code = PRC_ERROR_MEMORY;
@@ -2920,7 +2930,7 @@ prc_decode_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *data, uint8
     }
 
     /* Allocate a normal index for each of the triangle vertices (num_triangles * 3) */
-    vertex_normal_indices = (uint32_t *)prc_calloc(ctx, sizeof(uint32_t), num_triangles * 3);
+    vertex_normal_indices = (uint32_t *)prc_calloc(ctx, sizeof(uint32_t), prc_size_mul((size_t)num_triangles, 3));
     if (vertex_normal_indices == NULL)
     {
         code = PRC_ERROR_MEMORY;
@@ -3009,7 +3019,7 @@ prc_decode_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *data, uint8
 
     /* The normal vectors that we index. Number of angles divided by 2 */
     /* Or if we have to compute them, it is the number of triangles times three. */
-    normals_vertex = (prc_vec3 *)prc_calloc(ctx, sizeof(prc_vec3), num_triangles * 3);
+    normals_vertex = (prc_vec3 *)prc_calloc(ctx, sizeof(prc_vec3), prc_size_mul((size_t)num_triangles, 3));
     if (normals_vertex == NULL)
     {
         code = PRC_ERROR_MEMORY;
@@ -3050,7 +3060,7 @@ prc_decode_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *data, uint8
 
     if (at_least_one_face_not_planar)
     {
-        multiple_normals = (decoded_normal_info *)prc_calloc(ctx, num_triangles * 3,
+        multiple_normals = (decoded_normal_info *)prc_calloc(ctx, prc_size_mul((size_t)num_triangles, 3),
                                                         sizeof(decoded_normal_info));
         if (multiple_normals == NULL)
         {
@@ -3080,7 +3090,7 @@ prc_decode_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *data, uint8
 
     if (!data->must_recalculate_normals)
     {
-        multiple_normals = (decoded_normal_info *)prc_calloc(ctx, num_triangles * 3,
+        multiple_normals = (decoded_normal_info *)prc_calloc(ctx, prc_size_mul((size_t)num_triangles, 3),
             sizeof(decoded_normal_info));
         if (multiple_normals == NULL)
         {
@@ -3548,7 +3558,7 @@ prc_decode_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *data, uint8
         point_colors = NULL;
     }
 
-    data->vertices_prc_compressed_3d = (double *)prc_calloc(ctx, sizeof(double), num_points * 3);
+    data->vertices_prc_compressed_3d = (double *)prc_calloc(ctx, sizeof(double), prc_size_mul((size_t)num_points, 3));
     if (data->vertices_prc_compressed_3d == NULL)
     {
         code = PRC_ERROR_MEMORY;
@@ -3556,7 +3566,7 @@ prc_decode_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *data, uint8
         goto cleanup;
     }
 
-    data->normals_prc_compressed_3d = (double *)prc_calloc(ctx, sizeof(double), number_of_normals * 3);
+    data->normals_prc_compressed_3d = (double *)prc_calloc(ctx, sizeof(double), prc_size_mul((size_t)number_of_normals, 3));
     if (data->normals_prc_compressed_3d == NULL)
     {
         code = PRC_ERROR_MEMORY;
@@ -4318,7 +4328,7 @@ prc_compressed_tess_apply_crease_angle(prc_context *ctx, prc_tess_3d_compressed 
     vertex_corner_list = (uint32_t *)prc_calloc(ctx, num_corners, sizeof(uint32_t));
     edge_neighbor_ok = (uint8_t *)prc_calloc(ctx, edge_list.num_edges, sizeof(uint8_t));
     triangle_edge_count = (uint8_t *)prc_calloc(ctx, num_triangles, sizeof(uint8_t));
-    triangle_edges = (uint32_t *)prc_calloc(ctx, num_triangles * 3, sizeof(uint32_t));
+    triangle_edges = (uint32_t *)prc_calloc(ctx, prc_size_mul((size_t)num_triangles, 3), sizeof(uint32_t));
     triangle_area_cache = (double *)prc_calloc(ctx, num_triangles, sizeof(double));
     component_stack = (uint32_t *)prc_calloc(ctx, num_corners, sizeof(uint32_t));
 
@@ -4732,7 +4742,7 @@ prc_compressed_tess_apply_crease_angle(prc_context *ctx, prc_tess_3d_compressed 
     data->normal_indices_prc_compressed_3d = NULL;
 
     data->num_normals_prc_compressed_3d = (int)normal_index;
-    data->normals_prc_compressed_3d = (double *)prc_calloc(ctx, sizeof(double), normal_index * 3);
+    data->normals_prc_compressed_3d = (double *)prc_calloc(ctx, sizeof(double), prc_size_mul((size_t)normal_index, 3));
     if (data->normals_prc_compressed_3d == NULL)
     {
         data->num_normals_prc_compressed_3d = 0;
@@ -4976,7 +4986,7 @@ int prc_compute_edges_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *
     /* Vertices are stored as positions. Indices reference these positions. */
     if (num_vertices > 0)
     {
-        data->edge_vertices = (double *)prc_calloc(ctx, num_vertices * 3, sizeof(double));
+        data->edge_vertices = (double *)prc_calloc(ctx, prc_size_mul((size_t)num_vertices, 3), sizeof(double));
         if (data->edge_vertices == NULL)
         {
             prc_free(ctx, edge_list.edge);
@@ -4992,7 +5002,7 @@ int prc_compute_edges_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *
     {
         uint32_t edge_index_out = 0;
 
-        data->edge_indices = (uint32_t *)prc_calloc(ctx, num_edges_to_store * 2, sizeof(uint32_t));
+        data->edge_indices = (uint32_t *)prc_calloc(ctx, prc_size_mul((size_t)num_edges_to_store, 2), sizeof(uint32_t));
         if (data->edge_indices == NULL)
         {
             prc_free(ctx, edge_list.edge);

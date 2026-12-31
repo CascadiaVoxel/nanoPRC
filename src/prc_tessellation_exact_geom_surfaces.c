@@ -1201,10 +1201,18 @@ prc_clamp_surface_param(double value, double min_value, double max_value)
     return value;
 }
 
+/* The most whole periods a parameter is taken back by, one at a time. A parameter further out than this (or at
+   infinity, or with a period too small for adding it to change the value) is clamped to the domain instead:
+   adding the period one at a time would not end. This limit is a choice made by this library; ISO 14739-1 does
+   not state one. The parameters of the faces of real files go out by two periods at most (29 December 2026, 914
+   .prc files with their exact geometry tessellated). */
+#define PRC_SURFACE_WRAP_MAX_PERIODS 1000000u
+
 static double
 prc_wrap_surface_param(double value, double min_value, double max_value, double period)
 {
     double span;
+    uint32_t turns;
 
     if (period <= 0.0)
         return prc_clamp_surface_param(value, min_value, max_value);
@@ -1213,10 +1221,15 @@ prc_wrap_surface_param(double value, double min_value, double max_value, double 
     if (span == 0.0)
         return min_value;
 
-    while (value < min_value)
+    for (turns = 0; value < min_value && turns < PRC_SURFACE_WRAP_MAX_PERIODS; turns++)
         value += period;
-    while (value > max_value)
+    if (value < min_value)
+        return prc_clamp_surface_param(value, min_value, max_value);
+
+    for (turns = 0; value > max_value && turns < PRC_SURFACE_WRAP_MAX_PERIODS; turns++)
         value -= period;
+    if (value > max_value)
+        return prc_clamp_surface_param(value, min_value, max_value);
 
     return value;
 }

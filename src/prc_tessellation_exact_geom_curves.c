@@ -1751,6 +1751,13 @@ prc_get_curve_sample_info_work(prc_context *ctx, prc_ptr_curve *ptr_curve,
     {
         prc_crv_polyline *polyline = ptr_curve->crv_polyline;
 
+        /* The last point is number_of_points - 1 and the samples between are one fewer than their count: with
+           no points both wrap to about four billion */
+        if (polyline->number_of_points == 0)
+        {
+            prc_error(ctx, PRC_ERROR_INTERNAL, "Polyline with no points in prc_get_curve_sample_info\n");
+            return PRC_ERROR_INTERNAL;
+        }
         sample_info->curve_params = (void *)polyline;
         sample_info->curve_eval_func = prc_evaluate_polyline;
         sample_info->start = 0.0;

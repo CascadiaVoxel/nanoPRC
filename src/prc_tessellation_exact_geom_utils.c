@@ -53,8 +53,18 @@ prc_apply_nonlinear_math_transform(prc_context *ctx, prc_math_fct_3d_nonlinear *
         return PRC_ERROR_INTERNAL;
     }
 
-    prc_math_fct_3d_linear *left = nonlinear->left_transformation.linear;
-    prc_math_fct_3d_linear *right = nonlinear->right_transformation.linear;
+    prc_math_fct_3d_linear *left;
+    prc_math_fct_3d_linear *right;
+
+    /* The two halves are read as linear below: the tag has to say they are */
+    if (nonlinear->left_transformation.tag != PRC_TYPE_MATH_FCT_3D_Linear ||
+        nonlinear->right_transformation.tag != PRC_TYPE_MATH_FCT_3D_Linear)
+    {
+        prc_error(ctx, PRC_ERROR_INTERNAL, "Nonlinear function made of something other than linear ones in prc_apply_nonlinear_math_transform\n");
+        return PRC_ERROR_INTERNAL;
+    }
+    left = nonlinear->left_transformation.linear;
+    right = nonlinear->right_transformation.linear;
 
     code = prc_apply_linear_math_transform(ctx, left, base_point, &temp_point);
     if (code != 0)

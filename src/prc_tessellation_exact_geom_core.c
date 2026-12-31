@@ -7181,7 +7181,8 @@ prc_map_loops_to_surface(prc_context *ctx, prc_topo_face *topo_face, uint8_t ori
         loop_samples[k].uv_samples = (prc_vec2 *)prc_calloc(ctx, loop_samples[k].num_samples, sizeof(prc_vec2));
         if (loop_samples[k].uv_samples == NULL)
         {
-            for (j = 0; j < (k - 1); j++)
+            /* The loops before this one, k of them (k - 1 wraps for the first, and leaves the one before this) */
+            for (j = 0; j < k; j++)
             {
                 prc_free(ctx, loop_samples[j].uv_samples);
                 loop_samples[j].uv_samples = NULL;

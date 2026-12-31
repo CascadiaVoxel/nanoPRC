@@ -5130,7 +5130,11 @@ prc_api_initialize_tessellation(prc_context *ctx, prc_api_data data_in,
     }
     else
     {
-        /* Markup case */
+        /* Markup case. Only a part is counted as having a line tessellation of its own (prc_api_get_number_tessellations
+           counts it for a part only), so a markup that names a tessellation with wire data has none: the slot for
+           it has not been counted, and a caller that fills a slot because this is set would write past the ones
+           that were. */
+        *has_line = 0;
         tessellation->biased_style_index = markup_detail->style_biased_index;
         tessellation->style_file_index = markup_detail->tess_file_index;
         tessellation->has_inherited_trans = 0;

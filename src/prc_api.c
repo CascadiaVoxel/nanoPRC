@@ -5412,6 +5412,9 @@ prc_api_get_face_material(prc_context *ctx, const prc_api_tess *api_tess,
                 api_tess, face_index, &shell_index_out, &face_index_out);
             if (code < 0)
                 return;
+            /* A wire has no face data behind it: it is not read as a face */
+            if (api_tess->shells[shell_index_out].shell_faces[face_index_out].is_exact_geom_wire)
+                return;
             face_reserved = (prc_internal_api_face*) api_tess->shells[shell_index_out].shell_faces[face_index_out].reserved;
         }
         if (face_reserved == NULL)

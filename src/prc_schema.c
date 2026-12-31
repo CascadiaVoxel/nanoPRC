@@ -65,7 +65,25 @@ find_dict_entry(prc_context *ctx, uint32_t key, schema_dict *dict)
     return SCHEMA_DICT_ENTRY_NOTFOUND;
 }
 
-#define PRC_SKIP_TOKENS_RECURSION_MAX 4096
+/* The deepest the schema evaluator may nest: calls of prc_execute_schema_instruction and
+   of skip_tokens together, since the first calls the second and the second's depth starts
+   from the first's.
+
+   Both are recursive and the nesting comes from the file, so the depth is limited to keep
+   the C stack from running out. Before this limit each had its own, 4096, and
+   skip_tokens started again from 0 below the other's, so the two could stack to 8192
+   frames. By the frame sizes the Microsoft compiler gave (a Release build:
+   about 176 and 64 bytes; a Debug build: about 304 and 80) that is about 1 MB in Release
+   and about 1.6 MB in Debug, against the 1 MB a Windows thread has by default.
+
+   The limit is a choice made by this library; ISO 14739-1 does not state one. It comes
+   from a measurement (29 December 2026) of 2803 files, of which 534 run a schema: the
+   deepest nesting of prc_execute_schema_instruction was 9, and of skip_tokens 5. 256 is
+   about 28 times the first, and at most 304 bytes a level is under 80 KB. Raise it if a
+   real schema needs more. */
+#define PRC_SCHEMA_RECURSION_MAX 256
+
+#define PRC_SKIP_TOKENS_RECURSION_MAX PRC_SCHEMA_RECURSION_MAX
 
 /* Used to skip over sections in the conditional clauses. This is tricky
    and care must be taken */
@@ -300,7 +318,7 @@ get_integer(prc_context *ctx, prc_schema_read *data_read, int32_t *value)
     return 0;
 }
 
-#define PRC_SCHEMA_INSTRUCTION_RECURSION_MAX 4096
+#define PRC_SCHEMA_INSTRUCTION_RECURSION_MAX PRC_SCHEMA_RECURSION_MAX
 
 /* Execute the token */
 static int
@@ -599,7 +617,7 @@ prc_execute_schema_instruction(prc_context *ctx, prc_bit_state *bit_state,
             if (offset >= 0 && offset < count && codes[offset] == EPRCSchema_Else)
             {
                 /* Skip the else and what the else executes */
-                offset = skip_tokens(ctx, codes, count, offset + 1, 0);
+                offset = skip_tokens(ctx, codes, count, offset + 1, depth);
             }
         }
         else
@@ -607,7 +625,7 @@ prc_execute_schema_instruction(prc_context *ctx, prc_bit_state *bit_state,
             /* We need to check if there is an else statement. But first we
                need to skip any instructions that are remaining in the if clause */
             /* Skip the if tokens */
-            offset = skip_tokens(ctx, codes, count, offset, 0);
+            offset = skip_tokens(ctx, codes, count, offset, depth);
 
             /* Check for else */
             if (offset >= 0 && offset < count && codes[offset] == EPRCSchema_Else)
@@ -690,7 +708,7 @@ prc_execute_schema_instruction(prc_context *ctx, prc_bit_state *bit_state,
         }
         else
         {
-            offset = skip_tokens(ctx, codes, count, offset, 0);
+            offset = skip_tokens(ctx, codes, count, offset, depth);
 
             /* skip_tokens will skip any block end command */
             return offset;

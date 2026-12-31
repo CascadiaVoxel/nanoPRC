@@ -1,6 +1,6 @@
 {
   "name": "nanoprc",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Zero-dependency WebAssembly SDK for parsing, tessellating, and rendering 3D PDF (PRC) files in the browser",
   "type": "module",
   "main": "./index.js",

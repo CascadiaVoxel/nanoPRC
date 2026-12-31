@@ -4788,14 +4788,27 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
             uint8_t has_alpha = face.vertex_colors.is_rgba;
             float *decoded_colors;
             uint32_t total_color_values = 0;
+            uint64_t color_value_sum = 0;
             uint32_t k;
 
+            /* The sum is taken in 64 bits, as it is the sum of counts from the file. The decoder below indexes
+               its output by four floats a colour in 32 bits, so the colours must number no more than a quarter
+               of the largest 32-bit value. */
             for (k = 0; k < face.size_of_triangulateddata; k++)
             {
-                total_color_values += face.triangulateddata[k];
+                color_value_sum += face.triangulateddata[k];
             }
-            total_color_values = total_color_values * 3;  /* Three vertices per triangle */
-            decoded_colors = (float *)prc_malloc(ctx, total_color_values * 4 * sizeof(float));
+            color_value_sum = color_value_sum * 3;  /* Three vertices per triangle */
+            if (color_value_sum > UINT32_MAX / 4)
+            {
+                prc_error(ctx, PRC_API_ERROR_PARSER,
+                    "Too many vertex colors (%llu) in face %u of the uncompressed tessellation\n",
+                    (unsigned long long)color_value_sum, face_index);
+                code = PRC_API_ERROR_PARSER;
+                goto uncompressed_failure;
+            }
+            total_color_values = (uint32_t)color_value_sum;
+            decoded_colors = (float *)prc_calloc(ctx, (size_t)total_color_values * 4, sizeof(float));
             if (decoded_colors == NULL)
             {
                 prc_error(ctx, PRC_API_ERROR_MEMORY,

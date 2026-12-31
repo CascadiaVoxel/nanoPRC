@@ -6383,6 +6383,12 @@ prc_split_cone_apex_runs(prc_context *ctx, prc_type_surf *surface, uint32_t *num
         memcpy(new_loops, loops, orig_num_loops * sizeof(prc_loop_samples));
         prc_free(ctx, loops);
 
+        /* The old array is gone, so the caller is handed the new one now, with its full count (the entries not
+           yet made are zero, and have no samples to release). If one of the allocations below fails, the caller
+           releases the loops from the array it holds, and must not be left holding the one that was freed. */
+        *loop_samples_ptr = new_loops;
+        *num_loops_ptr = orig_num_loops + num_splits;
+
         for (k = 0; k < orig_num_loops; k++)
         {
             prc_loop_samples *loop;
@@ -6400,7 +6406,6 @@ prc_split_cone_apex_runs(prc_context *ctx, prc_type_surf *surface, uint32_t *num
             kept = (prc_vec3 *)prc_calloc(ctx, kept_count, sizeof(prc_vec3));
             if (kept == NULL)
             {
-                prc_free(ctx, new_loops);
                 prc_free(ctx, run_start_arr);
                 prc_free(ctx, run_end_arr);
                 prc_free(ctx, apex_point_arr);
@@ -6423,7 +6428,6 @@ prc_split_cone_apex_runs(prc_context *ctx, prc_type_surf *surface, uint32_t *num
             point_loop->samples = (prc_vec3 *)prc_calloc(ctx, 2, sizeof(prc_vec3));
             if (point_loop->samples == NULL)
             {
-                prc_free(ctx, new_loops);
                 prc_free(ctx, run_start_arr);
                 prc_free(ctx, run_end_arr);
                 prc_free(ctx, apex_point_arr);

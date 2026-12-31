@@ -1655,11 +1655,12 @@ pdf_decrypt_string(prc_context *ctx, uint8_t *ptr_in_stream,
         return code;
     }
 
+    /* DecryptFinish frees the cipher context on every way out, so it is not freed here */
     code = DecryptFinish(ctx, crypt_context, decrypt_params, output + decrypt_offset,
                          &finish_size);
     if (code < 0)
     {
-        pdf_decrypt_release_context_and_output(ctx, crypt_context, output);
+        prc_free(ctx, output);
         return code;
     }
 
@@ -1692,11 +1693,11 @@ pdf_get_decrypted_stream_data(prc_context *ctx, uint8_t *ptr_in_stream,
         return code;
     }
 
+    /* DecryptFinish frees the cipher context on every way out, so it is not freed here */
     code = DecryptFinish(ctx, crypt_context, decrypt_params,
                          decrypted_data + decrypt_offset, &finish_size);
     if (code < 0)
     {
-        prc_free(ctx, crypt_context);
         return code;
     }
 
@@ -2277,12 +2278,16 @@ pdf_parse_decryption(prc_context *ctx, prc_pdf_head_xref *head_xref,
     uint32_t permissions;
     uint8_t metadata_encrypted;
 
-    for (k = 0; k < num_objs; k++)
+    /* When the cross-reference table lists the encryption object more than once, the last
+       entry is the one that is used. Look from the end and stop at the first match: scanning
+       forward from every entry that names the object, as this used to, searched the file once
+       for each duplicate. */
+    for (k = num_objs; k > 0; k--)
     {
-        if (head_xref->xref_objects[k].object_number == object_num)
+        if (head_xref->xref_objects[k - 1].object_number == object_num)
         {
             /* We have found the encryption object */
-            encrypt_ptr = pdf_buff_in + head_xref->xref_objects[k].byte_offset;
+            encrypt_ptr = pdf_buff_in + head_xref->xref_objects[k - 1].byte_offset;
 
             while (encrypt_ptr < pdf_buff_end)
             {
@@ -2294,6 +2299,7 @@ pdf_parse_decryption(prc_context *ctx, prc_pdf_head_xref *head_xref,
                 }
                 encrypt_ptr++;
             }
+            break;
         }
     }
 

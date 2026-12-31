@@ -26,6 +26,24 @@
 
 #define MATLAB_DEBUG 0
 
+/* The most faces one compressed tessellation may have.
+
+   A compressed tessellation does not store its number of faces. The reader
+   takes it as the largest face index in triangle_face_array, plus one, and
+   sizes several per-face arrays from it. When the file's has_faces is FALSE
+   the per-face flags are stored once, so nothing else in the file is large
+   in proportion to that number, and a few bytes holding one large index would
+   ask for gigabytes.
+
+   This limit is a choice made by this library; ISO 14739-1 does not state
+   one. It was set from a measurement (29 December 2026) of 2803 files, of
+   which 1507 held compressed tessellation (55,527 records in 325 .prc files
+   and 114,961 in 1182 PDFs): the largest face count found was 65,804, and no
+   record had more than 100,000. The limit is about 30 times that. A model
+   with more faces than this is refused, not read. Raise it if a real model
+   needs more. */
+#define PRC_TESS_MAX_FACES 2000000u
+
 /* Table 176 PRC_TYPE_BINARY_TEXTURE_DATA.  This object is stored in a unique way.
    The entire structure is packed int an unsigned integer array that is written
    byte by byte via MakePortable32BitsUnsigned */
@@ -475,6 +493,18 @@ prc_parse_tess_face(prc_context *ctx, prc_bit_state *bit_state, uint8_t must_cal
     return prc_consume_schema_extension(ctx, bit_state, schema_code);
 }
 
+/* The walk below reads the face's triangulateddata by a position taken from its own counts. Each read, and
+   each run of per-group values, must lie inside the array: the counts come from the file. */
+#define PRC_ADJUST_NEED(n)                                                                  \
+    do {                                                                                    \
+        if ((uint64_t)position + (uint64_t)(n) > (uint64_t)size_of_triangulateddata)        \
+        {                                                                                   \
+            prc_error(ctx, PRC_ERROR_PARSE, "Face triangulated data of %u entries is read "   \
+                "past its end in prc_adjust_offsets\n", size_of_triangulateddata);           \
+            return PRC_ERROR_PARSE;                                                         \
+        }                                                                                   \
+    } while (0)
+
 /* This is only called if normals must be calculated. In that case, the
    normals are not present in the data but the indexing assumes they are
    and so we need to adjust. Crazy that this has to be dealt with on the
@@ -545,13 +575,16 @@ prc_adjust_offsets(prc_context *ctx, prc_tess_3d *data)
 
         if (used_entities_flag & PRC_FACETESSDATA_Triangle)
         {
+            PRC_ADJUST_NEED(1u);
             number_triangles_multi_normal = face->triangulateddata[position];
             position++;
         }
         if (used_entities_flag & PRC_FACETESSDATA_TriangleFan)
         {
+            PRC_ADJUST_NEED(1u);
             fan_count_multi_norm = face->triangulateddata[position];
             position++;
+            PRC_ADJUST_NEED(fan_count_multi_norm);
             for (j = 0; j < fan_count_multi_norm; j++)
             {
                 number_fan_indices_multi_normal += face->triangulateddata[position + j];
@@ -560,8 +593,10 @@ prc_adjust_offsets(prc_context *ctx, prc_tess_3d *data)
         }
         if (used_entities_flag & PRC_FACETESSDATA_TriangleStripe)
         {
+            PRC_ADJUST_NEED(1u);
             strip_count_multi_norm = face->triangulateddata[position];
             position++;
+            PRC_ADJUST_NEED(strip_count_multi_norm);
             for (j = 0; j < strip_count_multi_norm; j++)
             {
                 number_strip_indices_multi_normal += face->triangulateddata[position + j];
@@ -577,13 +612,16 @@ prc_adjust_offsets(prc_context *ctx, prc_tess_3d *data)
            not be clear what would come first. */
         if (used_entities_flag & PRC_FACETESSDATA_TriangleOneNormal)
         {
+            PRC_ADJUST_NEED(1u);
             number_triangles_one_normal = face->triangulateddata[position];
             position++;
         }
         if (used_entities_flag & PRC_FACETESSDATA_TriangleFanOneNormal)
         {
+            PRC_ADJUST_NEED(1u);
             fan_count_one_norm = face->triangulateddata[position];
             position++;
+            PRC_ADJUST_NEED(fan_count_one_norm);
             for (j = 0; j < fan_count_one_norm; j++)
             {
                 /* And there is a + 1 for the normal but I don't know how
@@ -595,8 +633,10 @@ prc_adjust_offsets(prc_context *ctx, prc_tess_3d *data)
         }
         if (used_entities_flag & PRC_FACETESSDATA_TriangleStripeOneNormal)
         {
+            PRC_ADJUST_NEED(1u);
             strip_count_one_norm = face->triangulateddata[position];
             position++;
+            PRC_ADJUST_NEED(strip_count_one_norm);
             for (j = 0; j < strip_count_one_norm; j++)
             {
                 /* And there is a + 1 for the normal but I don't know how
@@ -609,13 +649,16 @@ prc_adjust_offsets(prc_context *ctx, prc_tess_3d *data)
 
         if (used_entities_flag & PRC_FACETESSDATA_TriangleTextured)
         {
+            PRC_ADJUST_NEED(1u);
             number_triangles_multi_normal_texture = face->triangulateddata[position];
             position++;
         }
         if (used_entities_flag & PRC_FACETESSDATA_TriangleFanTextured)
         {
+            PRC_ADJUST_NEED(1u);
             fan_count_multi_norm_texture = face->triangulateddata[position];
             position++;
+            PRC_ADJUST_NEED(fan_count_multi_norm_texture);
             for (j = 0; j < fan_count_multi_norm_texture; j++)
             {
                 number_fan_indices_multi_normal_texture += face->triangulateddata[position + j];
@@ -624,8 +667,10 @@ prc_adjust_offsets(prc_context *ctx, prc_tess_3d *data)
         }
         if (used_entities_flag & PRC_FACETESSDATA_TriangleStripeTextured)
         {
+            PRC_ADJUST_NEED(1u);
             strip_count_multi_norm_texture = face->triangulateddata[position];
             position++;
+            PRC_ADJUST_NEED(strip_count_multi_norm_texture);
             for (j = 0; j < strip_count_multi_norm_texture; j++)
             {
                 number_strip_indices_multi_normal_texture += face->triangulateddata[position + j];
@@ -635,13 +680,16 @@ prc_adjust_offsets(prc_context *ctx, prc_tess_3d *data)
 
         if (used_entities_flag & PRC_FACETESSDATA_TriangleOneNormalTextured)
         {
+            PRC_ADJUST_NEED(1u);
             number_triangles_one_normal_texture = face->triangulateddata[position];
             position++;
         }
         if (used_entities_flag & PRC_FACETESSDATA_TriangleFanOneNormalTextured)
         {
+            PRC_ADJUST_NEED(1u);
             fan_count_one_norm_texture = face->triangulateddata[position];
             position++;
+            PRC_ADJUST_NEED(fan_count_one_norm_texture);
             for (j = 0; j < fan_count_one_norm_texture; j++)
             {
                 uint32_t unmasked_value = face->triangulateddata[position + j] & ~PRC_FACETESSDATA_NORMAL_Single;
@@ -651,8 +699,10 @@ prc_adjust_offsets(prc_context *ctx, prc_tess_3d *data)
         }
         if (used_entities_flag & PRC_FACETESSDATA_TriangleStripeOneNormalTextured)
         {
+            PRC_ADJUST_NEED(1u);
             strip_count_one_norm_texture = face->triangulateddata[position];
             position++;
+            PRC_ADJUST_NEED(strip_count_one_norm_texture);
             for (j = 0; j < strip_count_one_norm_texture; j++)
             {
                 uint32_t unmasked_value = face->triangulateddata[position + j] & ~PRC_FACETESSDATA_NORMAL_Single;
@@ -689,6 +739,8 @@ prc_adjust_offsets(prc_context *ctx, prc_tess_3d *data)
     }
      return 0;
 }
+
+#undef PRC_ADJUST_NEED
 
 /* Table 138 PRC_TYPE_TESS_3D */
 int
@@ -1325,6 +1377,13 @@ prc_parse_tess_3d_compressed(prc_context *ctx, prc_bit_state *bit_state, prc_tes
         DEBUG_LOG("data->triangle_face_array[%d] = %d\n", k, data->triangle_face_array[k]);
 #endif
 #endif
+    }
+    /* face_number is still the largest face index here. Refuse it before one
+       is added, so that 0xFFFFFFFF cannot wrap to 0 and pass. */
+    if (data->face_number >= PRC_TESS_MAX_FACES)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "More faces than PRC_TESS_MAX_FACES in prc_parse_tess_3d_compressed\n");
+        return PRC_ERROR_PARSE;
     }
     data->face_number += 1; /* Change this from a max index to a number of faces */
 #if DEBUG_COMPRESSED_TESS

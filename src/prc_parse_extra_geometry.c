@@ -36,6 +36,12 @@
    legitimate CAD model approaches this; it exists to reject file-supplied
    counts before their product is used for allocation sizing/loop bounds. */
 #define PRC_MAX_NURBS_CONTROL_POINTS 16000000ULL
+/* Deepest chain of curves, surfaces and topological entities stored one inside another that the parser
+   will follow. A curve, a surface or a topological entity that is not a reference is parsed in place, and
+   most of them hold more of the same (an offset curve holds its base curve, a blend holds its two
+   surfaces), so a file can nest them as deep as it has bytes for, and each level is a few C stack frames.
+   Real models nest a handful of levels. */
+#define PRC_MAX_NANO_BREP_NESTING 64
 
 /* Forward declarations due to circular dependencies */
 static int prc_parse_ptr_curve(prc_context *ctx, prc_bit_state *bit_state,
@@ -2742,7 +2748,7 @@ prc_parse_compressed_shell(prc_context *ctx, prc_bit_state *bit_state,
 
 /* Table 244 PtrTopology */
 static int
-prc_parse_ptr_topology(prc_context *ctx, prc_bit_state *bit_state, prc_ptr_topology *data)
+prc_parse_ptr_topology_in_place(prc_context *ctx, prc_bit_state *bit_state, prc_ptr_topology *data)
 {
     int code;
     prc_nano_brep_ref_data *ref_data;
@@ -2806,6 +2812,23 @@ prc_parse_ptr_topology(prc_context *ctx, prc_bit_state *bit_state, prc_ptr_topol
         data->topo_identifier = prc_bitread_uint32(ctx, bit_state);
     }
     return 0;
+}
+
+/* prc_parse_ptr_topology, with the nesting counted. */
+static int
+prc_parse_ptr_topology(prc_context *ctx, prc_bit_state *bit_state, prc_ptr_topology *data)
+{
+    int code;
+
+    if (ctx->internal.nano_brep_parse_depth >= PRC_MAX_NANO_BREP_NESTING)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "prc_parse_ptr_topology nested more than %d deep\n", PRC_MAX_NANO_BREP_NESTING);
+        return PRC_ERROR_PARSE;
+    }
+    ctx->internal.nano_brep_parse_depth++;
+    code = prc_parse_ptr_topology_in_place(ctx, bit_state, data);
+    ctx->internal.nano_brep_parse_depth--;
+    return code;
 }
 
 /* Table 246 ContentCurve */
@@ -3862,7 +3885,7 @@ prc_parse_crv_transform(prc_context *ctx, prc_bit_state *bit_state,
 
 /* Table 242 � PtrCurve */
 static int
-prc_parse_ptr_curve(prc_context *ctx, prc_bit_state *bit_state, prc_ptr_curve *data)
+prc_parse_ptr_curve_in_place(prc_context *ctx, prc_bit_state *bit_state, prc_ptr_curve *data)
 {
     int code;
     prc_nano_brep_ref_data *ref_data;
@@ -4149,6 +4172,23 @@ prc_parse_ptr_curve(prc_context *ctx, prc_bit_state *bit_state, prc_ptr_curve *d
         }
     }
     return 0;
+}
+
+/* prc_parse_ptr_curve, with the nesting counted. */
+static int
+prc_parse_ptr_curve(prc_context *ctx, prc_bit_state *bit_state, prc_ptr_curve *data)
+{
+    int code;
+
+    if (ctx->internal.nano_brep_parse_depth >= PRC_MAX_NANO_BREP_NESTING)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "prc_parse_ptr_curve nested more than %d deep\n", PRC_MAX_NANO_BREP_NESTING);
+        return PRC_ERROR_PARSE;
+    }
+    ctx->internal.nano_brep_parse_depth++;
+    code = prc_parse_ptr_curve_in_place(ctx, bit_state, data);
+    ctx->internal.nano_brep_parse_depth--;
+    return code;
 }
 
 /* Table 194 � ContentWireEdge */
@@ -4900,6 +4940,17 @@ prc_parse_brep_data_compress(prc_context *ctx, prc_bit_state *bit_state,
     data->number_of_bits_to_store_ref = prc_bitread_number_of_bits_then_unsigned_int(ctx, bit_state);
     data->number_of_vertex_refs = prc_bitread_uint_variable_bit(ctx, bit_state, data->number_of_bits_to_store_ref);
     data->number_of_edge_refs = prc_bitread_uint_variable_bit(ctx, bit_state, data->number_of_bits_to_store_ref);
+    /* These are how many vertices and curves the body stores on iso faces, each of which costs at least a
+       bit of the section, and they set where the numbers of the rest begin, so the tables grow to at least
+       that many entries. A count that the bits left could not hold is refused before any table grows. */
+    if (bit_state->overrun ||
+        (int64_t)data->number_of_vertex_refs > bit_state->bit_count ||
+        (int64_t)data->number_of_edge_refs > bit_state->bit_count)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "Reference counts %u and %u are larger than the section has bits left\n",
+            (unsigned)data->number_of_vertex_refs, (unsigned)data->number_of_edge_refs);
+        return PRC_ERROR_PARSE;
+    }
     data->single_connex_test = prc_bitread_bit(ctx, bit_state);
     data->ref_data = NULL;
 
@@ -6640,7 +6691,7 @@ prc_parse_surf(prc_context *ctx, prc_bit_state *bit_state, prc_type_surf *data)
 
 /* Table 243 � PtrSurface */
 static int
-prc_parse_ptr_surface(prc_context *ctx, prc_bit_state *bit_state, prc_ptr_surface *data)
+prc_parse_ptr_surface_in_place(prc_context *ctx, prc_bit_state *bit_state, prc_ptr_surface *data)
 {
     int code = 0;
     prc_nano_brep_ref_data *ref_data;
@@ -6697,6 +6748,23 @@ prc_parse_ptr_surface(prc_context *ctx, prc_bit_state *bit_state, prc_ptr_surfac
             ref_data->number_of_surface_refs--;
         }
     }
+    return code;
+}
+
+/* prc_parse_ptr_surface, with the nesting counted. */
+static int
+prc_parse_ptr_surface(prc_context *ctx, prc_bit_state *bit_state, prc_ptr_surface *data)
+{
+    int code;
+
+    if (ctx->internal.nano_brep_parse_depth >= PRC_MAX_NANO_BREP_NESTING)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "prc_parse_ptr_surface nested more than %d deep\n", PRC_MAX_NANO_BREP_NESTING);
+        return PRC_ERROR_PARSE;
+    }
+    ctx->internal.nano_brep_parse_depth++;
+    code = prc_parse_ptr_surface_in_place(ctx, bit_state, data);
+    ctx->internal.nano_brep_parse_depth--;
     return code;
 }
 

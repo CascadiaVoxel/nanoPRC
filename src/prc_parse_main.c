@@ -491,13 +491,16 @@ prc_uncompress_limited(prc_context *ctx, const unsigned char *src, size_t src_le
                 zInfo.next_out = dest + zInfo.total_out;
                 zInfo.avail_out = des_len - zInfo.total_out;
             }
-            else if (err < 0)
+            else if (err < 0 || err == Z_NEED_DICT)
             {
+                /* Z_NEED_DICT is positive, and inflate returns it again on every call, so
+                   without this the loop never ends. A stream that asks for a preset
+                   dictionary cannot be read here, as the format gives none. */
                 inflateEnd(&zInfo);
                 prc_free(ctx, dest);
                 dest = NULL;
                 *dst = dest;
-                return err;
+                return (err == Z_NEED_DICT) ? Z_DATA_ERROR : err;
             }
         } while (err != Z_STREAM_END);
     }
@@ -952,6 +955,15 @@ prc_open_from_owned_buffer(prc_context *ctx, uint8_t *buff, size_t size,
     (void)fuzz_label;
 #endif
 
+    /* The reference bases of the file being read are listed on the context, and the
+       entity references of the product tree are matched against that list (see
+       prc_api_helper_apply_entity_references in prc_api.c). The list holds pointers into
+       the data of the file, which are freed with it, so a list left from an earlier
+       file on this context would be read through freed pointers. Start a new one.
+       A context reads one file at a time: the list is indexed by the file structure
+       numbers of that file. */
+    ctx->graphics_content.ref_base_count = 0;
+
     /* The header */
     header = prc_parse_main_header(ctx, buff, size);
     if (header == NULL)
@@ -1206,29 +1218,37 @@ prc_open_from_owned_buffer(prc_context *ctx, uint8_t *buff, size_t size,
                         case PRC_TYPE_ASM_ModelFile:
                         case PRC_TYPE_ASM_FileStructure:
                             fprintf(stderr, "Unimplemented assembly type\n");
+                            prc_free(ctx, ptr_raw2);    /* not kept, so not leaked */
                             break;
 
+                        /* A second section of the same type replaces the first, which is freed */
                         case PRC_TYPE_ASM_FileStructureTree:
+                            prc_free(ctx, file_struct[k].tree_unzipped);
                             file_struct[k].tree_unzipped = ptr_raw2;
                             file_struct[k].tree_size = code;
                             break;
                         case PRC_TYPE_ASM_FileStructureTessellation:
+                            prc_free(ctx, file_struct[k].tessellation_unzipped);
                             file_struct[k].tessellation_unzipped = ptr_raw2;
                             file_struct[k].tessellation_size = code;
                             break;
                         case PRC_TYPE_ASM_FileStructureGeometry:
+                            prc_free(ctx, file_struct[k].geometry_unzipped);
                             file_struct[k].geometry_unzipped = ptr_raw2;
                             file_struct[k].geometry_size = code;
                             break;
                         case PRC_TYPE_ASM_FileStructureExtraGeometry:
+                            prc_free(ctx, file_struct[k].extra_geometry_unzipped);
                             file_struct[k].extra_geometry_unzipped = ptr_raw2;
                             file_struct[k].extra_geometry_size = code;
                             break;
                         case PRC_TYPE_ROOTBaseNoReference:
                             fprintf(stderr, "PRC_TYPE_ROOT_PRCBaseNoReference type\n");
+                            prc_free(ctx, ptr_raw2);
                             break;
                         default:
                             fprintf(stderr, "Unknown assembly type\n");
+                            prc_free(ctx, ptr_raw2);
                             break;
                         }
                     }

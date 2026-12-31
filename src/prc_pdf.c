@@ -160,10 +160,16 @@ pdf_eat_white_space(prc_context *ctx, uint8_t **ptr, uint8_t *boundary)
 static int
 pdf_get_next_line(prc_context *ctx, uint8_t **ptr, uint8_t *boundary)
 {
+    /* Start inside the buffer, and stop at or past its end: a pointer that begins at the boundary
+       would otherwise be stepped over it and the loop would run on. */
+    if (*ptr >= boundary)
+    {
+        return PRC_ERROR_INTERNAL;
+    }
     while (**ptr != '\n')
     {
         (*ptr)++;
-        if (*ptr == boundary)
+        if (*ptr >= boundary)
         {
             return PRC_ERROR_INTERNAL;
         }
@@ -700,7 +706,9 @@ prc_pdf_get_hexstring(prc_context *ctx, prc_pdf_decrypt_params *decrypt_params,
         num_to_allocate = num_digits / 2;
     }
 
-    name = (char*) prc_calloc(ctx, num_to_allocate, 1);
+    /* One byte more than the digits fill, which calloc zeroes, so that an unencrypted name is
+       a C string whatever its length: with an even number of hex digits every byte is used. */
+    name = (char*) prc_calloc(ctx, (size_t)num_to_allocate + 1, 1);
     if (name == NULL)
     {
         prc_error(ctx, PRC_ERROR_MEMORY, "Failed in allocation of view name\n");
@@ -2256,6 +2264,14 @@ pdf_parse_array_prc(prc_context *ctx, uint8_t *boundary,
     ptr = ptr_in + 1;
     while (ptr < boundary && *ptr != ']')
     {
+        /* The first pass counted the R characters up to the first ], and this pass takes an entry
+           at a time by a different rule, so it can find more entries than were counted. */
+        if (index >= *num_entries)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "More entries than references in PDF array\n");
+            code = PRC_ERROR_PARSE;
+            goto fail;
+        }
         code = sscanf((const char *)ptr, "%u %u", &val1, &val2);
         if (code != 2)
         {
@@ -2272,13 +2288,14 @@ pdf_parse_array_prc(prc_context *ctx, uint8_t *boundary,
         gen_entries[index] = val2;
         index++;
 
-        /* Move ptr past 'R' */
+        /* Move ptr past 'R', without going past the closing ] to find one */
         while (*ptr != 'R')
         {
             ptr++;
-            if (ptr >= boundary)
+            if (ptr >= boundary || *ptr == ']')
             {
                 prc_error(ctx, PRC_ERROR_PARSE, "Did not read R in PDF file\n");
+                code = PRC_ERROR_PARSE;
                 goto fail;
             }
         }
@@ -2728,6 +2745,7 @@ pdf_get_view_array_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr,
     uint8_t *pdf_buff_in = pdf_state->pdf_buff_in;
     uint32_t size_in = pdf_state->size_in;
     uint8_t *array_boundary = pdf_buff_in + size_in;
+    uint8_t *object_end = NULL;
 
     *num_views = 0;
 
@@ -2812,6 +2830,12 @@ pdf_get_view_array_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr,
 
         }
         /* Eat white space and then check for [ */
+        if (is_object_stream_item)
+        {
+            /* size_out was measured from where the object starts, so the end of the object is
+               fixed here, before the white space is skipped. */
+            object_end = ptr_temp + size_out;
+        }
         code = pdf_eat_white_space(ctx, &ptr_temp, pdf_buff_in + size_in);
         if (code < 0)
         {
@@ -2824,7 +2848,7 @@ pdf_get_view_array_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr,
             ptr = ptr_temp;
             if (is_object_stream_item)
             {
-                array_boundary = ptr_temp + size_out;
+                array_boundary = object_end;
             }
             else
             {
@@ -2889,12 +2913,22 @@ pdf_get_view_array_prc(prc_context *ctx, prc_pdf_state *pdf_state, uint8_t *ptr,
                 {
                     /* This view object is invalid, missing a usable C2W matrix, or
                        otherwise malformed. Ignore it and continue parsing the
-                       remaining entries instead of failing the whole document. */
+                       remaining entries instead of failing the whole document.
+                       The names are freed, so the slot is cleared: it can stay
+                       inside the count until a later view takes its place. */
                     prc_free(ctx, cam_views[k].external_name);
                     prc_free(ctx, cam_views[k].internal_name);
+                    memset(&cam_views[k], 0, sizeof(cam_views[k]));
                     continue;
                 }
 
+                /* Keep the valid views together at the start of the array, which is
+                   the part the count covers and the release frees. */
+                if (k != valid_count)
+                {
+                    cam_views[valid_count] = cam_views[k];
+                    memset(&cam_views[k], 0, sizeof(cam_views[k]));
+                }
                 valid_count++;
             }
             *num_views = valid_count;
@@ -3716,6 +3750,54 @@ pdf_object_is_prc(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_in,
     }
 }
 
+/* See prc_pdf_offset_set in prc_pdf.h. Open addressing, linear probing, kept under half full. An
+   offset of 0xFFFFFFFF cannot be stored (the slot holds offset + 1) and is always reported as new; it
+   lies past the end of any file this code opens. */
+void
+pdf_offset_set_init(prc_context *ctx, prc_pdf_offset_set *set, uint32_t expected)
+{
+    uint32_t capacity = 16;
+
+    set->slots = NULL;
+    set->capacity = 0;
+    while (capacity / 2 < expected)
+    {
+        if (capacity > (UINT32_MAX >> 2))
+            return; /* too many to hold: run without the set */
+        capacity *= 2;
+    }
+    set->slots = (uint32_t *)prc_calloc(ctx, capacity, sizeof(uint32_t));
+    if (set->slots != NULL)
+        set->capacity = capacity;
+}
+
+int
+pdf_offset_set_add(prc_pdf_offset_set *set, uint32_t offset)
+{
+    uint32_t pos;
+
+    if (set->slots == NULL || offset == UINT32_MAX)
+        return 1;
+    pos = (offset * 2654435761u) & (set->capacity - 1);
+    while (set->slots[pos] != 0)
+    {
+        if (set->slots[pos] == offset + 1)
+            return 0;
+        pos = (pos + 1) & (set->capacity - 1);
+    }
+    set->slots[pos] = offset + 1;
+    return 1;
+}
+
+void
+pdf_offset_set_free(prc_context *ctx, prc_pdf_offset_set *set)
+{
+    if (set->slots != NULL)
+        prc_free(ctx, set->slots);
+    set->slots = NULL;
+    set->capacity = 0;
+}
+
 static int
 pdf_find_prc_stream_by_used_stream_scan(prc_context *ctx, uint8_t *pdf_buff_in,
     uint32_t size_in, prc_pdf_head_xref *head_xref, uint8_t streams_encrypted,
@@ -3723,6 +3805,7 @@ pdf_find_prc_stream_by_used_stream_scan(prc_context *ctx, uint8_t *pdf_buff_in,
 {
     uint32_t j;
     uint8_t *file_end = pdf_buff_in + size_in;
+    prc_pdf_offset_set seen;
 
     *prc_offset = 0;
 
@@ -3730,6 +3813,9 @@ pdf_find_prc_stream_by_used_stream_scan(prc_context *ctx, uint8_t *pdf_buff_in,
     {
         return 0;
     }
+
+    /* Entries that name the same offset name the same object: read it once, not once for each. */
+    pdf_offset_set_init(ctx, &seen, head_xref->num_objects);
 
     for (j = 0; j < head_xref->num_objects; j++)
     {
@@ -3747,6 +3833,11 @@ pdf_find_prc_stream_by_used_stream_scan(prc_context *ctx, uint8_t *pdf_buff_in,
             continue;
         }
 
+        if (!pdf_offset_set_add(&seen, head_xref->xref_objects[j].byte_offset))
+        {
+            continue;
+        }
+
         obj_ptr = pdf_buff_in + head_xref->xref_objects[j].byte_offset;
         code = pdf_get_stream_info(ctx, obj_ptr, file_end, &ptr_stream,
             &stream_length, &stream_obj_num, &stream_gen_num);
@@ -3760,6 +3851,7 @@ pdf_find_prc_stream_by_used_stream_scan(prc_context *ctx, uint8_t *pdf_buff_in,
                 PDF_PRC_STREAM_HEADER_LEN) == 0)
         {
             *prc_offset = head_xref->xref_objects[j].byte_offset;
+            pdf_offset_set_free(ctx, &seen);
             return 1;
         }
 
@@ -3815,12 +3907,14 @@ pdf_find_prc_stream_by_used_stream_scan(prc_context *ctx, uint8_t *pdf_buff_in,
             {
                 prc_free(ctx, decoded_stream);
                 *prc_offset = head_xref->xref_objects[j].byte_offset;
+                pdf_offset_set_free(ctx, &seen);
                 return 1;
             }
             prc_free(ctx, decoded_stream);
         }
     }
 
+    pdf_offset_set_free(ctx, &seen);
     return 0;
 }
 
@@ -4425,6 +4519,7 @@ pdf_extract_prc_internal(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_i
     prc_pdf_head_xref head_xref = { 0 };
     uint32_t num_content_streams = 0;
     prc_pdf_uncompressed_object_stream_list stream_list = { 0 };
+    prc_pdf_offset_set seen_offsets = { NULL, 0 };
     uint32_t k, j;
     uint32_t total_xref_objects = 0;
     uint32_t length;
@@ -4589,10 +4684,14 @@ pdf_extract_prc_internal(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_i
                 /* We have to search through the xref table for anno object. It is
                    going to be in an inuse section. It can by deflated and/or encrypted.
                    This needs a little more work. */
+                /* Entries that name the same offset name the same object: read it once, not
+                   once for each. */
+                pdf_offset_set_init(ctx, &seen_offsets, head_xref.num_objects);
                 for (j = 0; j < head_xref.num_objects; j++)
                 {
                     if (head_xref.xref_objects[j].type == PRC_PDF_XREF_USED_TYPE &&
-                        head_xref.xref_objects[j].byte_offset < size_in)
+                        head_xref.xref_objects[j].byte_offset < size_in &&
+                        pdf_offset_set_add(&seen_offsets, head_xref.xref_objects[j].byte_offset))
                     {
                         uint8_t *ptr_stream_local;
                         uint32_t stream_length_local;
@@ -4690,6 +4789,7 @@ pdf_extract_prc_internal(prc_context *ctx, uint8_t *pdf_buff_in, uint32_t size_i
                         }
                     }
                 }
+                pdf_offset_set_free(ctx, &seen_offsets);
             }
         }
     }

@@ -821,6 +821,14 @@ prc_api_get_item_placement(prc_context *ctx, prc_api_data data, const prc_api_pa
     return code;
 }
 
+/* The tree is built from arrays sized by a first pass that counts what the second will use. The two passes
+   follow the file's references by different rules and can disagree, so every take from the arrays is
+   checked against the size they were given. */
+#define PRC_API_RESERVE_FIT(used, n, total) \
+    ((uint64_t)(used) + (uint64_t)(n) <= (uint64_t)(total))
+#define PRC_API_RESERVE_OVERRUN(ctx, what) \
+    prc_error((ctx), PRC_ERROR_PARSE, "The tree needs more %s than the counting pass reserved\n", (what))
+
 static int
 prc_api_allocate_reserve(prc_context *ctx, uint32_t num_parts, uint32_t num_products,
     uint32_t num_markups, prc_api_child_reserve *reserve)
@@ -1061,6 +1069,12 @@ prc_api_helper_add_ri_to_ri(prc_context *ctx,
             {
                 /* In this case we need to add a rep type to a rep type */
                 item.api_rep[k].num_rep_items = item.ri_set->rep_items[k].ri_set->number_of_items;
+                if (!PRC_API_RESERVE_FIT(reserve->part_index, item.api_rep[k].num_rep_items, reserve->num_parts))
+                {
+                    PRC_API_RESERVE_OVERRUN(ctx, "parts");
+                    result = PRC_ERROR_PARSE;
+                    goto cleanup;
+                }
                 item.api_rep[k].rep_items = &reserve->parts[reserve->part_index];
                 reserve->part_index += item.api_rep[k].num_rep_items;
 
@@ -1141,6 +1155,12 @@ prc_api_helper_add_ri_items(prc_context *ctx,prc_api_child_reserve *reserve,
         prc_api_add_ri_items_work item = worklist[--worklist_size];
         uint32_t k;
 
+        if (!PRC_API_RESERVE_FIT(reserve->part_index, item.num_rep_items, reserve->num_parts))
+        {
+            PRC_API_RESERVE_OVERRUN(ctx, "parts");
+            result = PRC_ERROR_PARSE;
+            goto cleanup;
+        }
         item.parent->rep_items = &reserve->parts[reserve->part_index];
         item.parent->num_rep_items = item.num_rep_items;
         reserve->part_index += item.num_rep_items;
@@ -1857,6 +1877,20 @@ prc_api_helper_set_inheritance_data(prc_context *ctx,
     }
 }
 
+/* Adds n to one of the counts that prc_api_prep_model_tree gives, which size the arrays of the
+   tree. A count is a uint32_t, and the pass adds the same product occurrence's numbers again
+   for each route that reaches it, so on a file that fans out it can run past the largest
+   value; wrapped, the arrays would be sized short of what is needed. Returns 0, or -1 and
+   leaves the count as it was when the sum would not fit. */
+static int
+prc_api_count_add(uint32_t *total, uint32_t n)
+{
+    if (n > UINT32_MAX - *total)
+        return -1;
+    *total += n;
+    return 0;
+}
+
 /* Counts the item types in the representation items. Iterative (not
    recursive): RI_Set nesting follows the file's structure, which is
    attacker-controlled and could otherwise drive unbounded C-stack recursion.
@@ -1887,7 +1921,12 @@ prc_api_helper_get_ri_items(prc_context *ctx, prc_ri *ri, uint32_t *num_rep_item
         if (curr->representation_type == PRC_TYPE_RI_Set)
         {
             uint32_t k;
-            *num_rep_items += 1;
+            if (prc_api_count_add(num_rep_items, 1) < 0)
+            {
+                prc_error(ctx, PRC_ERROR_PARSE, "Count of parts too large in prc_api_helper_get_ri_items\n");
+                prc_free(ctx, worklist);
+                return PRC_ERROR_PARSE;
+            }
             for (k = 0; k < curr->ri_set->number_of_items; k++)
             {
                 prc_api_helper_set_inheritance_data(ctx, &curr->item_content.style_inheritance,
@@ -1913,13 +1952,35 @@ prc_api_helper_get_ri_items(prc_context *ctx, prc_ri *ri, uint32_t *num_rep_item
         }
         else
         {
-            *num_rep_items += 1;
+            if (prc_api_count_add(num_rep_items, 1) < 0)
+            {
+                prc_error(ctx, PRC_ERROR_PARSE, "Count of parts too large in prc_api_helper_get_ri_items\n");
+                prc_free(ctx, worklist);
+                return PRC_ERROR_PARSE;
+            }
         }
     }
 
     prc_free(ctx, worklist);
     return 0;
 }
+
+/* The deepest product occurrence the counting pass will follow, counting each step
+   to a prototype or to a child as one level.
+
+   The tree is read from the file, which can name a product occurrence as its own
+   prototype or as a child of one of its descendants. Followed, that never ends. A
+   product occurrence reached by more than one route is a different matter and is
+   allowed: one prototype used by many occurrences is ordinary, and each use counts as
+   its own product, so a record of what had been visited would be wrong. What a cycle
+   cannot do is stay shallow, so the depth is limited.
+
+   This limit is a choice made by this library; ISO 14739-1 does not state one. It comes
+   from a measurement (29 December 2026): of 2803 files in the corpus, 2527 have a
+   product tree, and the deepest was 19 levels (ENGINE-TYPE-01-2-LITER_3D.stream-496.prc
+   in the prc-db collection). The limit is about 200 times that. A model deeper than
+   this is refused, not counted. Raise it if a real model needs more. */
+#define PRC_API_MAX_PRODUCT_DEPTH 4096u
 
 /* A recusive method that goes through all the trees and figures out what we
    need to allocate node wise. It also looks at the bit behavior fields as
@@ -1931,13 +1992,14 @@ prc_api_helper_get_ri_items(prc_context *ctx, prc_ri *ri, uint32_t *num_rep_item
 typedef struct
 {
     uint32_t file_index;
+    uint32_t depth;
     prc_asm_product_occurrence *product;
 } prc_api_count_items_work;
 
 static int
 prc_api_count_items_push(prc_context *ctx, prc_api_count_items_work **worklist,
     uint32_t *worklist_size, uint32_t *worklist_capacity, uint32_t file_index,
-    prc_asm_product_occurrence *product)
+    uint32_t depth, prc_asm_product_occurrence *product)
 {
     if (*worklist_size >= *worklist_capacity)
     {
@@ -1951,6 +2013,7 @@ prc_api_count_items_push(prc_context *ctx, prc_api_count_items_work **worklist,
         *worklist_capacity = new_capacity;
     }
     (*worklist)[*worklist_size].file_index = file_index;
+    (*worklist)[*worklist_size].depth = depth;
     (*worklist)[*worklist_size].product = product;
     (*worklist_size)++;
     return 0;
@@ -2052,6 +2115,7 @@ prc_api_helper_count_items(prc_context *ctx, prc_api_data data, uint32_t num_fil
         return PRC_ERROR_MEMORY;
     }
     worklist[worklist_size].file_index = curr_file_index;
+    worklist[worklist_size].depth = 0;
     worklist[worklist_size].product = product;
     worklist_size++;
 
@@ -2059,6 +2123,13 @@ prc_api_helper_count_items(prc_context *ctx, prc_api_data data, uint32_t num_fil
     {
         prc_api_count_items_work item = worklist[--worklist_size];
         uint32_t work_curr_file_index = item.file_index;
+
+        if (item.depth > PRC_API_MAX_PRODUCT_DEPTH)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Product occurrences nested deeper than PRC_API_MAX_PRODUCT_DEPTH in prc_api_helper_count_items\n");
+            result = PRC_ERROR_PARSE;
+            goto cleanup;
+        }
         prc_asm_product_occurrence *work_product = item.product;
         uint32_t number_of_child_product_occurrences =
             work_product->references_product_occurrence.number_of_child_product_occurrences;
@@ -2076,14 +2147,18 @@ prc_api_helper_count_items(prc_context *ctx, prc_api_data data, uint32_t num_fil
 
         prc_api_helper_init_unique_id(ctx, &file_id);
 
-        /* Include this product */
-        *num_products += 1;
+        /* Include this product. Each count is added to through prc_api_count_add, which
+           refuses a sum that would not fit. */
+        if (prc_api_count_add(num_products, 1) < 0)
+            goto count_too_large;
 
         /* Check if it has any markups */
         if (work_product->markups.number_of_markups > 0)
         {
-            *num_products += 1; /* For the 3D PMI child that contains all the markups */
-            *num_markups += work_product->markups.number_of_markups;
+            /* For the 3D PMI child that contains all the markups */
+            if (prc_api_count_add(num_products, 1) < 0 ||
+                prc_api_count_add(num_markups, work_product->markups.number_of_markups) < 0)
+                goto count_too_large;
         }
 
         if (product_refs->biased_index_prototype != 0 && product_refs->prototype_in_same_file_structure.flag == 0)
@@ -2130,7 +2205,8 @@ prc_api_helper_count_items(prc_context *ctx, prc_api_data data, uint32_t num_fil
             part = &data_in->file_struct[file_index].tree->parts[product_refs->biased_index_part - 1];
 
             /* Include this part */
-            *num_parts += 1;
+            if (prc_api_count_add(num_parts, 1) < 0)
+                goto count_too_large;
 
             /* Markup held by the part definition, which carries the same markup
                data as an occurrence: it gets a 3D PMI node under the occurrence,
@@ -2141,8 +2217,9 @@ prc_api_helper_count_items(prc_context *ctx, prc_api_data data, uint32_t num_fil
                (10 December 2026) all the markup is on the part definition. */
             if (prc_api_helper_named_markup_count(&part->markups) > 0)
             {
-                *num_products += 1;
-                *num_markups += prc_api_helper_named_markup_count(&part->markups);
+                if (prc_api_count_add(num_products, 1) < 0 ||
+                    prc_api_count_add(num_markups, prc_api_helper_named_markup_count(&part->markups)) < 0)
+                    goto count_too_large;
             }
 
             /* Do any inheritence */
@@ -2186,7 +2263,7 @@ prc_api_helper_count_items(prc_context *ctx, prc_api_data data, uint32_t num_fil
                 &prototype_product->base.graphics_content, &prototype_product->style_inheritance,
                 file_index);
             if (prc_api_count_items_push(ctx, &worklist, &worklist_size, &worklist_capacity,
-                    file_index, prototype_product) < 0)
+                    file_index, item.depth + 1, prototype_product) < 0)
             {
                 prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_api_helper_count_items\n");
                 result = PRC_ERROR_MEMORY;
@@ -2217,7 +2294,7 @@ prc_api_helper_count_items(prc_context *ctx, prc_api_data data, uint32_t num_fil
 
                 /* Product is added in this call, so don't do it here */
                 if (prc_api_count_items_push(ctx, &worklist, &worklist_size, &worklist_capacity,
-                        work_curr_file_index, child_product) < 0)
+                        work_curr_file_index, item.depth + 1, child_product) < 0)
                 {
                     prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_api_helper_count_items\n");
                     result = PRC_ERROR_MEMORY;
@@ -2226,6 +2303,12 @@ prc_api_helper_count_items(prc_context *ctx, prc_api_data data, uint32_t num_fil
             }
         }
     }
+
+    goto cleanup;
+
+count_too_large:
+    prc_error(ctx, PRC_ERROR_PARSE, "Count of parts, products or markups too large in prc_api_helper_count_items\n");
+    result = PRC_ERROR_PARSE;
 
 cleanup:
     prc_free(ctx, worklist);
@@ -2252,10 +2335,17 @@ prc_api_helper_model_roots(prc_context *ctx, prc_api_data data, uint32_t *root_f
     prc_asm_product_occurrence **root_products)
 {
     prc_data *data_in = (prc_data *)data;
-    uint32_t last_file_index = data_in->file_structure_count - 1;
-    const prc_type_asm_modelfile *model = data_in->file_struct[last_file_index].model;
-    prc_asm_file_structure_tree *last_tree = data_in->file_struct[last_file_index].tree;
+    uint32_t last_file_index;
+    const prc_type_asm_modelfile *model;
+    prc_asm_file_structure_tree *last_tree;
     uint32_t n = 0, k;
+
+    /* A file with no file structures has no roots. Without this the index below wraps. */
+    if (data_in->file_structure_count == 0 || data_in->file_struct == NULL)
+        return 0;
+    last_file_index = data_in->file_structure_count - 1;
+    model = data_in->file_struct[last_file_index].model;
+    last_tree = data_in->file_struct[last_file_index].tree;
 
     if (model != NULL && model->product_occurences != NULL)
     {
@@ -2275,12 +2365,14 @@ prc_api_helper_model_roots(prc_context *ctx, prc_api_data data, uint32_t *root_f
             root_products[n++] = &tree->products[ref->root_index - 1];
         }
     }
-    if (n == 0)
+    if (n == 0 && last_tree != NULL && last_tree->products != NULL && last_tree->product_count > 0)
     {
         root_files[0] = last_file_index;
         root_products[0] = &last_tree->products[last_tree->product_count - 1];
         n = 1;
     }
+    /* A last file structure whose sections gave no tree (a count of sections of zero is read as
+       an empty structure) has no root: the model then has no products, and is not dereferenced. */
     return n;
 }
 
@@ -2750,6 +2842,12 @@ prc_api_helper_add_ri(prc_context *ctx, uint32_t file_index, prc_api_part *api_p
             uint32_t k;
 
             item.api_part->num_rep_items = item.prc_ri->ri_set->number_of_items;
+            if (!PRC_API_RESERVE_FIT(reserve->part_index, item.prc_ri->ri_set->number_of_items, reserve->num_parts))
+            {
+                PRC_API_RESERVE_OVERRUN(ctx, "parts");
+                result = PRC_ERROR_PARSE;
+                goto cleanup;
+            }
             item.api_part->rep_items = &reserve->parts[reserve->part_index];
             reserve->part_index += item.prc_ri->ri_set->number_of_items;
             for (k = 0; k < item.prc_ri->ri_set->number_of_items; k++)
@@ -3039,6 +3137,11 @@ prc_api_helper_add_markups(prc_context *ctx, prc_api_data data, uint32_t num_fil
     memcpy(pmi_3d_node->name, name_3d_pmi, strlen((const char *)name_3d_pmi));
 
     /* Add the markup children to this node */
+    if (!PRC_API_RESERVE_FIT(reserve->markup_index, num_markups, reserve->num_markups))
+    {
+        PRC_API_RESERVE_OVERRUN(ctx, "markups");
+        return PRC_ERROR_PARSE;
+    }
     pmi_3d_node->num_markups = num_markups;
     pmi_3d_node->markup = &reserve->markups[reserve->markup_index];
     reserve->markup_index += num_markups;
@@ -3641,6 +3744,12 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
                     pmi_file_index = part_file_index;
                     pmi_from_part = 1;
                 }
+                if (!PRC_API_RESERVE_FIT(reserve->part_index, 1u, reserve->num_parts))
+                {
+                    PRC_API_RESERVE_OVERRUN(ctx, "parts");
+                    result = PRC_ERROR_PARSE;
+                    goto cleanup;
+                }
                 work_product_tree->part = &reserve->parts[reserve->part_index];
                 memset(&work_product_tree->part->node_path, 0, sizeof(prc_pdf_node_path));
 
@@ -3674,6 +3783,12 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
                         part_base_path.fs_uid[3] = data_in->file_struct[part_file_index].header->unique_id_file.unique_id3;
                     }
 
+                    if (!PRC_API_RESERVE_FIT(reserve->part_index, part->num_rep_items, reserve->num_parts))
+                    {
+                        PRC_API_RESERVE_OVERRUN(ctx, "parts");
+                        result = PRC_ERROR_PARSE;
+                        goto cleanup;
+                    }
                     work_product_tree->part->rep_items = &reserve->parts[reserve->part_index];
                     reserve->part_index += part->num_rep_items;
 
@@ -3706,6 +3821,13 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
                    update the children count if we have any markups */
                 uint8_t has_markups = (pmi_from_part || pmi_markups->number_of_markups > 0) ? 1 : 0;
                 work_product_tree->num_children = number_of_child_product_occurrences + has_markups;
+                if (!PRC_API_RESERVE_FIT(reserve->product_index,
+                        (uint64_t)number_of_child_product_occurrences + has_markups, reserve->num_products))
+                {
+                    PRC_API_RESERVE_OVERRUN(ctx, "products");
+                    result = PRC_ERROR_PARSE;
+                    goto cleanup;
+                }
                 work_product_tree->children = &reserve->products[reserve->product_index];
                 reserve->product_index += number_of_child_product_occurrences + has_markups;
 
@@ -3767,6 +3889,12 @@ prc_api_helper_add_product(prc_context *ctx, prc_api_data data, uint32_t num_fil
                        So we need to add a child for the 3D PMI and then add the markups
                        under that. */
                     work_product_tree->num_children = 1;
+                    if (!PRC_API_RESERVE_FIT(reserve->product_index, 1u, reserve->num_products))
+                    {
+                        PRC_API_RESERVE_OVERRUN(ctx, "products");
+                        result = PRC_ERROR_PARSE;
+                        goto cleanup;
+                    }
                     work_product_tree->children = &reserve->products[reserve->product_index];
                     reserve->product_index += 1;
                 }
@@ -3818,6 +3946,11 @@ prc_api_helper_first_node(prc_context *ctx, prc_api_data data, uint32_t num_file
     /* Special handling for the first case: the model node's children are
        the roots, side by side */
     num_roots = prc_api_helper_model_roots(ctx, data, root_files, root_products);
+    if (!PRC_API_RESERVE_FIT(reserve->product_index, 1u + (uint64_t)num_roots, reserve->num_products))
+    {
+        PRC_API_RESERVE_OVERRUN(ctx, "products");
+        return PRC_ERROR_PARSE;
+    }
     reserve->product_index += 1;
     product_tree->children = &reserve->products[reserve->product_index];
     product_tree->num_children = num_roots;

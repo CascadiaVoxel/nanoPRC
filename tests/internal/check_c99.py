@@ -44,6 +44,7 @@ usage: python tests/internal/check_c99.py [--build-dir DIR] [-v]
        exit 0 = clean, 1 = violations found, 2 = no usable compiler
 """
 import argparse
+import concurrent.futures
 import glob
 import os
 import re
@@ -74,8 +75,13 @@ EXCLUDE_DIRS = ['demos/viewer', 'thirdparty', 'python']
 # Mirrors the root CMakeLists' add_definitions(). prc_double.h #errors out
 # without an endianness macro, so every file fails to parse without these --
 # and _CRT_SECURE_NO_WARNINGS silences the MSVC-headers fopen deprecation
-# noise that is irrelevant to conformance.
-DEFINES = ['-DPRC_LITTLE_ENDIAN', '-DPRC_BUILD_SHARED', '-DPRC_ENABLE_DIAG_ENV=1',
+# noise that is irrelevant to conformance. PRC_BUILDING_DLL makes PRC_EXPORT
+# expand to dllexport on Windows (include/prc_api.h); without it a Windows
+# clang sees dllimport on every exported function the file defines and reports
+# "dllimport cannot be applied to non-inline function definition". It is not
+# needed on Linux/macOS, where PRC_EXPORT is a visibility attribute.
+DEFINES = ['-DPRC_LITTLE_ENDIAN', '-DPRC_BUILD_SHARED', '-DPRC_BUILDING_DLL',
+           '-DPRC_ENABLE_DIAG_ENV=1',
            '-D_CRT_SECURE_NO_WARNINGS', '-DPRC_VERSION_STRING="0.0.0-c99check"']
 
 # A clang/gcc diagnostic line: <path>:<line>:<col>: error: ...
@@ -178,6 +184,8 @@ def main():
     ap.add_argument('--build-dir', default='build',
                     help='CMake build dir holding generated headers (default: build)')
     ap.add_argument('-v', '--verbose', action='store_true')
+    ap.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 1,
+                    help='files parsed at once (default: the number of CPUs; 1 = one at a time)')
     args = ap.parse_args()
 
     kind, tool = find_tool()
@@ -192,9 +200,14 @@ def main():
     srcs = sources()
     print('C99 conformance check: %d files via %s' % (len(srcs), tool))
 
+    # Each file is parsed by its own process, so they can run side by side. The
+    # results are reported in the sorted order of the sources whatever order they
+    # finish in, so the output does not change with the number of jobs.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        results = list(pool.map(lambda f: check(kind, tool, f, incs), srcs))
+
     failures = 0
-    for s in srcs:
-        bad = check(kind, tool, s, incs)
+    for s, bad in zip(srcs, results):
         rel = os.path.relpath(s, REPO).replace('\\', '/')
         if bad:
             failures += 1

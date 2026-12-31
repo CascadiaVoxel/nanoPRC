@@ -2054,7 +2054,9 @@ prc_sample_compressed_curve(prc_context *ctx, prc_data *data,
     {
         ctx->internal.nano_compressed_brep_ref_data = curr_ctx_compressed_data;
         prc_error(ctx, PRC_ERROR_MEMORY, "Allocation failure of wire_data points in prc_sample_curve\n");
-        prc_free(ctx, wire_data);
+        /* The structure is the caller's, and not always one that was allocated (two of the three callers pass the
+           address of a local), so it is not freed here. It is left as it was before the call, with no points. */
+        wire_data->number_of_points = 0;
         return PRC_ERROR_MEMORY;
     }
 

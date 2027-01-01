@@ -4660,10 +4660,11 @@ prc_parse_single_wire_body_compress(prc_context *ctx, prc_bit_state *bit_state,
        leading `curve_is_not_already_stored` flag first, as though the field
        were a `RefOrCompressedCurve` -- which is also what this parser used to
        assume unconditionally, and what a second independent implementation
-       reports as correct. Measured over a 315-file corpus, the readings split
-       by producer: conformance fixtures from one vendor need the bare form,
-       while the writer behind 83 of 310 files in the public prc-db corpus
-       needs the flag, and neither reading parses the other's files.
+       reports as correct. Measured over 991 files (the public prc-db corpus
+       and a private set), six distinct files hold compressed wire bodies, 119
+       bodies in all, and every one of them needs the flag; the bare form is
+       the one Table 198 gives, and neither reading parses the other's files.
+       No producer of the six files can be named.
 
        There is no cheap way to tell them apart up front. The flag, when
        present, must be 1; the `is_curve` bit that opens a CompressedEntityType

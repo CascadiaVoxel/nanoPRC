@@ -1247,16 +1247,19 @@ prc_parse_ana_face_trim_loop(prc_context *ctx, prc_bit_state *bit_state,
             if (curve_index >= curve_capacity)
             {
                 prc_ref_or_compressed_curve *new_trim_curves;
-                /* Need to reallocate. This is not updating the output structure... */
-                curve_capacity *= 2;
+                /* Need to reallocate. This is not updating the output structure... The capacity is only raised
+                   once the memory is there: the loop still holds the old array, and the capacity says how much
+                   of it there is. */
+                uint32_t new_curve_capacity = curve_capacity * 2;
                 new_trim_curves = (prc_ref_or_compressed_curve *)prc_realloc(ctx,
                     current_loop->trim_curves,
-                    curve_capacity * sizeof(prc_ref_or_compressed_curve));
+                    new_curve_capacity * sizeof(prc_ref_or_compressed_curve));
                 if (new_trim_curves == NULL)
                 {
                     prc_error(ctx, PRC_ERROR_MEMORY, "Failed to reallocate current_loop->trim_curves\n");
                     return PRC_ERROR_MEMORY;
                 }
+                curve_capacity = new_curve_capacity;
                 current_loop->trim_curves = new_trim_curves;
                 /* Zero allocate the new area */
                 memset(&current_loop->trim_curves[curve_index], 0,
@@ -1275,15 +1278,18 @@ prc_parse_ana_face_trim_loop(prc_context *ctx, prc_bit_state *bit_state,
             if (*trim_loop_count >= *trim_loop_capacity)
             {
                 prc_ana_face_trim_loop *new_data_ptr;
-                /* Need to reallocate.   This is not updating the output structure... */
-                *trim_loop_capacity *= 2;
+                /* Need to reallocate.   This is not updating the output structure... As above, the capacity is
+                   only raised once the memory is there, as it is the caller's, and the caller still holds the
+                   old array. */
+                uint32_t new_loop_capacity = *trim_loop_capacity * 2;
                 new_data_ptr = (prc_ana_face_trim_loop *)prc_realloc(ctx, *data_ptr,
-                    (*trim_loop_capacity) * sizeof(prc_ana_face_trim_loop));
+                    new_loop_capacity * sizeof(prc_ana_face_trim_loop));
                 if (new_data_ptr == NULL)
                 {
                     prc_error(ctx, PRC_ERROR_MEMORY, "Failed to reallocate data->trim_loop\n");
                     return PRC_ERROR_MEMORY;
                 }
+                *trim_loop_capacity = new_loop_capacity;
                 *data_ptr = new_data_ptr;
                 /* Zero allocate the new area */
                 memset(&(*data_ptr)[*trim_loop_count], 0,

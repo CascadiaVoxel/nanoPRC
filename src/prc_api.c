@@ -271,7 +271,8 @@ prc_api_release_data_internal(prc_context *ctx, prc_api_data data_in, prc_api_te
     for (j = 0; j < data->file_structure_count; j++)
     {
         prc_filestructure *file_struct = &data->file_struct[j];
-        uint32_t num_tess_prc = file_struct->tessellation->tess_count;
+        /* A file structure with no tessellation section has no tessellation record at all */
+        uint32_t num_tess_prc = file_struct->tessellation != NULL ? file_struct->tessellation->tess_count : 0;
 
         for (k = 0; k < num_tess_prc; k++)
         {
@@ -4581,7 +4582,8 @@ prc_api_get_number_tessellations(prc_context *ctx, prc_api_data data_in,
 
     for (i = 0; i < num_files; i++)
     {
-        num_tess_in_file = data->file_struct[i].tessellation->tess_count;
+        /* A file structure with no tessellation section has no tessellation record at all */
+        num_tess_in_file = data->file_struct[i].tessellation != NULL ? data->file_struct[i].tessellation->tess_count : 0;
         for (j = 0; j < num_tess_in_file && !exact_geom_only; j++)
         {
             found_part_match = 0;
@@ -4770,7 +4772,9 @@ prc_api_get_number_tessellations(prc_context *ctx, prc_api_data data_in,
            if we have any of that data for unassigned RIs. If we have that
            and not the tessellation data we will need to create tessellation
            data from the exact geometry */
-        uint32_t top_context_count = data->file_struct[i].geometry->exact_geometry.topo_context_count;
+        /* Likewise a file structure with no geometry section has no geometry record */
+        uint32_t top_context_count = data->file_struct[i].geometry != NULL ?
+            data->file_struct[i].geometry->exact_geometry.topo_context_count : 0;
         for (j = 0; j < top_context_count; j++)
         {
             prc_topo_context *topo_context = &data->file_struct[i].geometry->exact_geometry.topo_contexts[j];
@@ -4931,6 +4935,8 @@ prc_api_get_number_styles_for_tessellation(prc_context *ctx, prc_api_data data_i
         return 0;
     }
 
+    if (data->file_struct[file_index].tessellation == NULL)
+        return 0;
     return data->file_struct[file_index].tessellation->tess_count;
 }
 
@@ -5130,7 +5136,11 @@ prc_api_initialize_tessellation(prc_context *ctx, prc_api_data data_in,
     }
     else
     {
-        /* Markup case */
+        /* Markup case. Only a part is counted as having a line tessellation of its own (prc_api_get_number_tessellations
+           counts it for a part only), so a markup that names a tessellation with wire data has none: the slot for
+           it has not been counted, and a caller that fills a slot because this is set would write past the ones
+           that were. */
+        *has_line = 0;
         tessellation->biased_style_index = markup_detail->style_biased_index;
         tessellation->style_file_index = markup_detail->tess_file_index;
         tessellation->has_inherited_trans = 0;

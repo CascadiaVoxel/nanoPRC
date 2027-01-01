@@ -1346,6 +1346,9 @@ prc_create_nurbs_from_compressed_nurbs(prc_context *ctx,
     if (!nurbs->p || !nurbs->knot_vector_u || !nurbs->knot_vector_v)
     {
         prc_error(ctx, PRC_ERROR_MEMORY, "Memory allocation failed for uncompressed NURBS arrays.\n");
+        /* The arrays are released at the label, which returns code: it is still the 0 of the steps before, and
+           the failure was reported as a success. */
+        code = PRC_ERROR_MEMORY;
         goto free_nurbs_error;
     }
 

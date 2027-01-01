@@ -257,6 +257,14 @@ prc_parse_user_data(prc_context *ctx, prc_bit_state *bit_state, prc_user_data *d
     data->stream_size = prc_bitread_uint32(ctx, bit_state);
     data->user_data = NULL;
 
+    /* The size is in bits, and a size larger than the rest of the section would read nothing but
+       the zeros that follow the end, up to 4 billion times over */
+    if (data->stream_size > 0 && !prc_bitread_count_fits(bit_state, (uint64_t)data->stream_size))
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "User data larger than the rest of the section in prc_parse_user_data\n");
+        return PRC_ERROR_PARSE;
+    }
+
     for (k = 0; k < data->stream_size; k++)
     {
         prc_bitread_bit(ctx, bit_state);

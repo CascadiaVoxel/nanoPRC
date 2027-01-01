@@ -141,9 +141,13 @@ prc_api_helper_set_vertex_style(prc_context *ctx,
     prc_api_material material;
     float style_color[4];
 
+    /* The style is a local, so its texture chain starts empty and is freed
+       before returning: only the colours are wanted from it here */
+    prc_internal_api_initialize_style(ctx, &style);
     code = prc_internal_api_get_style(ctx, global_data, header,
         unbiased_style_index, &is_material, &is_texture,
         &material, &style, style_color, alpha, false);
+    prc_internal_api_release_texture_chain(ctx, &style.texture);
     if (code < 0)
         return code;
 
@@ -364,8 +368,11 @@ prc_api_helper_set_tri_style(prc_context *ctx,
         return PRC_ERROR_PARSE; /* Invalid state to set the style from */
     }
 
+    /* As in prc_api_helper_set_vertex_style: a local style, its chain freed here */
+    prc_internal_api_initialize_style(ctx, &style);
     code = prc_internal_api_get_style(ctx, global_data, header, line_style_index,
         &is_material, &is_texture, &material, &style, style_color, alpha, false);
+    prc_internal_api_release_texture_chain(ctx, &style.texture);
     if (code < 0)
         return code;
 

@@ -4020,10 +4020,25 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
                     PRC_API_FAIL(code,
                         "Failed to get style from leaf in prc_api_get_tessellation_vertices\n");
                 }
-                code = prc_api_helper_get_face_style(ctx, data_in, leaf_style_file_index,
-                    leaf_style_unbiased_index, alpha, is_uncompressed_with_no_texture_entities,
-                    &api_tess->is_material, &has_texture, &is_pure_color, &api_tess->tess_material,
-                    &style_cache->face_style_cache[last_k], face_color, api_tess, face_out, &has_ref_style_defined);
+                /* The entry already holds the layers of its texture chain from
+                   the first time, and faces handed out earlier point at them.
+                   Getting the style again builds the same layers afresh: keep
+                   the old ones in the entry and free the new ones, so that
+                   nothing handed out is left dangling and nothing is lost */
+                {
+                    prc_internal_texture *kept_chain =
+                        style_cache->face_style_cache[last_k].texture.next_texture;
+
+                    code = prc_api_helper_get_face_style(ctx, data_in, leaf_style_file_index,
+                        leaf_style_unbiased_index, alpha, is_uncompressed_with_no_texture_entities,
+                        &api_tess->is_material, &has_texture, &is_pure_color, &api_tess->tess_material,
+                        &style_cache->face_style_cache[last_k], face_color, api_tess, face_out, &has_ref_style_defined);
+                    prc_internal_api_release_texture_chain(ctx,
+                        &style_cache->face_style_cache[last_k].texture);
+                    style_cache->face_style_cache[last_k].texture.next_texture = kept_chain;
+                    if (face_out->is_texture)
+                        face_out->texture.reserved = kept_chain;
+                }
                 if (code < 0)
                 {
                     PRC_API_FAIL(code,

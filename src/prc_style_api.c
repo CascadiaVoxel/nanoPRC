@@ -156,6 +156,23 @@ prc_api_get_texture_layer(prc_context *ctx, const prc_api_texture *texture, uint
     return 0;
 }
 
+/* Frees the layers after the first of a texture chain, and leaves the chain
+   empty. The first layer lives in the style itself and is not freed. */
+void
+prc_internal_api_release_texture_chain(prc_context *ctx, prc_internal_texture *texture)
+{
+    prc_internal_texture *next = texture->next_texture;
+
+    while (next != NULL)
+    {
+        prc_internal_texture *after = next->next_texture;
+
+        prc_free(ctx, next);
+        next = after;
+    }
+    texture->next_texture = NULL;
+}
+
 void
 prc_internal_api_initialize_texture(prc_context *ctx, prc_internal_texture *texture)
 {

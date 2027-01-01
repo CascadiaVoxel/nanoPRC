@@ -126,6 +126,7 @@ prc_write_wire_tess_ex(prc_context *ctx, prc_bit_write_state *s,
     int per_segment)
 {
     uint32_t total_vertices = 0;
+    uint64_t total_vertices_wide = 0;
     uint32_t any_colors = 0;
     uint32_t closing_count = 0;
     uint32_t e, v, i;
@@ -151,12 +152,25 @@ prc_write_wire_tess_ex(prc_context *ctx, prc_bit_write_state *s,
             prc_error(ctx, PRC_ERROR_INTERNAL, "prc_write_wire_tess: invalid element\n");
             return PRC_ERROR_INTERNAL;
         }
-        total_vertices += elements[e].num_vertices;
+        total_vertices_wide += elements[e].num_vertices;
         if (elements[e].colors != NULL)
             any_colors = 1;
         if (elements[e].is_closed)
             closing_count++;
     }
+
+    /* Everything below is counted in 32 bits: the table is made as large as the next power of two above twice
+       the vertices, the coordinates are three to a vertex, and the count of wire indexes adds one word for each
+       element. A total that makes any of them wrap, which for the table is no more than 2^30 vertices, would give
+       a table too small for what is put in it, and the search for a free slot in a table with none would not
+       end. */
+    if (total_vertices_wide + num_elements > 0x3FFFFFFFu)
+    {
+        prc_error(ctx, PRC_ERROR_INTERNAL, "prc_write_wire_tess: %llu vertices are more than can be written\n",
+            (unsigned long long)total_vertices_wide);
+        return PRC_ERROR_INTERNAL;
+    }
+    total_vertices = (uint32_t)total_vertices_wide;
 
     table_cap = prc_wire_next_pow2(total_vertices * 2);
     table = (uint32_t *)prc_malloc(ctx, sizeof(uint32_t) * table_cap);

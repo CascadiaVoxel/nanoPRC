@@ -21,6 +21,10 @@
 #include <math.h>
 #include <string.h>
 
+/* The most samples a curve is given, whatever the level of precision asked for. It is the limit that
+   prc_sample_compressed_curve already has (1 << 20). */
+#define PRC_EXACT_GEOM_CURVE_HARD_MAX_SAMPLES (1u << 20)
+
 /* How deep curves can be made of curves: a curve with another as its base or as a part, and so on. A file can make a
    curve its own base or part (by a reference, or through a composite), which has no end, so the depth is limited.
 
@@ -2354,6 +2358,10 @@ prc_sample_curve(prc_context *ctx, prc_content_wire_edge *curve,
                         if (prc_exact_geom_curve_max_samples(ctx) != 0 &&
                             subcurve_num_samples >= prc_exact_geom_curve_max_samples(ctx))
                             break;
+                        /* The level EXACT has no cap, and a curve that never comes to its precision doubled the
+                           count until it wrapped to 0, and then went round for ever */
+                        if (subcurve_num_samples >= PRC_EXACT_GEOM_CURVE_HARD_MAX_SAMPLES)
+                            break;
                         subcurve_num_samples *= 2;
                     }
                 }
@@ -2442,6 +2450,9 @@ prc_sample_curve(prc_context *ctx, prc_content_wire_edge *curve,
             {
                 if (prc_exact_geom_curve_max_samples(ctx) != 0 && num_samples >= prc_exact_geom_curve_max_samples(ctx))
                     break;
+                /* As above: a level with no cap must still stop before the count wraps */
+                if (num_samples >= PRC_EXACT_GEOM_CURVE_HARD_MAX_SAMPLES)
+                    break;
                 num_samples *= 2;
             }
         }
@@ -2499,6 +2510,42 @@ prc_sample_curve(prc_context *ctx, prc_content_wire_edge *curve,
     }
 #endif
 
+    return 0;
+}
+
+/* The most offset curves one curve may be built on. An offset curve evaluates its base curve three times for each
+   point it gives (once for the point and twice for the slope), so a chain of k offsets costs 3 to the power k
+   evaluations of the curve at its end for every point. A chain of 31 would not end in a lifetime. */
+#define PRC_CURVE_MAX_OFFSET_CHAIN 8u
+
+/* Whether the chain of base curves below this curve (through offsets and transforms) is short, and has at most
+   PRC_CURVE_MAX_OFFSET_CHAIN offsets in it. */
+static int
+prc_curve_offset_chain_is_short(prc_context *ctx, prc_ptr_curve *curve)
+{
+    uint32_t offsets = 0;
+    uint32_t steps;
+
+    for (steps = 0; steps < PRC_CURVE_MAX_DEPTH; steps++)
+    {
+        curve = prc_resolve_ptr_curve(ctx, curve);
+        if (curve == NULL)
+            return 1; /* the caller's own checks refuse a curve that is not there */
+        if (curve->curve_type == PRC_TYPE_CRV_Offset)
+        {
+            if (++offsets > PRC_CURVE_MAX_OFFSET_CHAIN)
+                return 0;
+            curve = &curve->crv_offset->base_curve;
+        }
+        else if (curve->curve_type == PRC_TYPE_CRV_Transform)
+        {
+            curve = &curve->crv_transform->base_curve;
+        }
+        else
+        {
+            return 1;
+        }
+    }
     return 0;
 }
 
@@ -2629,6 +2676,13 @@ prc_get_curve_eval_func(prc_context *ctx, prc_ptr_curve *curve,
 
         if (base_curve.curve_type == PRC_TYPE_CRV_Offset)
             return PRC_ERROR_INTERNAL;
+
+        if (!prc_curve_offset_chain_is_short(ctx, curve))
+        {
+            prc_error(ctx, PRC_ERROR_INTERNAL, "A curve is built on more than %u offset curves\n",
+                (unsigned)PRC_CURVE_MAX_OFFSET_CHAIN);
+            return PRC_ERROR_INTERNAL;
+        }
 
         code = prc_get_curve_eval_func(ctx, &base_curve, &base_eval_func,
             &offset->base_params, min_u, max_u);

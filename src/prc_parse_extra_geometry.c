@@ -25,6 +25,8 @@
 
 #define TRIM_LOOP_INITIAL_SIZE 10
 #define CURVES_PERLOOP_INITIAL_SIZE 10
+/* The most curves one trim loop may hold; see prc_parse_ana_face_trim_loop */
+#define PRC_TRIM_LOOP_CURVE_MAX 10000u
 #define BREP_VERTEX_INITIAL_SIZE 1000
 #define BREP_EDGE_INITIAL_SIZE 1000
 /* Deepest chain of composite curves containing composite curves the parser
@@ -1243,6 +1245,17 @@ prc_parse_ana_face_trim_loop(prc_context *ctx, prc_bit_state *bit_state,
                 return PRC_ERROR_PARSE;
             }
             curve_index++;
+
+            /* A curve given by reference costs a few bits however many times it is named, so a small section can
+               name one curve millions of times, and each is then sampled. Real files hold at most 713 in a loop
+               (991 files measured); 10,000 is fourteen times that */
+            if (curve_index > PRC_TRIM_LOOP_CURVE_MAX)
+            {
+                prc_error(ctx, PRC_ERROR_PARSE,
+                    "Trim loop has more than %u curves in prc_parse_ana_face_trim_loop\n",
+                    (unsigned)PRC_TRIM_LOOP_CURVE_MAX);
+                return PRC_ERROR_PARSE;
+            }
 
             if (curve_index >= curve_capacity)
             {

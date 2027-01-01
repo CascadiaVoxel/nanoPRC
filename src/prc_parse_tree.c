@@ -29,6 +29,11 @@
    be an RI_Set). Both nestings are attacker-controlled via the file, so cap
    the depth to avoid unbounded C-stack recursion. */
 #define PRC_RI_RECURSION_MAX 256
+
+/* The most items one RI_Set may hold. Each is a prc_ri of 240 bytes, allocated before any is read, and the count is
+   checked only against the bits left in the section, so a set inside a set inside a set can each claim all of
+   them. The largest set in 991 files holds 10,924 items; 100,000 is nine times that and allocates at most 24 MB. */
+#define PRC_RI_SET_ITEM_MAX 100000u
 /* prc_parse_mkp_annotation_set_notag self-recurses on nested annotation
    sets, also attacker-controlled nesting depth. */
 #define PRC_MKP_ANNOTATION_SET_RECURSION_MAX 256
@@ -211,6 +216,13 @@ prc_parse_ri_set(prc_context *ctx, prc_bit_state *bit_state, prc_ri_set *data, i
     int code;
 
     data->number_of_items = prc_bitread_uint32(ctx, bit_state);
+
+    if (data->number_of_items > PRC_RI_SET_ITEM_MAX)
+    {
+        prc_error(ctx, PRC_ERROR_PARSE, "RI_Set has more than %u items in prc_parse_ri_set\n",
+            (unsigned)PRC_RI_SET_ITEM_MAX);
+        return PRC_ERROR_PARSE;
+    }
 
     if (data->number_of_items > 0)
     {

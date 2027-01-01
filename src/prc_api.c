@@ -2322,6 +2322,11 @@ cleanup:
 /* The most roots the model tree takes from a ModelFile; further ones are left out. */
 #define PRC_API_MAX_MODEL_ROOTS 64
 
+/* The most faces of exact geometry that all the parts of a file may hold together, counted once for each part that
+   names the body. The most in any file of the test corpus is 17,545. Each is 160 bytes, so this is 160 MB. This
+   is a limit of the library, not of the format. */
+#define PRC_API_MAX_EXACT_GEOM_FACE_RECORDS 1000000u
+
 /* The roots of the model tree: the product occurrences the ModelFile lists
    (Table 36), each found by the unique identifier of its file structure and
    its biased index among that structure's product occurrences. Adobe Acrobat
@@ -4535,6 +4540,9 @@ prc_api_get_number_tessellations(prc_context *ctx, prc_api_data data_in,
     uint32_t num_markup_tessellations = 0;
     uint32_t num_tess_in_file;
     uint32_t i, j, k;
+#if PRC_ENABLE_EXACT_GEOM_TESS
+    uint64_t exact_geom_face_records = 0;
+#endif
     prc_api_child_reserve *reserve = (prc_api_child_reserve *)model_tree->reserved;
     uint32_t num_parts = reserve->num_parts;
     uint32_t num_markups = reserve->num_markups;
@@ -4853,6 +4861,9 @@ prc_api_get_number_tessellations(prc_context *ctx, prc_api_data data_in,
                     code = prc_approximate_objects_exact_geom(ctx, data, &num_new_exact_geom_tess);
                     if (code < 0)
                     {
+                        /* What the call allocated before it failed belongs to this entry, and the release frees
+                           only the entries that are counted. */
+                        data->exact_geom_tess_part_count++;
                         prc_error(ctx, code, "Failed in prc_approximate_exact_geom\n");
                         return code;
                     }
@@ -4862,6 +4873,27 @@ prc_api_get_number_tessellations(prc_context *ctx, prc_api_data data_in,
                     data->exact_geom_total_tess_count += num_new_exact_geom_tess;
                     *num_exact_geom_tess = data->exact_geom_total_tess_count;
                     data->exact_geom_tess_part_count++;
+
+                    /* Every part that names a body gets a record for each face of the body, so a body that many
+                       parts name is held once for each of them. The records of all the parts together are
+                       limited, so that a file cannot make this the product of its parts and its faces. */
+                    {
+                        prc_exact_geom_tess *added = &data->exact_geom_tess_part[data->exact_geom_tess_part_count - 1];
+                        uint32_t shell_index;
+
+                        for (shell_index = 0; added->shells != NULL && shell_index < added->number_of_shells;
+                             shell_index++)
+                        {
+                            exact_geom_face_records += added->shells[shell_index].number_of_faces;
+                        }
+                        if (exact_geom_face_records > PRC_API_MAX_EXACT_GEOM_FACE_RECORDS)
+                        {
+                            prc_error(ctx, PRC_API_ERROR_PARSER,
+                                "The parts hold more than %u faces of exact geometry together\n",
+                                (unsigned)PRC_API_MAX_EXACT_GEOM_FACE_RECORDS);
+                            return PRC_API_ERROR_PARSER;
+                        }
+                    }
                 }
             }
         }

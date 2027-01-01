@@ -1018,7 +1018,11 @@ prc_approximate_objects_exact_geom_in_context(prc_context *ctx, prc_api_data dat
         {
             num_faces_in_shell = 1;
         }
-        data->exact_geom_tess_part[geom_count].shells[i].faces = (prc_exact_geom_face *)prc_calloc(ctx, num_faces, sizeof(prc_exact_geom_face));
+        /* Each shell gets an array of its own faces. It was given the faces of all the shells, which with many
+           shells and many faces asked for their product. A shell with no faces has no array. */
+        if (num_faces_in_shell == 0)
+            continue;
+        data->exact_geom_tess_part[geom_count].shells[i].faces = (prc_exact_geom_face *)prc_calloc(ctx, num_faces_in_shell, sizeof(prc_exact_geom_face));
         if (data->exact_geom_tess_part[geom_count].shells[i].faces == NULL)
         {
             prc_error(ctx, PRC_ERROR_MEMORY, "Allocation failure of faces in prc_approximate_objects_exact_geom\n");

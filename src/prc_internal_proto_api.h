@@ -87,6 +87,9 @@ typedef struct prc_internal_api_edge_list_s
 typedef struct prc_internal_api_uncomm_tess_data_s
 {
     uint32_t **src_index_data;
+    /* One past the last index of the face's triangulated index array, or NULL if it has none. The reads through
+       src_index_data are checked against it. */
+    const uint32_t *src_index_end;
     prc_api_tess_vertex_buffer *vertex_out;
     uint32_t *vertex_indices;
     prc_internal_api_normal *normals_internal;
@@ -220,7 +223,7 @@ int prc_internal_api_set_strips(prc_context *ctx, prc_tess_face face,
     uint8_t is_single_norm, prc_internal_api_tess_entities *entities,
     size_t *face_tessellation_index, size_t *num_indices);
 
-void prc_internal_api_set_triangles(prc_context *ctx, prc_tess_face face,
+int prc_internal_api_set_triangles(prc_context *ctx, prc_tess_face face,
     uint8_t is_single_norm, prc_internal_api_tess_entities *entities,
     size_t *face_tessellation_index, size_t *num_indices);
 

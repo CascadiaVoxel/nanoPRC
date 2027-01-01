@@ -622,7 +622,7 @@ prc_parse_attribute_data(prc_context *ctx, prc_bit_state *bit_state, prc_attribu
                 data->attributes[k].attributes =
                     (prc_attribute_key_value *)prc_calloc(ctx, data->attributes[k].number_attributes,
                         sizeof(prc_attribute_key_value));
-                if (data->attributes == NULL)
+                if (data->attributes[k].attributes == NULL)
                 {
                     prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_parse_attribute_data\n");
                     return PRC_ERROR_MEMORY;

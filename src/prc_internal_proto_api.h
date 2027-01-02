@@ -262,6 +262,8 @@ int prc_internal_api_get_style(prc_context *ctx, prc_file_struct_internal_global
     prc_api_material *material, prc_internal_graph_style *style, float *color,
     float alpha, uint8_t dont_allow_texture);
 
+void prc_internal_api_release_texture_chain(prc_context *ctx, prc_internal_texture *texture);
+
 int prc_internal_set_texture_style(prc_context *ctx, prc_file_struct_internal_global_data *global_data,
     prc_file_structure_header *header, const prc_graph_material *graph_material,
     prc_internal_graph_style *style, prc_internal_texture *internal_texture);

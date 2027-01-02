@@ -27,6 +27,9 @@
 #define PRC_UNLIKELY(x) (x)
 #endif
 
+/* The most bytes of copies of the current name ("same name") that one section may hold: 10 MiB */
+#define PRC_MAX_SAME_NAME_BYTES (10u * 1024u * 1024u)
+
 typedef struct prc_bit_state_s prc_bit_state;
 struct prc_bit_state_s
 {
@@ -41,6 +44,8 @@ struct prc_bit_state_s
 	   that entity's own copy, which lives until the parsed data is released. */
 	const unsigned char *curr_name;
 	prc_unsigned_int curr_name_size;
+	/* The bytes given to copies of the current name in this section (prc_parse_name), which is limited */
+	uint64_t name_copy_bytes;
 	prc_graphics_content graphics_content;
 };
 

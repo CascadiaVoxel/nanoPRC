@@ -66,6 +66,7 @@ typedef struct prc_stitch_grid_s
    within this many cells is not near the mesh's boundary (its loop was unrolled past the mesh's uv, say), and
    searching the whole grid for it would cost as much as the grid has cells. */
 #define PRC_STITCH_MAX_RINGS 8
+#define PRC_STITCH_MAX_NODES 8388608u    /* entries in the grid of segments (prc_stitch_grid_put) */
 
 static void
 prc_stitch_grid_free(prc_context *ctx, prc_stitch_grid *g)
@@ -134,6 +135,15 @@ prc_stitch_cell_index(double v, double origin, double cell, uint32_t count)
 static int
 prc_stitch_grid_put(prc_context *ctx, prc_stitch_grid *g, int64_t cx, int64_t cy, uint32_t id)
 {
+    /* Each segment is entered in every cell it crosses, and the grid has up to 4096 cells along each side, so the
+       number of entries is not limited by the number of segments. The entries are 8 bytes each, and are limited
+       to 2^23 (64 MiB). The largest number of entries in a model of the prc-db corpus is 963,918, so the
+       limit is about 8.7 times that. */
+    if (g->num_nodes >= PRC_STITCH_MAX_NODES)
+    {
+        prc_error(ctx, PRC_ERROR_MEMORY, "More than %u entries in the stitching grid\n", (unsigned)PRC_STITCH_MAX_NODES);
+        return PRC_ERROR_MEMORY;
+    }
     if (g->num_nodes == g->node_cap)
     {
         uint32_t cap = g->node_cap ? g->node_cap * 2 : 1024;

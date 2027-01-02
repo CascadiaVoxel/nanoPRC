@@ -130,7 +130,7 @@ prc_taylor_sin(double x)
 /* Compute the normal vector from the triangle sorted vertices, the vertex normal
    angles, and the vertex normal bits */
 static int
-prc_compute_vertex_normal(prc_vec3 V1, prc_vec3 V2, prc_vec3 V3, double theta,
+prc_compute_vertex_normal(prc_tess_3d_compressed *data, prc_vec3 V1, prc_vec3 V2, prc_vec3 V3, double theta,
     double phi, uint8_t tri_reversed, uint8_t x_reversed, uint8_t y_reversed,
     prc_vec3 *vertex_normal)
 {
@@ -214,7 +214,11 @@ prc_compute_vertex_normal(prc_vec3 V1, prc_vec3 V2, prc_vec3 V3, double theta,
 
         /* X_norm is either V1_norm, V2_norm, or V3_norm all of which have
            already been normalized */
-        int code2 = prc_vec_make_orth_basis_normals(&basis);
+        int code2;
+
+        data->normal_fallback_reached = 1;
+        code2 = data->normal_basis_alt ? prc_vec_make_orth_basis_normals_alt(&basis) :
+                                         prc_vec_make_orth_basis_normals(&basis);
         if (code2 < 0)
         {
             return code2;
@@ -385,7 +389,7 @@ prc_scale_data_points(prc_context *ctx, const prc_tess_3d_compressed *data,
 
 /* Used to compute the normal of the triangle */
 static int
-prc_derive_normal(prc_context *ctx, const prc_tess_3d_compressed *data,
+prc_derive_normal(prc_context *ctx, prc_tess_3d_compressed *data,
     uint32_t triangle_index, treated_triangle *treated_tri, prc_vec3 *normal)
 {
     prc_vec3 midpoint, v1, v2;
@@ -404,7 +408,9 @@ prc_derive_normal(prc_context *ctx, const prc_tess_3d_compressed *data,
         /* When this failure occurs we need to use the other method to make a basis
            Note that v1 has not yet been normalized */
         basis.X = v1;
-        code = prc_vec_make_orth_basis_normals(&basis);
+        data->normal_fallback_reached = 1;
+        code = data->normal_basis_alt ? prc_vec_make_orth_basis_normals_alt(&basis) :
+                                        prc_vec_make_orth_basis_normals(&basis);
         *normal = basis.Z;
     }
 
@@ -1393,6 +1399,7 @@ prc_decode_normal(prc_context *ctx, prc_tess_3d_compressed *data,
         normal_state->decoded_angles_count - normal_state->angle_index < 2)
     {
         prc_error(ctx, PRC_ERROR_PARSE, "More compressed normals than stored angles\n");
+        data->normal_angles_ran_out = 1;
         return PRC_ERROR_PARSE;
     }
     theta = normal_state->decoded_angles[normal_state->angle_index];
@@ -1402,7 +1409,7 @@ prc_decode_normal(prc_context *ctx, prc_tess_3d_compressed *data,
     /* Compute the normal vector using the sorted vertices, the angles and the current_bits
         These last two are unique to the current vertex, so that we are computing a normal
         vector for that vertex */
-    code = prc_compute_vertex_normal(treated_tri->points[0], treated_tri->points[1],
+    code = prc_compute_vertex_normal(data, treated_tri->points[0], treated_tri->points[1],
                                     treated_tri->points[2], theta, phi, tri_reversed,
                                     x_reversed, y_reversed, &vertex_normal);
     if (code < 0)
@@ -2702,8 +2709,8 @@ prc_compressed_texture_decode_triangle(prc_context *ctx, prc_tess_3d_compressed 
 
 /* This handles all the cases. With and without faces, calculating normals or
    just decoding normals */
-int
-prc_decode_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *data, uint8_t debug_tess)
+static int
+prc_decode_compressed_tess_attempt(prc_context *ctx, prc_tess_3d_compressed *data, uint8_t debug_tess)
 {
     int k;
     prc_vec3 *point_array_scaled = NULL;
@@ -5070,4 +5077,49 @@ int prc_compute_edges_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *
     prc_free(ctx, edge_keep_flags);
 
     return 0;
+}
+
+/* Decodes the compressed tessellation. The normals of a triangle whose frame degenerates are built on a basis that
+   10.3 (Basis pseudo code) fixes, and every file read so far decodes with it but one: a SOLIDWORKS 2025 file
+   (issue 486) stops with "More compressed normals than stored angles" and decodes only when the second trial axis
+   of that basis is (0,0,1), the choice nanoPRC made until 28 August 2026, in place of (1,0,0).
+
+   So the specification's basis is used first, for every file. Only when that decode fails for want of stored
+   angles, and only when it had reached the fallback (without the fallback the axis cannot matter), is the decode
+   run once more with the other axis. A file that decodes the first time is never decoded twice, and gets the same
+   result as before. If the second decode fails as well, the first failure is the one reported. */
+int
+prc_decode_compressed_tess(prc_context *ctx, prc_tess_3d_compressed *data, uint8_t debug_tess)
+{
+    prc_exception *before_first;
+    prc_exception *after_first;
+    int code;
+
+    data->normal_basis_alt = 0;
+    data->normal_fallback_reached = 0;
+    data->normal_angles_ran_out = 0;
+
+    before_first = ctx->exception;
+    code = prc_decode_compressed_tess_attempt(ctx, data, debug_tess);
+    if (code >= 0 || !data->normal_angles_ran_out || !data->normal_fallback_reached)
+        return code;
+
+    /* A failed decode has released what it made (see the cleanup of the attempt), so it can be run again */
+    after_first = ctx->exception;
+    data->normal_basis_alt = 1;
+    data->normal_fallback_reached = 0;
+    data->normal_angles_ran_out = 0;
+    if (prc_decode_compressed_tess_attempt(ctx, data, debug_tess) >= 0)
+    {
+        /* The complaint of the first attempt describes a reading that was dropped on purpose */
+        while (ctx->exception != before_first)
+            prc_error_pop(ctx);
+        return 0;
+    }
+
+    /* Both failed: report the first, and leave the structure as the first left it */
+    while (ctx->exception != after_first)
+        prc_error_pop(ctx);
+    data->normal_basis_alt = 0;
+    return code;
 }

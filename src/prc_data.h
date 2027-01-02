@@ -2216,6 +2216,11 @@ struct prc_tess_3d_compressed_s
     int32_t *point_reference_array;
     prc_bool must_recalculate_normals;
     prc_bool *normal_is_reversed;
+    /* Set and read by prc_decode_compressed_tess alone, see there: which axis the degenerate-frame fallback of the
+       normals takes, whether a decode reached that fallback, and whether it ran out of stored angles. */
+    uint8_t normal_basis_alt;
+    uint8_t normal_fallback_reached;
+    uint8_t normal_angles_ran_out;
     double crease_angle;
     uint8_t normal_recalculation_flags;
     uint8_t normal_angle_number_of_bits;

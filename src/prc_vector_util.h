@@ -74,6 +74,7 @@ struct prc_compress_triangle_s
 };
 
 int prc_vec_make_orth_basis_normals(prc_basis *basis);
+int prc_vec_make_orth_basis_normals_alt(prc_basis *basis);
 int prc_vec_make_orth_basis(prc_basis *basis);
 int prc_vec_compute_basis_origin(prc_vec3 v0, prc_vec3 v1, prc_vec3 v3, prc_basis *basis, prc_vec3 *origin);
 void prc_vec_apply_basis_origin(prc_basis basis, prc_vec3 origin, prc_vec3 input_point, prc_vec3 *output_point);

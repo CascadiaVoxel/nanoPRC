@@ -503,6 +503,34 @@ prc_vec_make_orth_basis_normals(prc_basis *basis)
     return prc_vec_make_orth_basis(basis);
 }
 
+/* The same as prc_vec_make_orth_basis_normals, except that when X is parallel to (0,1,0) the second trial axis is
+   (0,0,1) where 10.3 has (1,0,0). Until 28 August 2026 the normal case picked (0,0,1), and a SOLIDWORKS 2025 file
+   (issue 486) decodes only with it: the two bases differ by a quarter turn about X, and so do the normals built on
+   them. prc_decode_compressed_tess tries this one only after the specification's has failed, on a file that reached
+   the fallback. */
+int
+prc_vec_make_orth_basis_normals_alt(prc_basis *basis)
+{
+    if (prc_vec_normalize(&basis->X) < 0)
+        return PRC_VEC_ERROR;
+
+    prc_vec_set(&basis->Y, 0, 1, 0);
+    prc_vec_cross(basis->X, basis->Y, &basis->Z);
+    if (prc_vec_normalize(&basis->Z) < 0)
+    {
+        prc_vec_set(&basis->Y, 0, 0, 1);
+        prc_vec_cross(basis->X, basis->Y, &basis->Z);
+        if (prc_vec_normalize(&basis->Z) < 0)
+            return PRC_VEC_ERROR;
+    }
+
+    prc_vec_cross(basis->Z, basis->X, &basis->Y);
+    if (prc_vec_normalize(&basis->Y) < 0)
+        return PRC_VEC_ERROR;
+
+    return 0;
+}
+
 /* This is the MakeOrthoRep method from the spec.
    Note that in that bit of code the * operator is defined
    to be the cross product for the PrcPt objects

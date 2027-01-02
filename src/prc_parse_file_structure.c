@@ -181,6 +181,14 @@ prc_parse_file_globals(prc_context *ctx, prc_filestructure *file_struct, prc_bit
             return code;
         }
     }
+
+    /* The user data is the last field of the globals, after the extension */
+    code = prc_parse_user_data(ctx, bit_state, &file_struct->globals->user_data);
+    if (code < 0)
+    {
+        prc_error(ctx, code, "Parsing error in prc_parse_user_data\n");
+        return code;
+    }
     return code;
 }
 
@@ -442,6 +450,12 @@ prc_parse_file_schema_and_global(prc_context *ctx, prc_filestructure *file_struc
         prc_error(ctx, code, "Error in prc_parse_file_globals\n");
         return code;
     }
+
+    /* The globals end the section, so what remains after their user data should be padding */
+    code = prc_check_section_consumed(ctx, &bit_state, file_struct->schema_globals_unzipped,
+                                      file_struct->schema_globals_size, "globals");
+    if (code < 0)
+        return code;
     return 0;
 }
 

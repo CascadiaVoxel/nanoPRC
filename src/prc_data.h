@@ -4014,6 +4014,7 @@ struct prc_schema_read_s
 {
     int in_for_loop;
     uint32_t loop_value;
+    int *recursion; /* how many parent programs are running inside one another; see EPRCSchema_Parent_Type */
     prc_schema_tokens_t data_type;
     union
     {

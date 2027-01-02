@@ -398,17 +398,54 @@ prc_execute_schema_instruction(prc_context *ctx, prc_bit_state *bit_state,
         return offset + 1;
 
     case EPRCSchema_Parent_Type:
-        /* Next token in the token aris the parent type.  This is a tricky one.
-           This parent could have a schema of its own.  We need to hand back the
-           type so that we can run the appropriate schema */
-        data_read->data_type = EPRCSchema_PARENT_TYPE;
+    {
+        /* Each Parent_Type token reads, at the place where it stands in the
+           program, the data of one object of the parent type, without that
+           type's own type value: by the program the file declares for the
+           type (ISO 14739-1, 8.3.13 EPRCSchema_Parent_Type; draft pull
+           request 358 of the specification states it so). A token at the start
+           of a program reads the parent's data before the object's own fields,
+           and a program with eight tokens reads eight parents. The parent's
+           program may hold tokens of its own, so this runs inside itself, to a
+           depth of SCHEMA_RECURSION_MAX. */
+        int parent_code;
+        prc_entity_schema *parent_schema;
+
         if (offset + 1 >= count)
         {
             prc_error(ctx, PRC_SCHEMA_ERROR, "Schema operand past the end of the schema\n");
             return PRC_SCHEMA_ERROR;
         }
-        data_read->parent_type = codes[offset + 1];
+        if (parent_read->recursion == NULL || *parent_read->recursion >= SCHEMA_RECURSION_MAX)
+        {
+            prc_error(ctx, PRC_SCHEMA_ERROR, "Error in prc_execute_schema recursion\n");
+            return PRC_SCHEMA_ERROR;
+        }
+
+        parent_code = prc_check_for_schema(ctx, codes[offset + 1]);
+        if (parent_code <= 0)
+        {
+            prc_error(ctx, PRC_SCHEMA_ERROR, "Unknown parent schema type in prc_execute_schema\n");
+            return PRC_SCHEMA_ERROR;
+        }
+        parent_schema = prc_get_schema(ctx, (uint32_t)(parent_code - 1));
+        if (parent_schema == NULL)
+        {
+            prc_error(ctx, PRC_SCHEMA_ERROR, "Invalid parent schema index in prc_execute_schema\n");
+            return PRC_SCHEMA_ERROR;
+        }
+
+        *parent_read->recursion += 1;
+        code = prc_execute_schema(ctx, bit_state, parent_schema, parent_read->recursion);
+        *parent_read->recursion -= 1;
+        if (code < 0)
+        {
+            prc_error(ctx, code, "Error in prc_execute_schema recursion\n");
+            return code;
+        }
+        data_read->data_type = EPRCSchema_Operator_IGNORE1;
         return offset + 2;
+    }
 
     case EPRCSchema_Vector_2D:
         data_read->data_type = EPRCSchema_Vector_2D;
@@ -689,13 +726,6 @@ prc_execute_schema_instruction(prc_context *ctx, prc_bit_state *bit_state,
                 {
                     prc_error(ctx, PRC_SCHEMA_ERROR, "Error with EPRCSchema_Block_Version\n");
                     return offset;
-                }
-                /* Check for presence of parent type. In that case, we may need
-                   to execute another schema */
-                if (data_read->data_type == EPRCSchema_PARENT_TYPE)
-                {
-                    parent_read->data_type = EPRCSchema_PARENT_TYPE;
-                    parent_read->parent_type = data_read->parent_type;
                 }
             }
             if (offset >= count)
@@ -1149,8 +1179,6 @@ prc_execute_schema(prc_context *ctx, prc_bit_state *bit_state,
     int offset;
     prc_schema_read data_read, parent_read;
     schema_dict *variable_dict = NULL;
-    int parent_code;
-    int code;
 
     if (schema == NULL)
     {
@@ -1163,6 +1191,7 @@ prc_execute_schema(prc_context *ctx, prc_bit_state *bit_state,
 
     parent_read.data_type = EPRCSchema_Operator_IGNORE1;
     parent_read.in_for_loop = 0;
+    parent_read.recursion = recursion;
 
     for (offset = 0; offset < schema->token_count;)
     {
@@ -1183,39 +1212,6 @@ prc_execute_schema(prc_context *ctx, prc_bit_state *bit_state,
             schema_dict *next = variable_dict->next;
             prc_free(ctx, variable_dict);
             variable_dict = next;
-        }
-    }
-
-    if (parent_read.data_type == EPRCSchema_PARENT_TYPE)
-    {
-        prc_entity_schema *parent_schema;
-
-        *recursion = *recursion + 1;
-        if (*recursion > SCHEMA_RECURSION_MAX)
-        {
-            prc_error(ctx, PRC_SCHEMA_ERROR, "Error in prc_execute_schema recursion\n");
-            return PRC_SCHEMA_ERROR;
-        }
-
-        parent_code = prc_check_for_schema(ctx, parent_read.parent_type);
-        if (parent_code <= 0)
-        {
-            prc_error(ctx, PRC_SCHEMA_ERROR, "Unknown parent schema type in prc_execute_schema\n");
-            return PRC_SCHEMA_ERROR;
-        }
-
-        parent_schema = prc_get_schema(ctx, (uint32_t)(parent_code - 1));
-        if (parent_schema == NULL)
-        {
-            prc_error(ctx, PRC_SCHEMA_ERROR, "Invalid parent schema index in prc_execute_schema\n");
-            return PRC_SCHEMA_ERROR;
-        }
-
-        code = prc_execute_schema(ctx, bit_state, parent_schema, recursion);
-        if (code < 0)
-        {
-            prc_error(ctx, code, "Error in prc_execute_schema recursion\n");
-            return code;
         }
     }
 

@@ -516,7 +516,9 @@ prc_write_file_struct_header_size_ex(const prc_write_embedded_file *files, uint3
 
         /* Offsets into the written file are uint32; a header that cannot be
            addressed is worse than a refusal. */
-        if (add < files[k].size || total > (size_t)0xFFFFFFFFu - add)
+        /* add can itself be more than the offsets can hold (a file of nearly 4 GiB, or more where a size_t is 64
+           bits), and then the subtraction below would wrap to a large number that total is never above */
+        if (add < files[k].size || add > (size_t)0xFFFFFFFFu || total > (size_t)0xFFFFFFFFu - add)
             return 0;
         total += add;
     }

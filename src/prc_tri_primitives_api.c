@@ -6398,7 +6398,11 @@ compressed_failure:
         }
 
         if (vertex_colors != NULL)
+        {
             prc_free(ctx, vertex_colors);
+            /* wire_failure below frees it if it is still set, and an allocation below can fail */
+            vertex_colors = NULL;
+        }
 
         /* If number_of_wire_indexes is zero the tessellation coordinates represent
            a single wire edge. If not, we then have a sequence that is the number of
@@ -6529,28 +6533,34 @@ compressed_failure:
                     else
                         wire[wire_count].type = PRC_API_LINE_STRIP;
 
-                    /* Add the additional line */
-                    wire_count++;
-                    wire[wire_count].num_indices = 2;
-                    wire[wire_count].capacity = 2;
-                    wire[wire_count].vertex_indices = (uint32_t *)prc_calloc(ctx,
-                                                                2, sizeof(uint32_t));
-                    if (wire[wire_count].vertex_indices == NULL)
+                    /* The line that joins this one to the one before it needs one before it, with indices to join
+                       from: the first element has none (there is no element before it to read), and an element
+                       with no indices has no end to join */
+                    if (k > 0 && tess->wire_elements[k - 1].number_of_wire_indexes > 0 && num_indices > 0)
                     {
-                        prc_error(ctx, PRC_API_ERROR_MEMORY,
-                            "Memory allocation failed for connecting wire indices\n");
-                        code = PRC_API_ERROR_MEMORY;
-                        goto wire_failure;
+                        /* Add the additional line */
+                        wire_count++;
+                        wire[wire_count].num_indices = 2;
+                        wire[wire_count].capacity = 2;
+                        wire[wire_count].vertex_indices = (uint32_t *)prc_calloc(ctx,
+                                                                    2, sizeof(uint32_t));
+                        if (wire[wire_count].vertex_indices == NULL)
+                        {
+                            prc_error(ctx, PRC_API_ERROR_MEMORY,
+                                "Memory allocation failed for connecting wire indices\n");
+                            code = PRC_API_ERROR_MEMORY;
+                            goto wire_failure;
+                        }
+
+                        /* Copy the indices */
+                        prc_tess_3d_wire_element *prev_wire_elements = &tess->wire_elements[k - 1];
+                        uint32_t prev_num_indices = prev_wire_elements->number_of_wire_indexes;
+                        wire[wire_count].vertex_indices[0] = prev_wire_elements->wire_indexes[prev_num_indices - 1];
+                        wire[wire_count].vertex_indices[1] = wire[wire_count - 1].vertex_indices[0];
+
+                        /* Set the type */
+                        wire[wire_count].type = PRC_API_LINE;
                     }
-
-                    /* Copy the indices */
-                    prc_tess_3d_wire_element *prev_wire_elements = &tess->wire_elements[k - 1];
-                    uint32_t prev_num_indices = prev_wire_elements->number_of_wire_indexes;
-                    wire[wire_count].vertex_indices[0] = prev_wire_elements->wire_indexes[prev_num_indices - 1];
-                    wire[wire_count].vertex_indices[1] = wire[wire_count - 1].vertex_indices[0];
-
-                    /* Set the type */
-                    wire[wire_count].type = PRC_API_LINE;
                 }
                 else
                 {

@@ -85,6 +85,12 @@ prc_parse_entity_schema(prc_context *ctx, prc_bit_state *bit_state, prc_entity_s
 
     if (data->token_count > 0)
     {
+        if (!prc_bitread_count_fits(bit_state, (uint64_t)data->token_count))
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Count larger than the rest of the section in prc_parse_entity_schema\n");
+            data->token_count = 0;
+            return PRC_ERROR_PARSE;
+        }
         data->schema_tokens = (unsigned int *)prc_calloc(ctx, data->token_count, sizeof(unsigned int));
         if (data->schema_tokens == NULL)
         {
@@ -137,6 +143,12 @@ prc_parse_file_globals(prc_context *ctx, prc_filestructure *file_struct, prc_bit
 
     if (file_struct->globals->file_count > 0)
     {
+        if (!prc_bitread_count_fits(bit_state, (uint64_t)file_struct->globals->file_count))
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Count larger than the rest of the section in prc_parse_file_globals\n");
+            file_struct->globals->file_count = 0;
+            return PRC_ERROR_PARSE;
+        }
         file_struct->globals->unique_ids = (prc_unique_id *)prc_calloc(ctx, file_struct->globals->file_count, sizeof(prc_unique_id));
         if (file_struct->globals->unique_ids == NULL)
         {
@@ -219,6 +231,12 @@ prc_parse_file_schema(prc_context *ctx, prc_filestructure *file_struct, prc_bit_
     data->schema_count = prc_bitread_uint32(ctx, bit_state);
     if (data->schema_count > 0)
     {
+        if (!prc_bitread_count_fits(bit_state, (uint64_t)data->schema_count))
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "Count larger than the rest of the section in prc_parse_file_schema\n");
+            data->schema_count = 0;
+            return PRC_ERROR_PARSE;
+        }
         data->entity_schema = (prc_entity_schema *)prc_calloc(ctx, data->schema_count, sizeof(prc_entity_schema));
         if (data->entity_schema == NULL)
         {
@@ -378,6 +396,12 @@ prc_parse_model_file(prc_context *ctx, prc_filestructure *file_struct,
             uint8_t product_occurence_is_active;
         }
 
+        if (!prc_bitread_count_fits(&bit_state, (uint64_t)file_struct_count))
+        {
+            prc_error(ctx, PRC_ERROR_PARSE,
+                "More file structures than the model section has bits for in prc_parse_model_file\n");
+            return PRC_ERROR_PARSE;
+        }
         data->file_structure_index_in_model_file = (uint32_t *)prc_calloc(ctx,
             file_struct_count, sizeof(uint32_t));
         if (data->file_structure_index_in_model_file == NULL)

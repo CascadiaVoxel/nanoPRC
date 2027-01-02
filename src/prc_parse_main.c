@@ -685,6 +685,12 @@ prc_parse_filestruct_header(prc_context *ctx, uint8_t* buff, size_t avail)
    section_count, then section_count uint32 offsets. */
 #define PRC_FILE_INFO_FIXED_BYTES   (16u + 4u + 4u)
 
+/* The most file structures a file may declare. The most in any file of the test corpus is 312. Each file
+   structure keeps its own copies of the blocks it names, and the model section keeps an index array with one
+   entry per file structure for each of them, so what a file can make the library hold grows with the square of
+   this number. This is a limit of the library, not of the format. */
+#define PRC_MAX_FILE_STRUCTURES     4096u
+
 /* Name the 3D format a file actually is, when it is not the one we read.
 
    PDF can carry several 3D payload formats, and a reader for one of them
@@ -770,6 +776,25 @@ prc_parse_main_header(prc_context *ctx, uint8_t *buff, size_t buff_size)
 
     if (header->filestructure_count > 0)
     {
+        /* Every file structure takes at least PRC_FILE_INFO_FIXED_BYTES of the file, so a count that the bytes
+           left cannot hold is refused before an array is sized from it. */
+        if ((size_t)(ptr - buff) > buff_size ||
+            (size_t)header->filestructure_count > (buff_size - (size_t)(ptr - buff)) / PRC_FILE_INFO_FIXED_BYTES)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE,
+                "The header declares %u file structures, more than the file can hold\n",
+                (unsigned)header->filestructure_count);
+            prc_free(ctx, header);
+            return NULL;
+        }
+        if (header->filestructure_count > PRC_MAX_FILE_STRUCTURES)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE,
+                "The header declares %u file structures, more than the %u this library reads\n",
+                (unsigned)header->filestructure_count, (unsigned)PRC_MAX_FILE_STRUCTURES);
+            prc_free(ctx, header);
+            return NULL;
+        }
         header->file_info = prc_create_file_struct_array(ctx, header->filestructure_count);
         if (header->file_info == NULL)
         {
@@ -821,6 +846,25 @@ prc_parse_main_header(prc_context *ctx, uint8_t *buff, size_t buff_size)
                 for (j = 0; j < header->file_info[k].section_count; j++)
                 {
                     ptr = prc_read_32bits_unsigned(ctx, ptr, &header->file_info[k].section_offset[j]);
+                }
+            }
+        }
+        /* Two file structures that start at the same place would each be read and kept in full. A real file has
+           each file structure at its own offset. The count is limited above, so comparing each pair is cheap. */
+        for (k = 1; k < header->filestructure_count; k++)
+        {
+            for (j = 0; j < k; j++)
+            {
+                if (header->file_info[k].section_count > 0 && header->file_info[j].section_count > 0 &&
+                    header->file_info[k].section_offset[0] == header->file_info[j].section_offset[0])
+                {
+                    prc_error(ctx, PRC_ERROR_PARSE,
+                        "File structures %u and %u start at the same offset\n", (unsigned)j, (unsigned)k);
+                    for (j = 0; j < header->filestructure_count; j++)
+                        prc_free(ctx, header->file_info[j].section_offset);
+                    prc_free(ctx, header->file_info);
+                    prc_free(ctx, header);
+                    return NULL;
                 }
             }
         }

@@ -20,6 +20,11 @@
 #include "prc_internal_api.h"
 #include "prc_data.h"
 
+/* The most layers a texture may be chained through. The most in any file of the test corpus is 2. Every face that
+   uses a textured style builds its own copy of the chain, so what a file can make the library hold is the product
+   of its faces and the layers. This is a limit of the library, not of the format. */
+#define PRC_MAX_TEXTURE_LAYERS 16u
+
 
 void prc_internal_api_initialize_vertex(prc_context *ctx,
     prc_api_tess_vertex_buffer *vertex_buffer)
@@ -154,6 +159,23 @@ prc_api_get_texture_layer(prc_context *ctx, const prc_api_texture *texture, uint
     }
     prc_internal_api_fill_texture(t, layer_out);
     return 0;
+}
+
+/* Frees the layers after the first of a texture chain, and leaves the chain
+   empty. The first layer lives in the style itself and is not freed. */
+void
+prc_internal_api_release_texture_chain(prc_context *ctx, prc_internal_texture *texture)
+{
+    prc_internal_texture *next = texture->next_texture;
+
+    while (next != NULL)
+    {
+        prc_internal_texture *after = next->next_texture;
+
+        prc_free(ctx, next);
+        next = after;
+    }
+    texture->next_texture = NULL;
 }
 
 void
@@ -610,7 +632,7 @@ prc_internal_set_texture_style(prc_context *ctx, prc_file_struct_internal_global
         /* The next layer must be a material that exists, and a chain longer
            than the material table must revisit one of them: a loop. */
         if ((uint32_t)current_internal_texture->next_texture_index >= global_data->material_count ||
-            num_layers >= global_data->material_count)
+            num_layers >= global_data->material_count || num_layers >= PRC_MAX_TEXTURE_LAYERS)
         {
             return PRC_ERROR_PARSE;
         }

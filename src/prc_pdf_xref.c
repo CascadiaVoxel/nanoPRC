@@ -27,6 +27,12 @@
 
 #define PRC_PDF_MAX_NUM_CONTENT_STREAMS 1024
 
+/* The most entries all the cross reference sections of a file may add up to. This is the limit of indirect objects
+   in a file that the PDF specification gives in its implementation limits, 8,388,607 (ISO 32000-1, Annex C).
+   Each section was checked against the bytes it read, but nothing checked their sum, so a chain of sections that
+   all read the same bytes could make the table grow by a section's worth for every section in the chain. */
+#define PRC_PDF_MAX_XREF_OBJECTS 8388607u
+
 static void
 pdf_xref_free_stream_buffers(prc_context *ctx, uint8_t **buff_out_xref,
     uint8_t **buff_out_xref_decode)
@@ -289,7 +295,8 @@ pdf_parse_xref_non_compressed(prc_context *ctx, uint8_t *pdf_buff_in,
         /* The two counts are added in 32 bits and the sum is then multiplied by the size of an entry, in a
            size_t that may be 32 bits as well. Neither may wrap, or the array is smaller than the count */
         if (total_xref_objects > UINT32_MAX - prev_num_xref_objects ||
-            (uint64_t)prev_num_xref_objects + total_xref_objects > SIZE_MAX / sizeof(prc_pdf_xref))
+            (uint64_t)prev_num_xref_objects + total_xref_objects > SIZE_MAX / sizeof(prc_pdf_xref) ||
+            (uint64_t)prev_num_xref_objects + total_xref_objects > PRC_PDF_MAX_XREF_OBJECTS)
         {
             prc_free(ctx, xref_objects);
             prc_error(ctx, PRC_ERROR_PARSE, "Too many xref objects in PDF file\n");
@@ -522,7 +529,8 @@ prc_pdf_xref_stream_parse(prc_context *context, prc_pdf_head_xref *xref,
     }
 
     if (xref_num_objects > (UINT32_MAX - xref->num_objects) ||
-        (uint64_t)xref->num_objects + xref_num_objects > SIZE_MAX / sizeof(prc_pdf_xref))
+        (uint64_t)xref->num_objects + xref_num_objects > SIZE_MAX / sizeof(prc_pdf_xref) ||
+        (uint64_t)xref->num_objects + xref_num_objects > PRC_PDF_MAX_XREF_OBJECTS)
     {
         return PRC_ERROR_PDF;
     }

@@ -632,12 +632,23 @@ prc_write_tess_3d_ex(prc_context *ctx, prc_bit_write_state *s,
                     refs += cfg->strips[g].num_vertices;
             }
 
-            if (prc_bitwrite_bit(ctx, s, 1) != 0) goto fail;                 /* has_vertex_colors */
-            if (prc_write_vertex_colors(ctx, s, p->vertex_colors, color_cursor, refs,
-                                        p->vertex_colors_have_alpha, 0, 0) != 0)
-                goto fail;
+            if (refs == 0)
+            {
+                /* A face with no triangles, fans or strips has no colours to
+                   give, and the reader refuses a colour array of none; writing
+                   the first colour regardless read one past what was given.
+                   The count of colours was checked against the whole mesh above */
+                if (prc_bitwrite_bit(ctx, s, 0) != 0) goto fail;             /* has_vertex_colors */
+            }
+            else
+            {
+                if (prc_bitwrite_bit(ctx, s, 1) != 0) goto fail;             /* has_vertex_colors */
+                if (prc_write_vertex_colors(ctx, s, p->vertex_colors, color_cursor, refs,
+                                            p->vertex_colors_have_alpha, 0, 0) != 0)
+                    goto fail;
 
-            color_cursor += refs;
+                color_cursor += refs;
+            }
         }
 
         /* behavior closes the record, and the read side consults it if and

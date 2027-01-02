@@ -23,8 +23,13 @@
 #include "prc_diag_env.h"
 #include "debug.h"
 
+/* The most faces a compressed shell may declare */
+#define PRC_MAX_COMPRESSED_SHELL_FACES 65536u
+
 #define TRIM_LOOP_INITIAL_SIZE 10
 #define CURVES_PERLOOP_INITIAL_SIZE 10
+/* The most curves one trim loop may hold; see prc_parse_ana_face_trim_loop */
+#define PRC_TRIM_LOOP_CURVE_MAX 10000u
 #define BREP_VERTEX_INITIAL_SIZE 1000
 #define BREP_EDGE_INITIAL_SIZE 1000
 /* Deepest chain of composite curves containing composite curves the parser
@@ -1243,6 +1248,17 @@ prc_parse_ana_face_trim_loop(prc_context *ctx, prc_bit_state *bit_state,
                 return PRC_ERROR_PARSE;
             }
             curve_index++;
+
+            /* A curve given by reference costs a few bits however many times it is named, so a small section can
+               name one curve millions of times, and each is then sampled. Real files hold at most 713 in a loop
+               (991 files measured); 10,000 is fourteen times that */
+            if (curve_index > PRC_TRIM_LOOP_CURVE_MAX)
+            {
+                prc_error(ctx, PRC_ERROR_PARSE,
+                    "Trim loop has more than %u curves in prc_parse_ana_face_trim_loop\n",
+                    (unsigned)PRC_TRIM_LOOP_CURVE_MAX);
+                return PRC_ERROR_PARSE;
+            }
 
             if (curve_index >= curve_capacity)
             {
@@ -2711,7 +2727,12 @@ prc_parse_compressed_shell(prc_context *ctx, prc_bit_state *bit_state,
 
     if (data->number_of_faces > 0)
     {
-        if (!prc_bitread_count_fits(bit_state, (uint64_t)(data->number_of_faces)))
+        /* Each face takes at least four bits (a curve face is three, and the iso bit follows), and
+           is 3,576 bytes when made, so the count must be one the bits left can hold, and not more than the
+           limit. The largest in any file of the test corpus is 949. This is a limit of the library, not of the
+           format. */
+        if (!prc_bitread_count_fits(bit_state, (uint64_t)(data->number_of_faces) * 4u) ||
+            data->number_of_faces > PRC_MAX_COMPRESSED_SHELL_FACES)
         {
             prc_error(ctx, PRC_ERROR_PARSE, "Count larger than the rest of the section in prc_parse_compressed_shell\n");
             return PRC_ERROR_PARSE;

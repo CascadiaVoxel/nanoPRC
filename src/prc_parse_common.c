@@ -630,7 +630,7 @@ prc_parse_attribute_data(prc_context *ctx, prc_bit_state *bit_state, prc_attribu
                 data->attributes[k].attributes =
                     (prc_attribute_key_value *)prc_calloc(ctx, data->attributes[k].number_attributes,
                         sizeof(prc_attribute_key_value));
-                if (data->attributes == NULL)
+                if (data->attributes[k].attributes == NULL)
                 {
                     prc_error(ctx, PRC_ERROR_MEMORY, "Allocation error in prc_parse_attribute_data\n");
                     return PRC_ERROR_MEMORY;
@@ -681,7 +681,18 @@ prc_parse_name(prc_context *ctx, prc_bit_state *bit_state, prc_name *val)
     else if (bit_state->curr_name != NULL)
     {
         /* Same as the current name: the entity keeps its own copy, so that it
-           owns its name like any other. */
+           owns its name like any other. Every entity of a section can say "same", so the copies of a
+           long name add up to the length of the name times the number of entities, which a section of a few
+           hundred kilobytes can make many gigabytes. The copies of one section are limited to
+           PRC_MAX_SAME_NAME_BYTES in all. (The largest total in a file of the prc-db corpus is 215,745 bytes;
+           the limit is about 48 times that.) */
+        if (bit_state->name_copy_bytes + (uint64_t)bit_state->curr_name_size + 1 > PRC_MAX_SAME_NAME_BYTES)
+        {
+            prc_error(ctx, PRC_ERROR_PARSE, "The copies of the current name in this section are more than %u bytes\n",
+                (unsigned)PRC_MAX_SAME_NAME_BYTES);
+            return PRC_ERROR_PARSE;
+        }
+        bit_state->name_copy_bytes += (uint64_t)bit_state->curr_name_size + 1;
         val->name.string = (unsigned char *)prc_malloc(ctx, (size_t)bit_state->curr_name_size + 1);
         if (val->name.string == NULL)
         {

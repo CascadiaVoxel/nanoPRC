@@ -1856,13 +1856,15 @@ prc_internal_api_get_normals(prc_context *ctx, prc_api_data data_in,
         if (num_normals == 0)
             return PRC_API_ERROR_PARSER;
 
-        *num_normals_out = num_normals;
         prc_internal_api_normal *normals_buffer =
             (prc_internal_api_normal*) prc_calloc(ctx, num_normals,
                                                   sizeof(prc_internal_api_normal));
         file_struct->tessellation->tess[tess_index].normals_internal = normals_buffer;
         if (normals_buffer == NULL)
             return PRC_API_ERROR_MEMORY;
+        /* Only now: a count left behind a missing buffer would make the next
+           call skip this function and read the buffer that is not there */
+        *num_normals_out = num_normals;
 
         for (k = 0; k < num_normals; k++)
         {
@@ -1881,13 +1883,15 @@ prc_internal_api_get_normals(prc_context *ctx, prc_api_data data_in,
         if (num_normals == 0)
             return PRC_API_ERROR_PARSER;
 
-        *num_normals_out = num_normals;
         prc_internal_api_normal *normals_buffer =
             (prc_internal_api_normal*) prc_calloc(ctx, num_normals,
                                                   sizeof(prc_internal_api_normal));
         file_struct->tessellation->tess[tess_index].normals_internal = normals_buffer;
         if (normals_buffer == NULL)
             return PRC_API_ERROR_MEMORY;
+        /* Only now: a count left behind a missing buffer would make the next
+           call skip this function and read the buffer that is not there */
+        *num_normals_out = num_normals;
 
         for (k = 0; k < num_normals; k++)
         {
@@ -4020,10 +4024,25 @@ prc_api_get_tessellation_vertices_impl(prc_context *ctx, prc_api_data data_in,
                     PRC_API_FAIL(code,
                         "Failed to get style from leaf in prc_api_get_tessellation_vertices\n");
                 }
-                code = prc_api_helper_get_face_style(ctx, data_in, leaf_style_file_index,
-                    leaf_style_unbiased_index, alpha, is_uncompressed_with_no_texture_entities,
-                    &api_tess->is_material, &has_texture, &is_pure_color, &api_tess->tess_material,
-                    &style_cache->face_style_cache[last_k], face_color, api_tess, face_out, &has_ref_style_defined);
+                /* The entry already holds the layers of its texture chain from
+                   the first time, and faces handed out earlier point at them.
+                   Getting the style again builds the same layers afresh: keep
+                   the old ones in the entry and free the new ones, so that
+                   nothing handed out is left dangling and nothing is lost */
+                {
+                    prc_internal_texture *kept_chain =
+                        style_cache->face_style_cache[last_k].texture.next_texture;
+
+                    code = prc_api_helper_get_face_style(ctx, data_in, leaf_style_file_index,
+                        leaf_style_unbiased_index, alpha, is_uncompressed_with_no_texture_entities,
+                        &api_tess->is_material, &has_texture, &is_pure_color, &api_tess->tess_material,
+                        &style_cache->face_style_cache[last_k], face_color, api_tess, face_out, &has_ref_style_defined);
+                    prc_internal_api_release_texture_chain(ctx,
+                        &style_cache->face_style_cache[last_k].texture);
+                    style_cache->face_style_cache[last_k].texture.next_texture = kept_chain;
+                    if (face_out->is_texture)
+                        face_out->texture.reserved = kept_chain;
+                }
                 if (code < 0)
                 {
                     PRC_API_FAIL(code,
@@ -6398,7 +6417,11 @@ compressed_failure:
         }
 
         if (vertex_colors != NULL)
+        {
             prc_free(ctx, vertex_colors);
+            /* wire_failure below frees it if it is still set, and an allocation below can fail */
+            vertex_colors = NULL;
+        }
 
         /* If number_of_wire_indexes is zero the tessellation coordinates represent
            a single wire edge. If not, we then have a sequence that is the number of
@@ -6529,28 +6552,34 @@ compressed_failure:
                     else
                         wire[wire_count].type = PRC_API_LINE_STRIP;
 
-                    /* Add the additional line */
-                    wire_count++;
-                    wire[wire_count].num_indices = 2;
-                    wire[wire_count].capacity = 2;
-                    wire[wire_count].vertex_indices = (uint32_t *)prc_calloc(ctx,
-                                                                2, sizeof(uint32_t));
-                    if (wire[wire_count].vertex_indices == NULL)
+                    /* The line that joins this one to the one before it needs one before it, with indices to join
+                       from: the first element has none (there is no element before it to read), and an element
+                       with no indices has no end to join */
+                    if (k > 0 && tess->wire_elements[k - 1].number_of_wire_indexes > 0 && num_indices > 0)
                     {
-                        prc_error(ctx, PRC_API_ERROR_MEMORY,
-                            "Memory allocation failed for connecting wire indices\n");
-                        code = PRC_API_ERROR_MEMORY;
-                        goto wire_failure;
+                        /* Add the additional line */
+                        wire_count++;
+                        wire[wire_count].num_indices = 2;
+                        wire[wire_count].capacity = 2;
+                        wire[wire_count].vertex_indices = (uint32_t *)prc_calloc(ctx,
+                                                                    2, sizeof(uint32_t));
+                        if (wire[wire_count].vertex_indices == NULL)
+                        {
+                            prc_error(ctx, PRC_API_ERROR_MEMORY,
+                                "Memory allocation failed for connecting wire indices\n");
+                            code = PRC_API_ERROR_MEMORY;
+                            goto wire_failure;
+                        }
+
+                        /* Copy the indices */
+                        prc_tess_3d_wire_element *prev_wire_elements = &tess->wire_elements[k - 1];
+                        uint32_t prev_num_indices = prev_wire_elements->number_of_wire_indexes;
+                        wire[wire_count].vertex_indices[0] = prev_wire_elements->wire_indexes[prev_num_indices - 1];
+                        wire[wire_count].vertex_indices[1] = wire[wire_count - 1].vertex_indices[0];
+
+                        /* Set the type */
+                        wire[wire_count].type = PRC_API_LINE;
                     }
-
-                    /* Copy the indices */
-                    prc_tess_3d_wire_element *prev_wire_elements = &tess->wire_elements[k - 1];
-                    uint32_t prev_num_indices = prev_wire_elements->number_of_wire_indexes;
-                    wire[wire_count].vertex_indices[0] = prev_wire_elements->wire_indexes[prev_num_indices - 1];
-                    wire[wire_count].vertex_indices[1] = wire[wire_count - 1].vertex_indices[0];
-
-                    /* Set the type */
-                    wire[wire_count].type = PRC_API_LINE;
                 }
                 else
                 {

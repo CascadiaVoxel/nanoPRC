@@ -595,6 +595,18 @@ prc_pdf_object_stream_decompress(prc_context *ctx, uint8_t *pdf_data,
                 return code;
             }
 
+            /* The object at this offset must be the object stream that was asked for. Without this, many object
+               stream numbers can all be given the same offset, and the one stream is then inflated and kept again
+               for each of them. */
+            if (stream_obj_num != xref_object->byte_offset)
+            {
+                prc_error(ctx, PRC_ERROR_PARSE,
+                    "The object at the offset of object stream %u is object %u\n",
+                    (unsigned)xref_object->byte_offset, (unsigned)stream_obj_num);
+                pdf_stream_release_uncompressed_list(ctx, uncompressed_list);
+                return PRC_ERROR_PARSE;
+            }
+
             if (has_encryption)
             {
                 size_t decypted_size;

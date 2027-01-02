@@ -1856,13 +1856,15 @@ prc_internal_api_get_normals(prc_context *ctx, prc_api_data data_in,
         if (num_normals == 0)
             return PRC_API_ERROR_PARSER;
 
-        *num_normals_out = num_normals;
         prc_internal_api_normal *normals_buffer =
             (prc_internal_api_normal*) prc_calloc(ctx, num_normals,
                                                   sizeof(prc_internal_api_normal));
         file_struct->tessellation->tess[tess_index].normals_internal = normals_buffer;
         if (normals_buffer == NULL)
             return PRC_API_ERROR_MEMORY;
+        /* Only now: a count left behind a missing buffer would make the next
+           call skip this function and read the buffer that is not there */
+        *num_normals_out = num_normals;
 
         for (k = 0; k < num_normals; k++)
         {
@@ -1881,13 +1883,15 @@ prc_internal_api_get_normals(prc_context *ctx, prc_api_data data_in,
         if (num_normals == 0)
             return PRC_API_ERROR_PARSER;
 
-        *num_normals_out = num_normals;
         prc_internal_api_normal *normals_buffer =
             (prc_internal_api_normal*) prc_calloc(ctx, num_normals,
                                                   sizeof(prc_internal_api_normal));
         file_struct->tessellation->tess[tess_index].normals_internal = normals_buffer;
         if (normals_buffer == NULL)
             return PRC_API_ERROR_MEMORY;
+        /* Only now: a count left behind a missing buffer would make the next
+           call skip this function and read the buffer that is not there */
+        *num_normals_out = num_normals;
 
         for (k = 0; k < num_normals; k++)
         {

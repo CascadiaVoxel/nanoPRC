@@ -55,6 +55,7 @@ prc_init_huff_bit_state(prc_context *ctx, prc_bit_state *state, uint8_t* ptr, in
     state->overrun = 0;
     state->curr_name = NULL;
     state->curr_name_size = 0;
+    state->name_copy_bytes = 0;
 }
 
 void
@@ -67,6 +68,7 @@ prc_init_bit_state(prc_context *ctx, prc_bit_state *state, uint8_t *ptr, size_t 
     state->overrun = 0;
     state->curr_name = NULL;
     state->curr_name_size = 0;
+    state->name_copy_bytes = 0;
 
 #if 1
    // if (ctx->reset_graphics_state)

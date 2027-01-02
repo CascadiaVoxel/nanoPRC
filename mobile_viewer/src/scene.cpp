@@ -1290,7 +1290,7 @@ bool Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
             tesses_exact[k].num_shells = shell_count;
 
             /* Allocate the shells */
-            tesses_exact[k].shells = new prc_api_shell[shell_count];
+            tesses_exact[k].shells = new prc_api_shell[shell_count]();
             if (tesses_exact[k].shells == NULL)
             {
                 printf("Scene::load: failed to allocate exact tessellation shell array\n");

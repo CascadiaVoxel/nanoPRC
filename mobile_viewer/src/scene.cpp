@@ -694,13 +694,25 @@ bool Scene::addRepItems(prc_context *ctx, prc_api_data data, prc_api_part *api_p
     return true;
 }
 
+/* The deepest assembly this method walks. It calls itself once for each level of the tree, and a tree can be
+   4098 levels deep (the library's own limit), which on a 1 MB stack is more frames than there is room for.
+   Real assemblies are some tens of levels deep. */
+static const unsigned kMaxConvertDepth = 256;
+
 /* A recursive method that will go through the tree that is provided by nanoPRC and
    convert it to the tree that is used by this application */
 bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *api_product,
                  Product *app_product, Product *heap, uint32_t *product_count,
                  Vector4 *minBound, Vector4 *maxBound, uint8_t *font_atlas_created,
-                 const Matrix4 &parentMatrix, uint8_t parentIdentity)
+                 const Matrix4 &parentMatrix, uint8_t parentIdentity, unsigned depth)
 {
+    if (depth > kMaxConvertDepth)
+    {
+        printf("convertTree: the assembly is more than %u levels deep, and what is below that is left out\n",
+            kMaxConvertDepth);
+        return true;
+    }
+
     uint8_t has_tess = prc_api_model_item_is_part(ctx, api_product);
     prc_api_tess *tess;
     prc_api_transform location = api_product->location;
@@ -834,7 +846,7 @@ bool Scene::convertTree(prc_context *ctx, prc_api_data data, prc_api_product *ap
             Product *app_child = app_product->getChildFromHeap(i + start_index, heap, product_count); /* Note no + after this as it occurs in convertTree */
             app_child->setParent(app_product);
             convertTree(ctx, data, api_product->children + i, app_child, heap,
-                product_count, minBound, maxBound, font_atlas_created, world_matrix, world_identity);
+                product_count, minBound, maxBound, font_atlas_created, world_matrix, world_identity, depth + 1);
         }
     }
 
@@ -1290,7 +1302,7 @@ bool Scene::load(const char *infile, Camera *camera, bool memoryLeakCheck, bool 
             tesses_exact[k].num_shells = shell_count;
 
             /* Allocate the shells */
-            tesses_exact[k].shells = new prc_api_shell[shell_count];
+            tesses_exact[k].shells = new prc_api_shell[shell_count]();
             if (tesses_exact[k].shells == NULL)
             {
                 printf("Scene::load: failed to allocate exact tessellation shell array\n");

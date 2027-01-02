@@ -544,7 +544,7 @@ prc_convert_comp_curve_to_coedge(prc_context *ctx,
     topo_coedge->coedge_orientation = coedge_orientation; /* 1 means it is correct. 0 is reversed */
     topo_coedge->ptr_topology.is_stored = 0;
     topo_coedge->ptr_topology.topo = (prc_topo *)prc_calloc(ctx, 1, sizeof(prc_topo));
-    if (topo_coedge == NULL)
+    if (topo_coedge->ptr_topology.topo == NULL)
     {
         prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate memory for topo_coedge->ptr_topology.topo\n");
         return PRC_ERROR_MEMORY;
@@ -624,7 +624,7 @@ prc_convert_compref_curve_to_coedge(prc_context *ctx,
                                        comp_curve->is_deduced_curve) ? 1 : 0;
     topo_coedge->ptr_topology.is_stored = 0;
     topo_coedge->ptr_topology.topo = (prc_topo *)prc_calloc(ctx, 1, sizeof(prc_topo));
-    if (topo_coedge == NULL)
+    if (topo_coedge->ptr_topology.topo == NULL)
     {
         prc_error(ctx, PRC_ERROR_MEMORY, "Failed to allocate memory for topo_coedge->ptr_topology.topo\n");
         return PRC_ERROR_MEMORY;
@@ -1346,6 +1346,9 @@ prc_create_nurbs_from_compressed_nurbs(prc_context *ctx,
     if (!nurbs->p || !nurbs->knot_vector_u || !nurbs->knot_vector_v)
     {
         prc_error(ctx, PRC_ERROR_MEMORY, "Memory allocation failed for uncompressed NURBS arrays.\n");
+        /* The arrays are released at the label, which returns code: it is still the 0 of the steps before, and
+           the failure was reported as a success. */
+        code = PRC_ERROR_MEMORY;
         goto free_nurbs_error;
     }
 

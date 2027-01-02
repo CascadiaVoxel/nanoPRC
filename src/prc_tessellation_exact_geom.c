@@ -367,6 +367,13 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             prc_trans = &blend->transform;
             exact_geom_trans = &blend->exact_geom_transform;
 
+            /* The domain in u runs from the first parameter to the last, so there must be one */
+            if (blend->number_of_elements == 0 || blend->parameters == NULL)
+            {
+                prc_error(ctx, PRC_ERROR_PARSE, "A Blend03 surface with no elements has no domain\n");
+                return PRC_ERROR_PARSE;
+            }
+
             domain.min_uv.x = blend->parameters[0];
             domain.max_uv.x = blend->parameters[blend->number_of_elements - 1];
             domain.min_uv.y = blend->trim_v_min;
@@ -695,8 +702,8 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             prc_surf_fromcurves *from_curves = surface->surf_fromcurves;
             uint8_t curve1_periodic, curve2_periodic;
             double curve1_period, curve2_period;
-            prc_curve_sampling_info curve1_sampling_info;
-            prc_curve_sampling_info curve2_sampling_info;
+            prc_curve_sampling_info curve1_sampling_info = { 0 };
+            prc_curve_sampling_info curve2_sampling_info = { 0 };
 
             params = from_curves->parameterization;
             has_transform = from_curves->has_transform;
@@ -708,8 +715,20 @@ prc_get_surface_data(prc_context *ctx, prc_type_surf *surface,
             prc_get_curve_periodicity(ctx, &from_curves->second_curve,
                 &curve2_periodic, &curve2_period);
 
-            prc_get_curve_sample_info(ctx, &from_curves->first_curve, &curve1_sampling_info);
-            prc_get_curve_sample_info(ctx, &from_curves->second_curve, &curve2_sampling_info);
+            /* The range of each curve is what makes the domain, so a curve that cannot be resolved is an error
+               and not a domain made of whatever was in the variables */
+            code = prc_get_curve_sample_info(ctx, &from_curves->first_curve, &curve1_sampling_info);
+            if (code < 0)
+            {
+                prc_error(ctx, code, "Error in prc_get_curve_sample_info for the first curve of a surface from curves\n");
+                return code;
+            }
+            code = prc_get_curve_sample_info(ctx, &from_curves->second_curve, &curve2_sampling_info);
+            if (code < 0)
+            {
+                prc_error(ctx, code, "Error in prc_get_curve_sample_info for the second curve of a surface from curves\n");
+                return code;
+            }
 
             domain.min_uv.x = curve1_sampling_info.start;
             domain.max_uv.x = curve1_sampling_info.end;
@@ -1018,7 +1037,11 @@ prc_approximate_objects_exact_geom_in_context(prc_context *ctx, prc_api_data dat
         {
             num_faces_in_shell = 1;
         }
-        data->exact_geom_tess_part[geom_count].shells[i].faces = (prc_exact_geom_face *)prc_calloc(ctx, num_faces, sizeof(prc_exact_geom_face));
+        /* Each shell gets an array of its own faces. It was given the faces of all the shells, which with many
+           shells and many faces asked for their product. A shell with no faces has no array. */
+        if (num_faces_in_shell == 0)
+            continue;
+        data->exact_geom_tess_part[geom_count].shells[i].faces = (prc_exact_geom_face *)prc_calloc(ctx, num_faces_in_shell, sizeof(prc_exact_geom_face));
         if (data->exact_geom_tess_part[geom_count].shells[i].faces == NULL)
         {
             prc_error(ctx, PRC_ERROR_MEMORY, "Allocation failure of faces in prc_approximate_objects_exact_geom\n");

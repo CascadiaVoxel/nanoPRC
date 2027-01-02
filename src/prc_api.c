@@ -2322,6 +2322,11 @@ cleanup:
 /* The most roots the model tree takes from a ModelFile; further ones are left out. */
 #define PRC_API_MAX_MODEL_ROOTS 64
 
+/* The most faces of exact geometry that all the parts of a file may hold together, counted once for each part that
+   names the body. The most in any file of the test corpus is 17,545. Each is 160 bytes, so this is 160 MB. This
+   is a limit of the library, not of the format. */
+#define PRC_API_MAX_EXACT_GEOM_FACE_RECORDS 1000000u
+
 /* The roots of the model tree: the product occurrences the ModelFile lists
    (Table 36), each found by the unique identifier of its file structure and
    its biased index among that structure's product occurrences. Adobe Acrobat
@@ -3925,7 +3930,7 @@ static int
 prc_api_helper_first_node(prc_context *ctx, prc_api_data data, uint32_t num_files,
     prc_api_child_reserve *reserve, prc_api_product *product_tree)
 {
-    uint32_t last_file_index = num_files - 1;
+    uint32_t last_file_index;
     prc_data *data_in = (prc_data *)data;
     prc_filestructure *files = data_in->file_struct;
     prc_asm_product_occurrence *root_products[PRC_API_MAX_MODEL_ROOTS];
@@ -3934,6 +3939,15 @@ prc_api_helper_first_node(prc_context *ctx, prc_api_data data, uint32_t num_file
     prc_api_transform product_transform; /* This keeps track of transforms through the prototypes */
     prc_pdf_node_path root_path;
     int code;
+
+    /* A file with no file structures has no model: without this check the index below wraps to 0xFFFFFFFF
+       (prc_api_model_roots makes the same check) */
+    if (num_files == 0 || files == NULL)
+    {
+        prc_error(ctx, PRC_API_ERROR_PARSER, "The file has no file structures, so no model tree can be made\n");
+        return PRC_API_ERROR_PARSER;
+    }
+    last_file_index = num_files - 1;
 
     /* Initialize our model node (the top-level ModelFile wrapper has no PDF node path) */
     code = prc_api_helper_init_model_node(ctx, product_tree, files[last_file_index].model);
@@ -4163,6 +4177,14 @@ prc_api_create_model_tree(prc_context *ctx, prc_api_data data,
     prc_data *data_in = (prc_data *)data;
 
     num_files = data_in->file_structure_count;
+
+    /* A file with no file structures has no model, and nothing below can build a tree from it. This is checked
+       before the reserve is allocated, so a refusal leaves nothing to free. */
+    if (num_files == 0 || data_in->file_struct == NULL)
+    {
+        prc_error(ctx, PRC_API_ERROR_PARSER, "The file has no file structures, so no model tree can be made\n");
+        return PRC_API_ERROR_PARSER;
+    }
 
     /* Create the reserve based upon the counts */
     reserve = (prc_api_child_reserve *)prc_calloc(ctx, sizeof(prc_api_child_reserve), 1);
@@ -4535,6 +4557,9 @@ prc_api_get_number_tessellations(prc_context *ctx, prc_api_data data_in,
     uint32_t num_markup_tessellations = 0;
     uint32_t num_tess_in_file;
     uint32_t i, j, k;
+#if PRC_ENABLE_EXACT_GEOM_TESS
+    uint64_t exact_geom_face_records = 0;
+#endif
     prc_api_child_reserve *reserve = (prc_api_child_reserve *)model_tree->reserved;
     uint32_t num_parts = reserve->num_parts;
     uint32_t num_markups = reserve->num_markups;
@@ -4853,6 +4878,9 @@ prc_api_get_number_tessellations(prc_context *ctx, prc_api_data data_in,
                     code = prc_approximate_objects_exact_geom(ctx, data, &num_new_exact_geom_tess);
                     if (code < 0)
                     {
+                        /* What the call allocated before it failed belongs to this entry, and the release frees
+                           only the entries that are counted. */
+                        data->exact_geom_tess_part_count++;
                         prc_error(ctx, code, "Failed in prc_approximate_exact_geom\n");
                         return code;
                     }
@@ -4862,6 +4890,27 @@ prc_api_get_number_tessellations(prc_context *ctx, prc_api_data data_in,
                     data->exact_geom_total_tess_count += num_new_exact_geom_tess;
                     *num_exact_geom_tess = data->exact_geom_total_tess_count;
                     data->exact_geom_tess_part_count++;
+
+                    /* Every part that names a body gets a record for each face of the body, so a body that many
+                       parts name is held once for each of them. The records of all the parts together are
+                       limited, so that a file cannot make this the product of its parts and its faces. */
+                    {
+                        prc_exact_geom_tess *added = &data->exact_geom_tess_part[data->exact_geom_tess_part_count - 1];
+                        uint32_t shell_index;
+
+                        for (shell_index = 0; added->shells != NULL && shell_index < added->number_of_shells;
+                             shell_index++)
+                        {
+                            exact_geom_face_records += added->shells[shell_index].number_of_faces;
+                        }
+                        if (exact_geom_face_records > PRC_API_MAX_EXACT_GEOM_FACE_RECORDS)
+                        {
+                            prc_error(ctx, PRC_API_ERROR_PARSER,
+                                "The parts hold more than %u faces of exact geometry together\n",
+                                (unsigned)PRC_API_MAX_EXACT_GEOM_FACE_RECORDS);
+                            return PRC_API_ERROR_PARSER;
+                        }
+                    }
                 }
             }
         }

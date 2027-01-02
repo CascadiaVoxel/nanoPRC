@@ -102,24 +102,27 @@ prc_parse_type_ri_coordinatesystem(prc_context *ctx, prc_bit_state *bit_state, p
 static int
 prc_skip_to(prc_context *ctx, prc_bit_state *bit_state, uint32_t find)
 {
-    prc_bit_state temp;
+    prc_bit_state saved;
     uint32_t val_read;
     size_t start_pos = (size_t)bit_state->ptr;
     size_t size = 0;
-    uint8_t bit;
     size_t num_bits_back;
     size_t bytes_back;
     size_t rem_bits_back;
     size_t k;
     size_t new_mask;
 
-    temp.ptr = bit_state->ptr;
-    temp.bitmask = bit_state->bitmask;
-
+    /* Each step reads a whole value and, if it is not the one looked for,
+       returns to where it began and moves on by one bit. The saved state
+       carries the count of bits left and the position as well as the pointer,
+       so the scan cannot run on past the end of the section: it stops there. */
     while (size < MAX_BYTES_SKIP)
     {
+        saved = *bit_state;
         val_read = prc_bitread_uint32(ctx, bit_state);
         size = (size_t)bit_state->ptr - start_pos;
+        if (bit_state->overrun)
+            break;
         if (val_read == find)
         {
             /* Back up for the key */
@@ -152,12 +155,15 @@ prc_skip_to(prc_context *ctx, prc_bit_state *bit_state, uint32_t find)
                 }
             }
             bit_state->bitmask = (uint8_t)new_mask;
+            bit_state->bit_count += (int64_t)num_bits_back;
+            bit_state->bit_position -= (int64_t)num_bits_back;
             return 0;
         }
 
-        bit = prc_bitread_bit(ctx, &temp);
-        bit_state->bitmask = temp.bitmask;
-        bit_state->ptr = temp.ptr;
+        *bit_state = saved;
+        (void)prc_bitread_bit(ctx, bit_state);
+        if (bit_state->overrun)
+            break;
     }
     return PRC_ERROR_KEY_NOT_FOUND;
 }

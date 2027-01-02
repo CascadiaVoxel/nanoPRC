@@ -501,7 +501,23 @@ prc_sample_loop(prc_context *ctx, prc_nano_brep_ref_data *brep_ref_data,
         loop_samples->num_samples = total_samples - num_coedges + 1;
         loop_samples->samples = (prc_vec3 *)prc_calloc(ctx, loop_samples->num_samples, sizeof(prc_vec3));
     }
-    if (loop_samples->samples != NULL && !*loop_degenerate)
+    /* A failed allocation is an error: the count was set before the array was made, and success with a count
+       and no array gives the callers a loop to read that is not there */
+    if (loop_samples->samples == NULL)
+    {
+        loop_samples->num_samples = 0;
+        for (j = 0; j < num_coedges; j++)
+        {
+            if (coedge_samples[j].samples != NULL)
+            {
+                prc_free(ctx, coedge_samples[j].samples);
+            }
+        }
+        prc_free(ctx, coedge_samples);
+        prc_error(ctx, PRC_ERROR_MEMORY, "Failed in allocation of the loop samples in prc_sample_loop\n");
+        return PRC_ERROR_MEMORY;
+    }
+    if (!*loop_degenerate)
     {
         uint32_t pos = 0;
         for (j = 0; j < num_coedges; j++)

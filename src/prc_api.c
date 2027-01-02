@@ -3925,7 +3925,7 @@ static int
 prc_api_helper_first_node(prc_context *ctx, prc_api_data data, uint32_t num_files,
     prc_api_child_reserve *reserve, prc_api_product *product_tree)
 {
-    uint32_t last_file_index = num_files - 1;
+    uint32_t last_file_index;
     prc_data *data_in = (prc_data *)data;
     prc_filestructure *files = data_in->file_struct;
     prc_asm_product_occurrence *root_products[PRC_API_MAX_MODEL_ROOTS];
@@ -3934,6 +3934,15 @@ prc_api_helper_first_node(prc_context *ctx, prc_api_data data, uint32_t num_file
     prc_api_transform product_transform; /* This keeps track of transforms through the prototypes */
     prc_pdf_node_path root_path;
     int code;
+
+    /* A file with no file structures has no model: without this check the index below wraps to 0xFFFFFFFF
+       (prc_api_model_roots makes the same check) */
+    if (num_files == 0 || files == NULL)
+    {
+        prc_error(ctx, PRC_API_ERROR_PARSER, "The file has no file structures, so no model tree can be made\n");
+        return PRC_API_ERROR_PARSER;
+    }
+    last_file_index = num_files - 1;
 
     /* Initialize our model node (the top-level ModelFile wrapper has no PDF node path) */
     code = prc_api_helper_init_model_node(ctx, product_tree, files[last_file_index].model);
@@ -4163,6 +4172,14 @@ prc_api_create_model_tree(prc_context *ctx, prc_api_data data,
     prc_data *data_in = (prc_data *)data;
 
     num_files = data_in->file_structure_count;
+
+    /* A file with no file structures has no model, and nothing below can build a tree from it. This is checked
+       before the reserve is allocated, so a refusal leaves nothing to free. */
+    if (num_files == 0 || data_in->file_struct == NULL)
+    {
+        prc_error(ctx, PRC_API_ERROR_PARSER, "The file has no file structures, so no model tree can be made\n");
+        return PRC_API_ERROR_PARSER;
+    }
 
     /* Create the reserve based upon the counts */
     reserve = (prc_api_child_reserve *)prc_calloc(ctx, sizeof(prc_api_child_reserve), 1);
